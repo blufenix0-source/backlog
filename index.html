@@ -5765,3 +5765,1455 @@
   });
 })();
 </script>
+
+<!-- ===================================================================== -->
+<!-- MÓDULO EXTRA: EL GOTY (AÑOS EN TARJETAS + PODIO TOP 3 + LISTA 4-50)   -->
+<!-- Pegar al final de index.html, justo antes de </body>                  -->
+<!-- ===================================================================== -->
+<style>
+  .mv-goty-no-scroll::-webkit-scrollbar { display: none; }
+  .mv-goty-no-scroll { -ms-overflow-style: none; scrollbar-width: none; }
+
+  .mv-goty-tabular { font-variant-numeric: tabular-nums; }
+
+  /* Podio editorial Top 3 */
+  .mv-goty-podium-1 {
+    background: linear-gradient(160deg, rgba(254, 202, 87, 0.14) 0%, #1b2128 58%);
+    border-color: rgba(254, 202, 87, 0.42);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(254, 202, 87, 0.12);
+  }
+  .mv-goty-podium-2 {
+    background: linear-gradient(160deg, rgba(203, 213, 225, 0.11) 0%, #1b2128 58%);
+    border-color: rgba(203, 213, 225, 0.28);
+  }
+  .mv-goty-podium-3 {
+    background: linear-gradient(160deg, rgba(217, 119, 6, 0.12) 0%, #1b2128 58%);
+    border-color: rgba(217, 119, 6, 0.30);
+  }
+
+  /* Drag & Drop */
+  .mv-goty-drag-over {
+    outline: 2px solid #00e054 !important;
+    outline-offset: -2px;
+    background-color: rgba(0, 224, 84, 0.08) !important;
+  }
+  .mv-goty-dragging {
+    opacity: 0.45;
+  }
+
+  /* Pill de año inline en tarjetas de Estantería */
+  .mv-card-year-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 6px;
+    line-height: 1.25;
+    transition: all 0.15s ease;
+    cursor: pointer;
+  }
+  .mv-card-year-has {
+    background: rgba(254, 202, 87, 0.14);
+    color: #feca57;
+    border: 1px solid rgba(254, 202, 87, 0.32);
+  }
+  .mv-card-year-has:hover {
+    background: rgba(254, 202, 87, 0.24);
+  }
+  .mv-card-year-empty {
+    background: rgba(255, 255, 255, 0.05);
+    color: #8c9baa;
+    border: 1px dashed rgba(255, 255, 255, 0.18);
+  }
+  .mv-card-year-empty:hover {
+    color: #ffffff;
+    border-color: rgba(254, 202, 87, 0.5);
+  }
+
+  @keyframes mvGotyFade {
+    from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .mv-goty-anim { animation: mvGotyFade 0.14s ease-out; }
+</style>
+
+<script>
+(function () {
+  const BEST_SUB_ID = '__best__';
+
+  const FALLBACK_FORMATS = [
+    { id: 'libros', name: 'Libros', singular: 'Libro', icon: 'fa-book-open', accent: '#00e054' },
+    { id: 'videojuegos', name: 'Videojuegos', singular: 'Videojuego', icon: 'fa-gamepad', accent: '#40bcf4' },
+    { id: 'peliculas', name: 'Películas', singular: 'Película', icon: 'fa-film', accent: '#ff8000' },
+    { id: 'series', name: 'Series', singular: 'Serie', icon: 'fa-tv', accent: '#a855f7' },
+    { id: 'anime', name: 'Anime', singular: 'Anime', icon: 'fa-dragon', accent: '#f43f5e' },
+    { id: 'comics', name: 'Cómics / Manga', singular: 'Cómic / Manga', icon: 'fa-mask', accent: '#eab308' }
+  ];
+
+  const gotyUI = {
+    activeYear: null,
+    activeCategory: 'videojuegos',
+    activeSubId: BEST_SUB_ID,
+    onlyFilled50: false,
+    pickerSlotIndex: null,
+    pickerQuery: '',
+    draggedSlotIndex: null,
+    openSubMenu: false,
+    dialog: null, // { type: 'createSub' | 'renameSub' | 'deleteSub' | 'clearBoard' }
+    inlineEditItemId: null
+  };
+
+  let cardSyncRaf = null;
+  let lastEditingDetailId = null;
+
+  function getFormats() {
+    return (typeof FORMATS !== 'undefined' && Array.isArray(FORMATS) && FORMATS.length)
+      ? FORMATS
+      : FALLBACK_FORMATS;
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function toast(msg, type = 'success') {
+    if (typeof showToast === 'function') showToast(msg, type);
+  }
+
+  async function persist() {
+    if (typeof saveStateToDB === 'function') await saveStateToDB();
+  }
+
+  function getScoreColor(val) {
+    const n = Number(val || 0);
+    if (n >= 9.0) return '#feca57';
+    if (n >= 7.0) return '#00e054';
+    if (n >= 5.0) return '#ff9f43';
+    if (n > 0) return '#ff5252';
+    return '#8c9baa';
+  }
+
+  function cleanYear(raw) {
+    const str = String(raw || '').trim();
+    if (!str) return '';
+    const m = str.match(/^\d{4}$/);
+    if (!m) return '';
+    const num = parseInt(str, 10);
+    if (num < 1900 || num > 2100) return '';
+    return String(num);
+  }
+
+  /* -------------------------------------------------------------------
+   * 1. DATOS PERSISTENTES EN appState.settings.goty + item.gotyYear
+   * ------------------------------------------------------------------- */
+  function ensureGotyData() {
+    if (typeof appState === 'undefined' || !appState) return false;
+    if (!appState.settings) appState.settings = {};
+    if (!appState.settings.goty || typeof appState.settings.goty !== 'object') {
+      appState.settings.goty = { subcategories: {}, rankings: {}, bestLimit: {} };
+    }
+    const g = appState.settings.goty;
+    if (!g.subcategories || typeof g.subcategories !== 'object') g.subcategories = {};
+    if (!g.rankings || typeof g.rankings !== 'object') g.rankings = {};
+    if (!g.bestLimit || typeof g.bestLimit !== 'object') g.bestLimit = {};
+
+    getFormats().forEach(fmt => {
+      if (!Array.isArray(g.subcategories[fmt.id])) {
+        g.subcategories[fmt.id] = [];
+      }
+    });
+    return true;
+  }
+
+  function getAvailableYears() {
+    ensureGotyData();
+    const set = new Set();
+    (appState.items || []).forEach(item => {
+      const y = cleanYear(item.gotyYear);
+      if (y) set.add(y);
+    });
+    Object.keys(appState.settings.goty.rankings || {}).forEach(k => {
+      const y = cleanYear(k.split('::')[0]);
+      const arr = appState.settings.goty.rankings[k];
+      if (y && Array.isArray(arr) && arr.some(Boolean)) set.add(y);
+    });
+    return Array.from(set).sort((a, b) => Number(b) - Number(a));
+  }
+
+  function getEligibleItems(year, categoryId) {
+    if (!year || typeof appState === 'undefined') return [];
+    return (appState.items || []).filter(
+      item => item.format === categoryId && cleanYear(item.gotyYear) === String(year)
+    );
+  }
+
+  function getCategorySubs(categoryId) {
+    ensureGotyData();
+    const custom = appState.settings.goty.subcategories[categoryId] || [];
+    return [{ id: BEST_SUB_ID, name: 'Lo Mejor', fixed: true }, ...custom];
+  }
+
+  function getRankKey(year, categoryId, subId) {
+    return `${year}::${categoryId}::${subId}`;
+  }
+
+  function getActiveLimit(year, categoryId, subId) {
+    if (subId !== BEST_SUB_ID) return 10;
+    ensureGotyData();
+    const lim = appState.settings.goty.bestLimit[`${year}::${categoryId}`];
+    return lim === 50 ? 50 : 10;
+  }
+
+  function getRankingSlots(year, categoryId, subId) {
+    ensureGotyData();
+    const limit = getActiveLimit(year, categoryId, subId);
+    const key = getRankKey(year, categoryId, subId);
+    const raw = Array.isArray(appState.settings.goty.rankings[key])
+      ? appState.settings.goty.rankings[key]
+      : [];
+    const eligibleIds = new Set(getEligibleItems(year, categoryId).map(i => i.id));
+    const slots = new Array(limit).fill(null);
+    for (let i = 0; i < Math.min(raw.length, limit); i++) {
+      if (raw[i] && eligibleIds.has(raw[i])) {
+        slots[i] = raw[i];
+      }
+    }
+    return slots;
+  }
+
+  function saveRankingSlots(year, categoryId, subId, slots) {
+    ensureGotyData();
+    const key = getRankKey(year, categoryId, subId);
+    appState.settings.goty.rankings[key] = slots.slice();
+  }
+
+  /* -------------------------------------------------------------------
+   * 2. INYECCIÓN EN BARRA SUPERIOR, <main> Y MODAL DE DETALLES
+   * ------------------------------------------------------------------- */
+  function injectNavAndSection() {
+    const nav = document.querySelector('header nav');
+    if (nav && !document.getElementById('nav-goty')) {
+      const btn = document.createElement('button');
+      btn.id = 'nav-goty';
+      btn.type = 'button';
+      btn.setAttribute('onclick', "window._mvGotyOpenTab()");
+      btn.className = 'flex-1 sm:flex-initial justify-center px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 text-lb-text hover:text-white';
+      btn.innerHTML = `<i class="fa-solid fa-trophy text-amber-400"></i><span>El GOTY</span>`;
+      nav.appendChild(btn);
+    }
+
+    const main = document.querySelector('main');
+    if (main && !document.getElementById('view-goty')) {
+      const sec = document.createElement('section');
+      sec.id = 'view-goty';
+      sec.className = 'hidden space-y-5 w-full';
+      main.appendChild(sec);
+    }
+  }
+
+  function setNavGotyActive(isActive) {
+    const nav = document.querySelector('header nav');
+    const gotyBtn = document.getElementById('nav-goty');
+    if (!nav || !gotyBtn) return;
+
+    const activeCls = 'flex-1 sm:flex-initial justify-center px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 bg-lb-elevated text-white shadow';
+    const idleCls = 'flex-1 sm:flex-initial justify-center px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 text-lb-text hover:text-white';
+
+    if (isActive) {
+      Array.from(nav.querySelectorAll('button')).forEach(b => {
+        b.className = (b.id === 'nav-goty') ? activeCls : idleCls;
+      });
+    } else {
+      gotyBtn.className = idleCls;
+    }
+  }
+
+  function hideGotyView() {
+    const sec = document.getElementById('view-goty');
+    if (sec) sec.classList.add('hidden');
+    setNavGotyActive(false);
+  }
+
+  window._mvGotyOpenTab = function () {
+    injectNavAndSection();
+    const main = document.querySelector('main');
+    if (main) {
+      Array.from(main.children).forEach(el => {
+        if (el.tagName === 'SECTION') el.classList.add('hidden');
+      });
+    }
+    const sec = document.getElementById('view-goty');
+    if (sec) sec.classList.remove('hidden');
+    setNavGotyActive(true);
+    try { currentMainTab = 'goty'; } catch (e) {}
+    renderGotyView();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Integración limpia con la navegación existente
+  const origSwitchMainTab = window.switchMainTab;
+  if (typeof origSwitchMainTab === 'function') {
+    window.switchMainTab = function (tab) {
+      if (tab === 'goty') {
+        window._mvGotyOpenTab();
+        return;
+      }
+      hideGotyView();
+      return origSwitchMainTab.apply(this, arguments);
+    };
+  }
+
+  ['navigateHome', 'openFormatFolder', 'openOrganizerFolder'].forEach(fnName => {
+    const orig = window[fnName];
+    if (typeof orig === 'function') {
+      window[fnName] = function () {
+        hideGotyView();
+        return orig.apply(this, arguments);
+      };
+    }
+  });
+
+  // Inyectar campo "Año (El GOTY)" dentro del modal de detalles
+  function ensureDetailYearInput() {
+    if (document.getElementById('mv-goty-detail-year')) return;
+    const dateInput = document.getElementById('detail-date-input');
+    if (!dateInput) return;
+    const dateBox = dateInput.closest('.rounded-xl') || dateInput.parentElement;
+    if (!dateBox || !dateBox.parentElement) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'bg-[#14181c] p-2.5 rounded-xl border border-lb-border flex items-center justify-between gap-2';
+    wrap.innerHTML = `
+      <div>
+        <label for="mv-goty-detail-year" class="block text-[11px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+          <i class="fa-solid fa-trophy text-[10px]"></i>
+          <span>Año (El GOTY)</span>
+        </label>
+        <span class="text-[10px] text-lb-text/70">Aparecerá automáticamente en ese año</span>
+      </div>
+      <input id="mv-goty-detail-year" type="number" min="1900" max="2100" placeholder="Ej: 2026"
+             class="w-24 bg-lb-surface text-white font-bold text-xs text-center px-2.5 py-1.5 rounded-lg border border-lb-border focus:outline-none focus:border-amber-400 mv-goty-tabular" />
+    `;
+    dateBox.parentElement.insertBefore(wrap, dateBox.nextSibling);
+  }
+
+  const origOpenDetails = window.openDetailsModal;
+  if (typeof origOpenDetails === 'function') {
+    window.openDetailsModal = function (itemId) {
+      ensureDetailYearInput();
+      const res = origOpenDetails.apply(this, arguments);
+      lastEditingDetailId = itemId;
+      const item = (appState.items || []).find(i => i.id === itemId);
+      const inp = document.getElementById('mv-goty-detail-year');
+      if (inp) inp.value = item ? (item.gotyYear || '') : '';
+      return res;
+    };
+  }
+
+  const origSaveDetails = window.saveDetailsModal;
+  if (typeof origSaveDetails === 'function') {
+    window.saveDetailsModal = async function () {
+      const targetId = lastEditingDetailId || (typeof editingItemId !== 'undefined' ? editingItemId : null);
+      const inp = document.getElementById('mv-goty-detail-year');
+      const rawVal = inp ? inp.value.trim() : '';
+      const validY = rawVal ? cleanYear(rawVal) : '';
+
+      if (rawVal && !validY) {
+        toast('Escribe un año válido de 4 dígitos (ej: 2026).', 'info');
+      }
+
+      const res = await origSaveDetails.apply(this, arguments);
+      if (targetId && typeof appState !== 'undefined' && Array.isArray(appState.items)) {
+        const item = appState.items.find(i => i.id === targetId);
+        if (item && (!rawVal || validY)) {
+          item.gotyYear = validY;
+          await persist();
+          scheduleCardYearSync();
+        }
+      }
+      return res;
+    };
+  }
+
+  /* -------------------------------------------------------------------
+   * 3. ASIGNACIÓN DE AÑO DIRECTAMENTE EN LAS TARJETAS DE LA ESTANTERÍA
+   * ------------------------------------------------------------------- */
+  function buildInlineYearHTML(item) {
+    const isEditing = gotyUI.inlineEditItemId === item.id;
+    const y = cleanYear(item.gotyYear);
+
+    if (isEditing) {
+      return `
+        <div class="flex items-center gap-1 w-full mt-1" onclick="event.stopPropagation()">
+          <input id="mv-inline-year-inp-${item.id}" type="number" min="1900" max="2100"
+                 value="${esc(y)}" placeholder="2026"
+                 onclick="event.stopPropagation()"
+                 onkeydown="event.stopPropagation(); if(event.key==='Enter') window._mvGotySaveCardYear(event, '${item.id}'); if(event.key==='Escape') window._mvGotyCancelCardYear(event);"
+                 class="w-full min-w-0 h-6 px-1.5 rounded bg-[#14181c] border border-amber-400 text-white text-[10px] font-bold text-center focus:outline-none mv-goty-tabular" />
+          <button type="button" onclick="window._mvGotySaveCardYear(event, '${item.id}')" title="Guardar año"
+                  class="h-6 px-1.5 rounded bg-[#00e054] text-black text-[10px] font-black flex-shrink-0">✓</button>
+          <button type="button" onclick="window._mvGotyCancelCardYear(event)" title="Cancelar"
+                  class="h-6 px-1.5 rounded bg-[#2c3440] text-white text-[10px] font-bold flex-shrink-0">✕</button>
+        </div>
+      `;
+    }
+
+    return `
+      <button type="button"
+              onclick="window._mvGotyStartCardYear(event, '${item.id}')"
+              title="${y ? `Año GOTY: ${y} (toca para editar)` : 'Asignar año para El GOTY'}"
+              class="mv-card-year-btn ${y ? 'mv-card-year-has' : 'mv-card-year-empty'}">
+        <i class="fa-solid fa-trophy text-[8px]"></i>
+        <span class="mv-goty-tabular">${y ? esc(y) : '+ Año'}</span>
+      </button>
+    `;
+  }
+
+  function syncCardYearBadges() {
+    if (typeof appState === 'undefined' || !Array.isArray(appState.items)) return;
+    const main = document.querySelector('main');
+    if (!main) return;
+
+    const candidates = main.querySelectorAll('[onclick*="openDetailsModal("], [data-item-id]');
+    candidates.forEach(node => {
+      if (node.closest('#view-tierlists') || node.closest('#view-goty')) return;
+
+      const attr = node.getAttribute('onclick') || '';
+      const m = attr.match(/openDetailsModal\(['"]([^'"]+)['"]\)/);
+      const itemId = node.getAttribute('data-item-id') || (m ? m[1] : null);
+      if (!itemId) return;
+
+      const item = appState.items.find(i => i.id === itemId);
+      if (!item) return;
+
+      const poster = node.classList.contains('poster-card') ? node : node.querySelector('.poster-card');
+      if (!poster) return;
+
+      let cardRoot = node;
+      if (
+        node === poster &&
+        node.parentElement &&
+        !node.parentElement.classList.contains('grid') &&
+        node.parentElement.id !== 'clean-poster-grid'
+      ) {
+        cardRoot = node.parentElement;
+      }
+
+      const footerNodes = Array.from(cardRoot.children).filter(el => el !== poster && !el.contains(poster));
+      const stateSig = `${cleanYear(item.gotyYear)}|${gotyUI.inlineEditItemId === item.id ? 'edit' : 'view'}`;
+
+      let slot = cardRoot.querySelector('[data-mv-goty-year-ui="1"]');
+      if (slot && slot.getAttribute('data-mv-goty-sig') === stateSig) return;
+
+      if (!slot) {
+        slot = document.createElement('div');
+        slot.setAttribute('data-mv-goty-year-ui', '1');
+        if (footerNodes.length > 0) {
+          slot.className = 'mt-1 flex items-center';
+          footerNodes[footerNodes.length - 1].appendChild(slot);
+        } else {
+          slot.className = 'absolute bottom-1.5 right-1.5 z-20';
+          poster.appendChild(slot);
+        }
+      }
+
+      slot.setAttribute('data-mv-goty-sig', stateSig);
+      slot.innerHTML = buildInlineYearHTML(item);
+
+      if (gotyUI.inlineEditItemId === item.id) {
+        setTimeout(() => {
+          const inp = document.getElementById(`mv-inline-year-inp-${item.id}`);
+          if (inp) { inp.focus(); inp.select(); }
+        }, 15);
+      }
+    });
+  }
+
+  function scheduleCardYearSync() {
+    if (cardSyncRaf) cancelAnimationFrame(cardSyncRaf);
+    cardSyncRaf = requestAnimationFrame(() => {
+      cardSyncRaf = null;
+      syncCardYearBadges();
+    });
+  }
+
+  window._mvGotyStartCardYear = function (e, itemId) {
+    e.stopPropagation();
+    e.preventDefault();
+    gotyUI.inlineEditItemId = itemId;
+    syncCardYearBadges();
+  };
+
+  window._mvGotyCancelCardYear = function (e) {
+    if (e) { e.stopPropagation(); e.preventDefault(); }
+    gotyUI.inlineEditItemId = null;
+    syncCardYearBadges();
+  };
+
+  window._mvGotySaveCardYear = async function (e, itemId) {
+    if (e) { e.stopPropagation(); e.preventDefault(); }
+    const inp = document.getElementById(`mv-inline-year-inp-${itemId}`);
+    const raw = inp ? inp.value.trim() : '';
+    const valid = raw ? cleanYear(raw) : '';
+
+    if (raw && !valid) {
+      toast('Escribe un año de 4 dígitos (ej: 2026) o déjalo vacío.', 'info');
+      return;
+    }
+
+    const item = (appState.items || []).find(i => i.id === itemId);
+    if (item) {
+      item.gotyYear = valid;
+      await persist();
+      toast(valid ? `"${item.title}" asignada al año ${valid}` : 'Año quitado de la obra', valid ? 'success' : 'info');
+    }
+    gotyUI.inlineEditItemId = null;
+    syncCardYearBadges();
+  };
+
+  /* -------------------------------------------------------------------
+   * 4. RENDERIZADO DE LA VISTA PRINCIPAL "EL GOTY"
+   * ------------------------------------------------------------------- */
+  function renderGotyView() {
+    if (!ensureGotyData()) return;
+    const sec = document.getElementById('view-goty');
+    if (!sec) return;
+
+    const years = getAvailableYears();
+    if (!years.includes(gotyUI.activeYear)) {
+      gotyUI.activeYear = years[0] || null;
+    }
+
+    const formats = getFormats();
+    if (!formats.some(f => f.id === gotyUI.activeCategory)) {
+      gotyUI.activeCategory = formats[0].id;
+    }
+
+    const subs = getCategorySubs(gotyUI.activeCategory);
+    if (!subs.some(s => s.id === gotyUI.activeSubId)) {
+      gotyUI.activeSubId = BEST_SUB_ID;
+    }
+
+    const activeFmt = formats.find(f => f.id === gotyUI.activeCategory) || formats[0];
+    const activeSub = subs.find(s => s.id === gotyUI.activeSubId) || subs[0];
+    const isBestSub = activeSub.id === BEST_SUB_ID;
+
+    // Si todavía no hay ningún año asignado en Estantería
+    if (!gotyUI.activeYear) {
+      sec.innerHTML = `
+        <div class="bg-[#1b2128] rounded-2xl border border-white/[0.08] p-8 sm:p-12 text-center space-y-4 shadow-xl">
+          <div class="w-14 h-14 rounded-2xl bg-amber-400/10 border border-amber-400/30 text-amber-400 mx-auto flex items-center justify-center text-2xl">
+            <i class="fa-solid fa-trophy"></i>
+          </div>
+          <div class="space-y-1.5 max-w-md mx-auto">
+            <h1 class="text-xl font-extrabold text-white tracking-tight">El GOTY — Tus Premios Anuales</h1>
+            <p class="text-xs sm:text-sm text-[#9ab] leading-relaxed">
+              Aún no has asignado un año a ninguna obra. Entra a tu <strong class="text-white">Estantería</strong>, toca el botón <span class="px-1.5 py-0.5 rounded bg-white/10 text-amber-400 font-bold text-[11px]">+ Año</span> debajo de cualquier portada (o en su ficha) y los años aparecerán aquí automáticamente.
+            </p>
+          </div>
+          <button onclick="switchMainTab('catalog')"
+                  class="px-4 py-2.5 rounded-xl bg-[#00e054] hover:bg-[#00c84b] text-black font-bold text-xs inline-flex items-center gap-2 shadow">
+            <i class="fa-solid fa-layer-group"></i>
+            <span>Ir a mi Estantería</span>
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    const year = gotyUI.activeYear;
+    const eligible = getEligibleItems(year, activeFmt.id);
+    const limit = getActiveLimit(year, activeFmt.id, activeSub.id);
+    const slots = getRankingSlots(year, activeFmt.id, activeSub.id);
+    const filledCount = slots.filter(Boolean).length;
+    const byId = new Map(eligible.map(i => [i.id, i]));
+
+    // Preparar filas del #4 al límite (10 o 50)
+    const listIndices = [];
+    for (let i = 3; i < limit; i++) {
+      if (limit === 50 && gotyUI.onlyFilled50 && !slots[i]) continue;
+      listIndices.push(i);
+    }
+
+    sec.innerHTML = `
+      <div class="space-y-4 w-full">
+
+        <!-- NIVEL 1: BARRA DE AÑOS DETECTADOS -->
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div class="flex items-center gap-2 overflow-x-auto mv-goty-no-scroll pb-0.5 flex-1">
+            ${years.map(y => {
+              const isAct = y === year;
+              const yTotal = (appState.items || []).filter(i => cleanYear(i.gotyYear) === y).length;
+              return `
+                <button onclick="window._mvGotySetYear('${y}')"
+                        class="flex-shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-2 border mv-goty-tabular ${
+                          isAct
+                            ? 'bg-amber-400/15 text-amber-300 border-amber-400/45 shadow-sm'
+                            : 'bg-[#1b2128] text-[#9ab] hover:text-white border-white/[0.06]'
+                        }">
+                  <i class="fa-solid fa-trophy text-[10px] ${isAct ? 'text-amber-400' : 'text-[#5b6877]'}"></i>
+                  <span>${y}</span>
+                  <span class="text-[10px] px-1.5 py-0.5 rounded-md ${isAct ? 'bg-black/30 text-amber-200' : 'bg-white/[0.04] text-[#7c8a99]'}">${yTotal}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <span class="text-[11px] text-[#7c8a99] hidden sm:inline">
+            Edita años directo en tu Estantería
+          </span>
+        </div>
+
+        <!-- NIVEL 2: SELECTOR DE LAS 6 CATEGORÍAS -->
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
+          ${formats.map(fmt => {
+            const isAct = fmt.id === activeFmt.id;
+            const cnt = getEligibleItems(year, fmt.id).length;
+            return `
+              <button onclick="window._mvGotySetCategory('${fmt.id}')"
+                      class="p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between gap-1.5 min-w-0 ${
+                        isAct
+                          ? 'bg-[#232b35] border-white/20 shadow-md'
+                          : 'bg-[#181e25] border-white/[0.06] hover:bg-[#1e252e]'
+                      }">
+                <div class="flex items-center justify-between gap-1">
+                  <i class="fa-solid ${fmt.icon} text-xs" style="color:${isAct ? fmt.accent : '#6e7d8c'}"></i>
+                  <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md mv-goty-tabular ${
+                    cnt > 0 ? 'bg-black/35 text-white' : 'bg-white/[0.03] text-[#5b6877]'
+                  }">${cnt}</span>
+                </div>
+                <span class="text-[11px] font-bold truncate ${isAct ? 'text-white' : 'text-[#8c9baa]'}">${esc(fmt.name)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        <!-- NIVEL 3: TARJETA DEL RANKING (SUBCATEGORÍAS + CONTROLES) -->
+        <div class="bg-[#1b2128] rounded-2xl border border-white/[0.08] shadow-lg overflow-visible">
+
+          <!-- Cabecera de categoría + año -->
+          <div class="px-4 sm:px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-amber-400">
+                <span>Premios ${year}</span>
+                <span class="text-white/20">•</span>
+                <span class="text-[#9ab]">${eligible.length} ${eligible.length === 1 ? 'elegible' : 'elegibles'}</span>
+              </div>
+              <div class="flex items-center gap-2 mt-0.5">
+                <h2 class="text-lg sm:text-xl font-extrabold text-white tracking-tight truncate">
+                  ${esc(activeFmt.name)} — ${esc(activeSub.name)}
+                </h2>
+                ${!isBestSub ? `
+                  <div class="relative mv-goty-menu-wrap">
+                    <button onclick="window._mvGotyToggleSubMenu(event)" title="Opciones de subcategoría"
+                            class="w-7 h-7 rounded-lg text-[#7c8a99] hover:text-white hover:bg-white/[0.07] flex items-center justify-center">
+                      <i class="fa-solid fa-ellipsis text-xs"></i>
+                    </button>
+                    ${gotyUI.openSubMenu ? `
+                      <div class="mv-goty-anim absolute left-0 mt-1.5 w-44 rounded-xl bg-[#222a33] border border-white/10 shadow-2xl py-1.5 z-40 text-xs">
+                        <button onclick="window._mvGotyOpenDialog('renameSub')" class="w-full px-3.5 py-2 text-left text-white hover:bg-white/[0.07] flex items-center gap-2">
+                          <i class="fa-solid fa-pen text-[#9ab] w-3.5"></i><span>Renombrar</span>
+                        </button>
+                        <div class="my-1 border-t border-white/[0.07]"></div>
+                        <button onclick="window._mvGotyOpenDialog('deleteSub')" class="w-full px-3.5 py-2 text-left text-red-300 hover:bg-red-500/15 flex items-center gap-2">
+                          <i class="fa-solid fa-trash-can w-3.5"></i><span>Eliminar</span>
+                        </button>
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+
+            <!-- Acciones principales -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button onclick="window._mvGotyAutoFill()" ${eligible.length === 0 ? 'disabled' : ''}
+                      title="Llenar puestos automáticamente usando tus notas /10"
+                      class="h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-35 text-[#dce4ec] text-xs font-semibold border border-white/[0.08] flex items-center gap-1.5">
+                <i class="fa-solid fa-wand-magic-sparkles text-amber-400 text-[11px]"></i>
+                <span class="hidden sm:inline">Auto-llenar</span>
+              </button>
+              <button onclick="window._mvGotyOpenDialog('clearBoard')" ${filledCount === 0 ? 'disabled' : ''}
+                      class="h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-35 text-[#9ab] hover:text-white text-xs font-semibold border border-white/[0.08]">
+                Vaciar
+              </button>
+              <button onclick="window._mvGotyExportPNG()" ${filledCount === 0 ? 'disabled' : ''}
+                      class="h-8 px-3 rounded-lg bg-[#00e054] hover:bg-[#00c84b] disabled:opacity-35 text-black text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                <i class="fa-solid fa-download text-[11px]"></i>
+                <span>PNG</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Pestañas de subcategorías + Regla Top 10 / Top 50 -->
+          <div class="px-4 sm:px-5 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="flex items-center gap-1 overflow-x-auto mv-goty-no-scroll -mb-px pt-1">
+              ${subs.map(sub => {
+                const isAct = sub.id === activeSub.id;
+                const subSlots = getRankingSlots(year, activeFmt.id, sub.id);
+                const cnt = subSlots.filter(Boolean).length;
+                return `
+                  <button onclick="window._mvGotySetSub('${sub.id}')"
+                          class="flex-shrink-0 px-3 py-2.5 text-xs font-semibold transition-colors flex items-center gap-1.5 border-b-2 ${
+                            isAct
+                              ? 'text-white border-amber-400'
+                              : 'text-[#8c9baa] hover:text-white border-transparent'
+                          }">
+                    ${sub.fixed ? `<i class="fa-solid fa-crown text-[10px] ${isAct ? 'text-amber-400' : 'text-[#6e7d8c]'}"></i>` : ''}
+                    <span>${esc(sub.name)}</span>
+                    ${cnt > 0 ? `<span class="text-[10px] mv-goty-tabular ${isAct ? 'text-amber-300' : 'text-[#637180]'}">${cnt}</span>` : ''}
+                  </button>
+                `;
+              }).join('')}
+
+              <button onclick="window._mvGotyOpenDialog('createSub')"
+                      class="flex-shrink-0 ml-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#7c8a99] hover:text-white hover:bg-white/[0.05] flex items-center gap-1">
+                <i class="fa-solid fa-plus text-[10px]"></i>
+                <span>Subcategoría</span>
+              </button>
+            </div>
+
+            <!-- Control de Top 10 / Top 50 (estricto solo en Lo Mejor) -->
+            <div class="flex items-center justify-between sm:justify-end gap-2 py-2 sm:py-1.5 border-t sm:border-t-0 border-white/[0.05]">
+              ${isBestSub ? `
+                <div class="inline-flex bg-[#14181c] p-0.5 rounded-lg border border-white/[0.07] text-[11px]">
+                  <button onclick="window._mvGotySetLimit(10)"
+                          class="px-2.5 py-1 rounded-md font-bold transition-colors ${limit === 10 ? 'bg-amber-400 text-black' : 'text-[#8c9baa] hover:text-white'}">
+                    Top 10
+                  </button>
+                  <button onclick="window._mvGotySetLimit(50)"
+                          class="px-2.5 py-1 rounded-md font-bold transition-colors ${limit === 50 ? 'bg-amber-400 text-black' : 'text-[#8c9baa] hover:text-white'}">
+                    Top 50
+                  </button>
+                </div>
+              ` : `
+                <span class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#14181c] text-[#9ab] border border-white/[0.06]">
+                  Top 10
+                </span>
+              `}
+              <span class="text-[11px] font-semibold text-[#8c9baa] mv-goty-tabular">${filledCount}/${limit}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- AVISO SI NO HAY OBRAS EN ESTA CATEGORÍA PARA ESTE AÑO -->
+        ${eligible.length === 0 ? `
+          <div class="bg-[#1b2128]/70 border border-dashed border-white/15 rounded-2xl p-6 text-center space-y-2">
+            <p class="text-sm font-bold text-white">No tienes obras de ${esc(activeFmt.name)} marcadas en ${year}</p>
+            <p class="text-xs text-[#9ab]">Entra a <strong>${esc(activeFmt.name)}</strong> en tu Estantería y asigna el año <strong>${year}</strong> a las obras que quieras nominar aquí.</p>
+          </div>
+        ` : `
+          <!-- PODIO PRINCIPAL TOP 3 -->
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between px-1">
+              <h3 class="text-xs font-extrabold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                <i class="fa-solid fa-medal"></i>
+                <span>Podio Principal</span>
+              </h3>
+              <span class="text-[11px] text-[#7c8a99]">Arrastra entre puestos para intercambiar</span>
+            </div>
+
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5 items-end">
+              ${renderPodiumCard(0, slots[0] ? byId.get(slots[0]) : null, activeFmt, isBestSub)}
+              ${renderPodiumCard(1, slots[1] ? byId.get(slots[1]) : null, activeFmt, isBestSub)}
+              ${renderPodiumCard(2, slots[2] ? byId.get(slots[2]) : null, activeFmt, isBestSub)}
+            </div>
+          </div>
+
+          <!-- LISTA UNIFORME DEL #4 AL #10 / #50 -->
+          <div class="space-y-2.5 pt-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+              <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab] flex items-center gap-1.5">
+                <i class="fa-solid fa-list-ol text-[#40bcf4]"></i>
+                <span>Ranking #4 — #${limit}</span>
+              </h3>
+
+              ${limit === 50 ? `
+                <div class="inline-flex bg-[#1b2128] p-0.5 rounded-lg border border-white/[0.08] text-[11px]">
+                  <button onclick="window._mvGotySetOnlyFilled50(false)"
+                          class="px-2.5 py-1 rounded-md font-semibold ${!gotyUI.onlyFilled50 ? 'bg-[#2a333e] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                    Todos (4–50)
+                  </button>
+                  <button onclick="window._mvGotySetOnlyFilled50(true)"
+                          class="px-2.5 py-1 rounded-md font-semibold ${gotyUI.onlyFilled50 ? 'bg-[#2a333e] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                    Solo ocupados
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="space-y-2">
+              ${listIndices.length === 0
+                ? `<div class="bg-[#1b2128]/50 border border-dashed border-white/10 rounded-xl p-5 text-center text-xs text-[#8c9baa]">
+                     No hay puestos ocupados entre #4 y #50 aún. Cambia a "Todos (4–50)" para añadir obras.
+                   </div>`
+                : listIndices.map(idx => renderUniformRankRow(idx, slots[idx] ? byId.get(slots[idx]) : null, limit)).join('')
+              }
+            </div>
+          </div>
+        `}
+      </div>
+
+      <!-- MODAL SELECTOR DE OBRA PARA UN PUESTO -->
+      ${gotyUI.pickerSlotIndex !== null ? renderPickerModal(year, activeFmt, eligible, slots) : ''}
+
+      <!-- MODAL DIÁLOGOS DE SUBCATEGORÍA / VACIAR -->
+      ${gotyUI.dialog ? renderGotyDialogModal(activeFmt, activeSub) : ''}
+    `;
+
+    if (gotyUI.dialog) {
+      setTimeout(() => {
+        const inp = document.getElementById('mv-goty-dialog-inp');
+        if (inp) { inp.focus(); inp.select(); }
+      }, 25);
+    } else if (gotyUI.pickerSlotIndex !== null) {
+      setTimeout(() => {
+        const inp = document.getElementById('mv-goty-picker-search');
+        if (inp) inp.focus();
+      }, 25);
+    }
+  }
+
+  function renderPodiumCard(slotIdx, item, fmt, isBestSub) {
+    const rank = slotIdx + 1;
+    const isFirst = rank === 1;
+    const isSecond = rank === 2;
+
+    const layoutCls = isFirst
+      ? 'col-span-2 md:col-span-1 order-1 md:order-2 mv-goty-podium-1'
+      : isSecond
+        ? 'col-span-1 order-2 md:order-1 mv-goty-podium-2'
+        : 'col-span-1 order-3 md:order-3 mv-goty-podium-3';
+
+    const badgeBg = isFirst
+      ? 'bg-amber-400 text-black'
+      : isSecond
+        ? 'bg-slate-300 text-black'
+        : 'bg-amber-700 text-white';
+
+    const labelText = isFirst
+      ? (fmt.id === 'videojuegos' && isBestSub ? 'GOTY #1' : 'GANADOR #1')
+      : `#${rank}`;
+
+    const posterSizeCls = isFirst ? 'w-32 sm:w-36 md:w-40' : 'w-24 sm:w-28 md:w-32';
+
+    return `
+      <div data-goty-slot="${slotIdx}"
+           ${item ? 'draggable="true"' : ''}
+           ondragstart="window._mvGotyDragStart(event, ${slotIdx})"
+           ondragend="window._mvGotyDragEnd(event)"
+           ondragover="window._mvGotyDragOver(event)"
+           ondragleave="window._mvGotyDragLeave(event)"
+           ondrop="window._mvGotyDrop(event, ${slotIdx})"
+           class="rounded-2xl border p-3 sm:p-4 flex flex-col items-center text-center gap-2.5 transition-all relative ${layoutCls}">
+
+        <!-- Insignia de puesto -->
+        <div class="w-full flex items-center justify-between gap-1">
+          <span class="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase tracking-wider ${badgeBg} mv-goty-tabular">
+            ${isFirst ? '<i class="fa-solid fa-crown mr-1"></i>' : ''}${labelText}
+          </span>
+          ${item ? `
+            <div class="flex items-center gap-1">
+              <button onclick="window._mvGotyOpenPicker(${slotIdx})" title="Cambiar obra"
+                      class="w-6 h-6 rounded-md bg-black/35 hover:bg-black/60 text-white/80 hover:text-white text-[10px] flex items-center justify-center">
+                <i class="fa-solid fa-arrows-rotate"></i>
+              </button>
+              <button onclick="window._mvGotyRemoveSlot(${slotIdx})" title="Quitar del puesto"
+                      class="w-6 h-6 rounded-md bg-black/35 hover:bg-red-500/40 text-white/80 hover:text-red-200 text-[10px] flex items-center justify-center">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- Portada o estado vacío -->
+        ${item ? `
+          <div onclick="window._mvGotyOpenPicker(${slotIdx})"
+               class="${posterSizeCls} aspect-[2/3] rounded-xl overflow-hidden border border-white/20 shadow-2xl cursor-pointer bg-[#14181c] flex-shrink-0 hover:scale-[1.02] transition-transform">
+            <img src="${item.coverData}" alt="${esc(item.title)}" class="w-full h-full object-cover pointer-events-none" />
+          </div>
+          <div class="w-full space-y-1 min-w-0">
+            <h4 class="text-xs sm:text-sm font-extrabold text-white line-clamp-2 leading-snug" title="${esc(item.title)}">${esc(item.title)}</h4>
+            ${Number(item.rating || 0) > 0 ? `
+              <span class="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-black/35 mv-goty-tabular"
+                    style="color:${getScoreColor(item.rating)}">
+                ★ ${Number(item.rating).toFixed(1)}<span class="opacity-55 font-semibold">/10</span>
+              </span>
+            ` : `<span class="text-[10px] text-[#7c8a99]">Sin nota</span>`}
+          </div>
+        ` : `
+          <button onclick="window._mvGotyOpenPicker(${slotIdx})"
+                  class="${posterSizeCls} aspect-[2/3] rounded-xl border-2 border-dashed border-white/15 hover:border-amber-400/60 bg-black/25 hover:bg-black/40 flex flex-col items-center justify-center gap-2 text-[#8c9baa] hover:text-white transition-all">
+            <i class="fa-solid fa-plus text-base"></i>
+            <span class="text-[11px] font-bold px-2">Elegir #${rank}</span>
+          </button>
+          <span class="text-[11px] text-[#7c8a99]">Puesto vacío</span>
+        `}
+      </div>
+    `;
+  }
+
+  function renderUniformRankRow(slotIdx, item, limit) {
+    const rank = slotIdx + 1;
+    const rankLabel = rank < 10 ? `#0${rank}` : `#${rank}`;
+
+    return `
+      <div data-goty-slot="${slotIdx}"
+           ${item ? 'draggable="true"' : ''}
+           ondragstart="window._mvGotyDragStart(event, ${slotIdx})"
+           ondragend="window._mvGotyDragEnd(event)"
+           ondragover="window._mvGotyDragOver(event)"
+           ondragleave="window._mvGotyDragLeave(event)"
+           ondrop="window._mvGotyDrop(event, ${slotIdx})"
+           class="bg-[#1b2128] hover:bg-[#202730] border border-white/[0.07] rounded-xl px-2.5 sm:px-3.5 py-2 flex items-center gap-3 transition-colors">
+
+        <!-- Número tabular uniforme -->
+        <div class="w-9 sm:w-10 flex-shrink-0 text-center">
+          <span class="text-xs sm:text-sm font-black mv-goty-tabular ${item ? 'text-white' : 'text-[#5b6877]'}">${rankLabel}</span>
+        </div>
+
+        <!-- Portada idéntica 44x66 px para del #4 al #50 -->
+        ${item ? `
+          <div onclick="window._mvGotyOpenPicker(${slotIdx})"
+               class="w-11 h-[66px] flex-shrink-0 rounded-md overflow-hidden border border-white/15 bg-[#14181c] cursor-pointer shadow">
+            <img src="${item.coverData}" alt="${esc(item.title)}" class="w-full h-full object-cover pointer-events-none" />
+          </div>
+        ` : `
+          <button onclick="window._mvGotyOpenPicker(${slotIdx})"
+                  class="w-11 h-[66px] flex-shrink-0 rounded-md border border-dashed border-white/15 hover:border-[#00e054] bg-[#14181c] text-[#6e7d8c] hover:text-[#00e054] flex items-center justify-center transition-colors">
+            <i class="fa-solid fa-plus text-xs"></i>
+          </button>
+        `}
+
+        <!-- Contenido central -->
+        ${item ? `
+          <div class="flex-1 min-w-0">
+            <h4 class="text-xs sm:text-sm font-bold text-white truncate">${esc(item.title)}</h4>
+            <div class="flex flex-wrap items-center gap-2 mt-1">
+              ${Number(item.rating || 0) > 0 ? `
+                <span class="text-[11px] font-extrabold mv-goty-tabular" style="color:${getScoreColor(item.rating)}">
+                  ★ ${Number(item.rating).toFixed(1)}<span class="opacity-55 font-semibold">/10</span>
+                </span>
+              ` : `<span class="text-[11px] text-[#6e7d8c]">Sin nota</span>`}
+              ${item.platform ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#9ab]">${esc(item.platform)}</span>` : ''}
+            </div>
+          </div>
+
+          <!-- Controles derechos uniformes -->
+          <div class="flex items-center gap-1 flex-shrink-0">
+            <button onclick="window._mvGotyShiftSlot(${slotIdx}, -1)" title="Subir puesto"
+                    class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+              <i class="fa-solid fa-chevron-up"></i>
+            </button>
+            <button onclick="window._mvGotyShiftSlot(${slotIdx}, 1)" ${slotIdx >= limit - 1 ? 'disabled' : ''} title="Bajar puesto"
+                    class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+              <i class="fa-solid fa-chevron-down"></i>
+            </button>
+            <button onclick="window._mvGotyOpenPicker(${slotIdx})" title="Cambiar obra"
+                    class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+              <i class="fa-solid fa-arrows-rotate"></i>
+            </button>
+            <button onclick="window._mvGotyRemoveSlot(${slotIdx})" title="Quitar"
+                    class="w-7 h-7 rounded-lg bg-red-500/10 hover:bg-red-500/25 text-red-300 text-[10px] flex items-center justify-center">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        ` : `
+          <div onclick="window._mvGotyOpenPicker(${slotIdx})" class="flex-1 min-w-0 cursor-pointer py-2">
+            <span class="text-xs text-[#6e7d8c] hover:text-[#9ab]">Puesto #${rank} disponible — Toca para elegir</span>
+          </div>
+          <button onclick="window._mvGotyOpenPicker(${slotIdx})"
+                  class="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#dce4ec] text-[11px] font-semibold flex-shrink-0">
+            Elegir
+          </button>
+        `}
+      </div>
+    `;
+  }
+
+  function renderPickerModal(year, fmt, eligible, slots) {
+    const slotIdx = gotyUI.pickerSlotIndex;
+    const q = gotyUI.pickerQuery.trim().toLowerCase();
+    const filtered = eligible
+      .filter(i => !q || (i.title || '').toLowerCase().includes(q))
+      .sort((a, b) => (Number(b.rating || 0) - Number(a.rating || 0)));
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+           onclick="if(event.target===this) window._mvGotyClosePicker()">
+        <div class="mv-goty-anim bg-[#1b2128] border border-white/10 rounded-2xl max-w-xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+          <div class="px-4 py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-extrabold text-white">Elegir para el puesto #${slotIdx + 1}</h3>
+              <p class="text-[11px] text-[#9ab]">${esc(fmt.name)} del año ${year} (${eligible.length} disponibles)</p>
+            </div>
+            <button onclick="window._mvGotyClosePicker()" class="w-7 h-7 rounded-lg text-[#9ab] hover:text-white hover:bg-white/[0.06] flex items-center justify-center">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+
+          <div class="p-3 border-b border-white/[0.06]">
+            <input id="mv-goty-picker-search" type="text" value="${esc(gotyUI.pickerQuery)}"
+                   oninput="window._mvGotySetPickerQuery(this.value)"
+                   placeholder="🔍 Filtrar por título..."
+                   class="w-full h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs focus:outline-none focus:border-amber-400" />
+          </div>
+
+          <div id="mv-goty-picker-list" class="p-3 overflow-y-auto flex-1 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            ${renderPickerItemsHTML(filtered, slots, slotIdx)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPickerItemsHTML(filtered, slots, targetSlotIdx) {
+    if (filtered.length === 0) {
+      return `<div class="col-span-full py-8 text-center text-xs text-[#8c9baa]">No se encontraron obras con ese nombre.</div>`;
+    }
+    return filtered.map(item => {
+      const currentPos = slots.indexOf(item.id);
+      const isHere = currentPos === targetSlotIdx;
+      return `
+        <button type="button" onclick="window._mvGotyAssignItem(${targetSlotIdx}, '${item.id}')"
+                class="text-left bg-[#14181c] hover:bg-[#232b35] border ${isHere ? 'border-amber-400' : 'border-white/[0.07]'} rounded-xl p-2 flex flex-col gap-1.5 transition-colors relative">
+          ${currentPos > -1 ? `
+            <span class="absolute top-2.5 right-2.5 z-10 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[10px] font-black mv-goty-tabular shadow">
+              #${currentPos + 1}
+            </span>
+          ` : ''}
+          <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-[#1f252c]">
+            <img src="${item.coverData}" alt="${esc(item.title)}" class="w-full h-full object-cover" />
+          </div>
+          <span class="text-[11px] font-bold text-white line-clamp-2 leading-tight">${esc(item.title)}</span>
+          ${Number(item.rating || 0) > 0 ? `
+            <span class="text-[10px] font-extrabold mv-goty-tabular" style="color:${getScoreColor(item.rating)}">★ ${Number(item.rating).toFixed(1)}/10</span>
+          ` : ''}
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderGotyDialogModal(fmt, activeSub) {
+    const d = gotyUI.dialog;
+    if (!d) return '';
+    let title = '', subtitle = '', body = '', btnText = 'Guardar', danger = false;
+
+    if (d.type === 'createSub') {
+      title = `Nueva subcategoría en ${fmt.name}`;
+      subtitle = 'Las subcategorías personalizadas tienen su propio ranking Top 10.';
+      btnText = 'Crear';
+      body = `<input id="mv-goty-dialog-inp" type="text" placeholder="Ej: Acción, Aventura, RPG, Terror, Ciencia Ficción..."
+                     onkeydown="if(event.key==='Enter') window._mvGotySubmitDialog()"
+                     class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-amber-400" />`;
+    } else if (d.type === 'renameSub') {
+      title = 'Renombrar subcategoría';
+      body = `<input id="mv-goty-dialog-inp" type="text" value="${esc(activeSub.name)}"
+                     onkeydown="if(event.key==='Enter') window._mvGotySubmitDialog()"
+                     class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-amber-400" />`;
+    } else if (d.type === 'deleteSub') {
+      title = `¿Eliminar "${activeSub.name}"?`;
+      subtitle = 'Se borrarán los rankings guardados en esta subcategoría. Tus obras en la Estantería siguen intactas.';
+      btnText = 'Eliminar';
+      danger = true;
+    } else if (d.type === 'clearBoard') {
+      title = '¿Vaciar este ranking?';
+      subtitle = 'Todos los puestos de este año y subcategoría quedarán vacíos.';
+      btnText = 'Vaciar';
+      danger = true;
+    }
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+           onclick="if(event.target===this) window._mvGotyCloseDialog()">
+        <div class="mv-goty-anim bg-[#1b2128] border border-white/10 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+          <div class="space-y-1">
+            <h3 class="text-base font-extrabold text-white">${esc(title)}</h3>
+            ${subtitle ? `<p class="text-xs text-[#9ab] leading-relaxed">${esc(subtitle)}</p>` : ''}
+          </div>
+          ${body}
+          <div class="flex justify-end gap-2 pt-2 border-t border-white/[0.07]">
+            <button onclick="window._mvGotyCloseDialog()" class="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-white text-xs font-semibold">Cancelar</button>
+            <button onclick="window._mvGotySubmitDialog()" class="px-4 py-2 rounded-xl text-xs font-bold ${danger ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-[#00e054] hover:bg-[#00c84b] text-black'}">${esc(btnText)}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* -------------------------------------------------------------------
+   * 5. CONTROLADORES DE INTERACCIÓN Y DRAG & DROP
+   * ------------------------------------------------------------------- */
+  window._mvGotySetYear = function (y) { gotyUI.activeYear = y; gotyUI.openSubMenu = false; renderGotyView(); };
+  window._mvGotySetCategory = function (cat) { gotyUI.activeCategory = cat; gotyUI.activeSubId = BEST_SUB_ID; gotyUI.openSubMenu = false; renderGotyView(); };
+  window._mvGotySetSub = function (subId) { gotyUI.activeSubId = subId; gotyUI.openSubMenu = false; renderGotyView(); };
+  window._mvGotySetOnlyFilled50 = function (val) { gotyUI.onlyFilled50 = !!val; renderGotyView(); };
+  window._mvGotyToggleSubMenu = function (e) { e.stopPropagation(); gotyUI.openSubMenu = !gotyUI.openSubMenu; renderGotyView(); };
+
+  window._mvGotySetLimit = async function (lim) {
+    if (gotyUI.activeSubId !== BEST_SUB_ID) return;
+    ensureGotyData();
+    appState.settings.goty.bestLimit[`${gotyUI.activeYear}::${gotyUI.activeCategory}`] = lim === 50 ? 50 : 10;
+    await persist();
+    renderGotyView();
+  };
+
+  window._mvGotyOpenPicker = function (slotIdx) {
+    gotyUI.pickerSlotIndex = slotIdx;
+    gotyUI.pickerQuery = '';
+    gotyUI.openSubMenu = false;
+    renderGotyView();
+  };
+  window._mvGotyClosePicker = function () { gotyUI.pickerSlotIndex = null; renderGotyView(); };
+
+  window._mvGotySetPickerQuery = function (q) {
+    gotyUI.pickerQuery = q;
+    const container = document.getElementById('mv-goty-picker-list');
+    if (!container) return;
+    const eligible = getEligibleItems(gotyUI.activeYear, gotyUI.activeCategory);
+    const slots = getRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+    const term = q.trim().toLowerCase();
+    const filtered = eligible
+      .filter(i => !term || (i.title || '').toLowerCase().includes(term))
+      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+    container.innerHTML = renderPickerItemsHTML(filtered, slots, gotyUI.pickerSlotIndex);
+  };
+
+  window._mvGotyAssignItem = async function (slotIdx, itemId) {
+    const slots = getRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+    const prevIdx = slots.indexOf(itemId);
+    if (prevIdx > -1) slots[prevIdx] = null;
+    slots[slotIdx] = itemId;
+    saveRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId, slots);
+    gotyUI.pickerSlotIndex = null;
+    await persist();
+    renderGotyView();
+  };
+
+  window._mvGotyRemoveSlot = async function (slotIdx) {
+    const slots = getRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+    slots[slotIdx] = null;
+    saveRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId, slots);
+    await persist();
+    renderGotyView();
+  };
+
+  window._mvGotyShiftSlot = async function (slotIdx, delta) {
+    const slots = getRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+    const target = slotIdx + delta;
+    if (target < 0 || target >= slots.length) return;
+    const tmp = slots[target];
+    slots[target] = slots[slotIdx];
+    slots[slotIdx] = tmp;
+    saveRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId, slots);
+    await persist();
+    renderGotyView();
+  };
+
+  window._mvGotyAutoFill = async function () {
+    const eligible = getEligibleItems(gotyUI.activeYear, gotyUI.activeCategory);
+    if (!eligible.length) return;
+    const limit = getActiveLimit(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+    const sorted = eligible.slice().sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+    const slots = new Array(limit).fill(null);
+    for (let i = 0; i < Math.min(limit, sorted.length); i++) {
+      slots[i] = sorted[i].id;
+    }
+    saveRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId, slots);
+    await persist();
+    renderGotyView();
+    toast('Ranking llenado automáticamente por nota');
+  };
+
+  // Drag & Drop entre Podio y Lista Uniforme
+  window._mvGotyDragStart = function (e, slotIdx) {
+    gotyUI.draggedSlotIndex = slotIdx;
+    e.dataTransfer.setData('text/plain', String(slotIdx));
+    e.currentTarget.classList.add('mv-goty-dragging');
+  };
+  window._mvGotyDragEnd = function () {
+    gotyUI.draggedSlotIndex = null;
+    document.querySelectorAll('.mv-goty-dragging, .mv-goty-drag-over').forEach(el => {
+      el.classList.remove('mv-goty-dragging', 'mv-goty-drag-over');
+    });
+  };
+  window._mvGotyDragOver = function (e) {
+    if (gotyUI.draggedSlotIndex === null) return;
+    e.preventDefault();
+    e.currentTarget.classList.add('mv-goty-drag-over');
+  };
+  window._mvGotyDragLeave = function (e) { e.currentTarget.classList.remove('mv-goty-drag-over'); };
+  window._mvGotyDrop = async function (e, targetIdx) {
+    e.preventDefault();
+    e.currentTarget.classList.remove('mv-goty-drag-over');
+    const fromIdx = gotyUI.draggedSlotIndex;
+    gotyUI.draggedSlotIndex = null;
+    if (fromIdx === null || fromIdx === targetIdx) return;
+
+    const slots = getRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+    const tmp = slots[targetIdx];
+    slots[targetIdx] = slots[fromIdx];
+    slots[fromIdx] = tmp;
+    saveRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId, slots);
+    await persist();
+    renderGotyView();
+  };
+
+  // Diálogos propios
+  window._mvGotyOpenDialog = function (type) { gotyUI.openSubMenu = false; gotyUI.dialog = { type }; renderGotyView(); };
+  window._mvGotyCloseDialog = function () { gotyUI.dialog = null; renderGotyView(); };
+  window._mvGotySubmitDialog = async function () {
+    const d = gotyUI.dialog;
+    if (!d) return;
+    ensureGotyData();
+    const subs = appState.settings.goty.subcategories[gotyUI.activeCategory];
+    const inp = document.getElementById('mv-goty-dialog-inp');
+
+    if (d.type === 'createSub') {
+      const name = (inp?.value || '').trim();
+      if (!name) return;
+      const newSub = { id: 'sub_' + Date.now(), name };
+      subs.push(newSub);
+      gotyUI.activeSubId = newSub.id;
+      toast(`Subcategoría "${name}" creada`);
+    } else if (d.type === 'renameSub') {
+      const name = (inp?.value || '').trim();
+      const target = subs.find(s => s.id === gotyUI.activeSubId);
+      if (target && name) {
+        target.name = name;
+        toast(`Renombrada a "${name}"`);
+      }
+    } else if (d.type === 'deleteSub') {
+      const subId = gotyUI.activeSubId;
+      appState.settings.goty.subcategories[gotyUI.activeCategory] = subs.filter(s => s.id !== subId);
+      Object.keys(appState.settings.goty.rankings).forEach(k => {
+        if (k.endsWith(`::${gotyUI.activeCategory}::${subId}`)) {
+          delete appState.settings.goty.rankings[k];
+        }
+      });
+      gotyUI.activeSubId = BEST_SUB_ID;
+      toast('Subcategoría eliminada', 'info');
+    } else if (d.type === 'clearBoard') {
+      const limit = getActiveLimit(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId);
+      saveRankingSlots(gotyUI.activeYear, gotyUI.activeCategory, gotyUI.activeSubId, new Array(limit).fill(null));
+      toast('Ranking vaciado', 'info');
+    }
+
+    gotyUI.dialog = null;
+    await persist();
+    renderGotyView();
+  };
+
+  /* -------------------------------------------------------------------
+   * 6. EXPORTACIÓN PNG (PODIO TOP 3 + LISTA UNIFORME)
+   * ------------------------------------------------------------------- */
+  function loadImg(src) {
+    return new Promise(resolve => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  }
+
+  function drawCoverFit(ctx, img, x, y, w, h) {
+    if (!img) {
+      ctx.fillStyle = '#262f3a';
+      ctx.fillRect(x, y, w, h);
+      return;
+    }
+    const scale = Math.max(w / img.width, h / img.height);
+    const sw = w / scale;
+    const sh = h / scale;
+    ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, w, h);
+  }
+
+  window._mvGotyExportPNG = async function () {
+    const year = gotyUI.activeYear;
+    const fmt = getFormats().find(f => f.id === gotyUI.activeCategory) || getFormats()[0];
+    const subs = getCategorySubs(fmt.id);
+    const sub = subs.find(s => s.id === gotyUI.activeSubId) || subs[0];
+    const eligible = getEligibleItems(year, fmt.id);
+    const byId = new Map(eligible.map(i => [i.id, i]));
+    const slots = getRankingSlots(year, fmt.id, sub.id);
+
+    const restFilled = [];
+    for (let i = 3; i < slots.length; i++) {
+      if (slots[i] && byId.has(slots[i])) {
+        restFilled.push({ rank: i + 1, item: byId.get(slots[i]) });
+      }
+    }
+
+    toast('Generando póster PNG de El GOTY...', 'info');
+
+    const twoCols = restFilled.length > 7;
+    const canvasW = 1080;
+    const headerH = 110;
+    const podiumH = 420;
+    const rowH = 88;
+    const rowGap = 10;
+    const rowsCount = twoCols ? Math.ceil(restFilled.length / 2) : restFilled.length;
+    const listH = rowsCount > 0 ? (rowsCount * (rowH + rowGap) + 46) : 30;
+    const canvasH = headerH + podiumH + listH;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#14181c';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+
+    // Cabecera
+    ctx.fillStyle = '#feca57';
+    ctx.font = '800 18px Inter, sans-serif';
+    ctx.fillText(`EL GOTY · PREMIOS ${year}`, 40, 42);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 34px Inter, sans-serif';
+    ctx.fillText(`${fmt.name} — ${sub.name}`, 40, 82);
+
+    // Podio Top 3 (#2 izq, #1 centro, #3 der)
+    const podiumSpec = [
+      { idx: 1, x: 40, y: headerH + 40, w: 300, h: 350, pw: 144, ph: 216, accent: '#cbd5e1', tag: '#2' },
+      { idx: 0, x: 370, y: headerH + 8, w: 340, h: 382, pw: 172, ph: 258, accent: '#feca57', tag: (fmt.id === 'videojuegos' && sub.id === BEST_SUB_ID) ? 'GOTY #1' : 'GANADOR #1' },
+      { idx: 2, x: 740, y: headerH + 40, w: 300, h: 350, pw: 144, ph: 216, accent: '#d97706', tag: '#3' }
+    ];
+
+    for (const p of podiumSpec) {
+      ctx.fillStyle = '#1b2128';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.strokeStyle = p.accent;
+      ctx.lineWidth = p.idx === 0 ? 3 : 1.5;
+      ctx.strokeRect(p.x, p.y, p.w, p.h);
+
+      ctx.fillStyle = p.accent;
+      ctx.font = '900 16px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.tag, p.x + p.w / 2, p.y + 28);
+
+      const item = slots[p.idx] ? byId.get(slots[p.idx]) : null;
+      const px = p.x + (p.w - p.pw) / 2;
+      const py = p.y + 42;
+      if (item) {
+        const img = await loadImg(item.coverData);
+        drawCoverFit(ctx, img, px, py, p.pw, p.ph);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 15px Inter, sans-serif';
+        const shortTitle = item.title.length > 26 ? item.title.slice(0, 25) + '…' : item.title;
+        ctx.fillText(shortTitle, p.x + p.w / 2, py + p.ph + 26);
+        if (Number(item.rating || 0) > 0) {
+          ctx.fillStyle = getScoreColor(item.rating);
+          ctx.font = '800 14px Inter, sans-serif';
+          ctx.fillText(`★ ${Number(item.rating).toFixed(1)} / 10`, p.x + p.w / 2, py + p.ph + 48);
+        }
+      } else {
+        ctx.fillStyle = '#14181c';
+        ctx.fillRect(px, py, p.pw, p.ph);
+        ctx.fillStyle = '#6e7d8c';
+        ctx.font = '600 14px Inter, sans-serif';
+        ctx.fillText('Vacío', p.x + p.w / 2, py + p.ph / 2);
+      }
+    }
+
+    // Lista uniforme #4+
+    ctx.textAlign = 'left';
+    const listTop = headerH + podiumH + 14;
+    const colW = twoCols ? 492 : 1000;
+
+    for (let i = 0; i < restFilled.length; i++) {
+      const entry = restFilled[i];
+      const col = twoCols ? (i % 2) : 0;
+      const row = twoCols ? Math.floor(i / 2) : i;
+      const x = 40 + col * (colW + 16);
+      const y = listTop + row * (rowH + rowGap);
+
+      ctx.fillStyle = '#1b2128';
+      ctx.fillRect(x, y, colW, rowH);
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, y, colW, rowH);
+
+      ctx.fillStyle = '#9ab';
+      ctx.font = '900 18px Inter, sans-serif';
+      ctx.fillText(entry.rank < 10 ? `#0${entry.rank}` : `#${entry.rank}`, x + 16, y + 50);
+
+      const img = await loadImg(entry.item.coverData);
+      drawCoverFit(ctx, img, x + 70, y + 8, 48, 72);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 16px Inter, sans-serif';
+      const maxChars = twoCols ? 28 : 65;
+      const t = entry.item.title.length > maxChars ? entry.item.title.slice(0, maxChars - 1) + '…' : entry.item.title;
+      ctx.fillText(t, x + 134, y + 39);
+
+      if (Number(entry.item.rating || 0) > 0) {
+        ctx.fillStyle = getScoreColor(entry.item.rating);
+        ctx.font = '800 14px Inter, sans-serif';
+        ctx.fillText(`★ ${Number(entry.item.rating).toFixed(1)} / 10`, x + 134, y + 63);
+      }
+    }
+
+    const link = document.createElement('a');
+    link.download = `goty_${year}_${fmt.id}_${sub.name}`.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+    toast('Imagen PNG de El GOTY descargada');
+  };
+
+  /* -------------------------------------------------------------------
+   * 7. CIERRE CON CLICK FUERA / ESC + ARRANQUE Y OBSERVADOR DE ESTANTERÍA
+   * ------------------------------------------------------------------- */
+  document.addEventListener('click', (e) => {
+    if (gotyUI.openSubMenu && !e.target.closest('.mv-goty-menu-wrap')) {
+      gotyUI.openSubMenu = false;
+      renderGotyView();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (gotyUI.pickerSlotIndex !== null || gotyUI.dialog || gotyUI.openSubMenu) {
+        gotyUI.pickerSlotIndex = null;
+        gotyUI.dialog = null;
+        gotyUI.openSubMenu = false;
+        renderGotyView();
+      }
+    }
+  });
+
+  ['renderFormatView', 'renderHomeFormats', 'renderAllActiveViews'].forEach(fnName => {
+    const orig = window[fnName];
+    if (typeof orig === 'function') {
+      window[fnName] = function () {
+        const res = orig.apply(this, arguments);
+        scheduleCardYearSync();
+        return res;
+      };
+    }
+  });
+
+  window.addEventListener('load', () => {
+    injectNavAndSection();
+    ensureDetailYearInput();
+
+    const main = document.querySelector('main');
+    if (main) {
+      const obs = new MutationObserver(scheduleCardYearSync);
+      obs.observe(main, { childList: true, subtree: true });
+    }
+
+    setTimeout(() => {
+      ensureGotyData();
+      syncCardYearBadges();
+    }, 350);
+  });
+})();
+</script>
