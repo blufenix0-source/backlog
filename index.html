@@ -7217,3 +7217,1182 @@
   });
 })();
 </script>
+
+<!-- ===================================================================== -->
+<!-- MÓDULO OFICIAL: SEMÁFORO 1-10 + COPAS PODIO + FILTRO AÑO +            -->
+<!--                 CONTENIDO ADICIONAL RANKEABLE + PERSONAJES Y GALERÍAS -->
+<!-- Pegar al final de index.html, justo antes de </body>                  -->
+<!-- ===================================================================== -->
+<style>
+  /* Insignias limpias de año, trofeo exclusivo del podio y progreso de extras */
+  .mv-clean-year-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 6px;
+    line-height: 1.25;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    font-variant-numeric: tabular-nums;
+  }
+  .mv-clean-year-has {
+    background: rgba(255, 255, 255, 0.06);
+    color: #cbd5e1;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .mv-clean-year-has:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+  .mv-clean-year-empty {
+    background: rgba(255, 255, 255, 0.03);
+    color: #7c8a99;
+    border: 1px dashed rgba(255, 255, 255, 0.16);
+  }
+  .mv-clean-year-empty:hover {
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.35);
+  }
+
+  .mv-podium-trophy {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 900;
+    padding: 2px 6px;
+    border-radius: 6px;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+  }
+  .mv-podium-gold {
+    background: rgba(254, 202, 87, 0.16);
+    color: #feca57;
+    border: 1px solid rgba(254, 202, 87, 0.45);
+  }
+  .mv-podium-silver {
+    background: rgba(203, 213, 225, 0.14);
+    color: #e2e8f0;
+    border: 1px solid rgba(203, 213, 225, 0.40);
+  }
+  .mv-podium-bronze {
+    background: rgba(217, 119, 6, 0.18);
+    color: #f59e0b;
+    border: 1px solid rgba(217, 119, 6, 0.45);
+  }
+
+  .mv-extra-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 2px 5px;
+    border-radius: 5px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Drag & Drop de extras en la ficha */
+  .mv-ext-dragging { opacity: 0.45; }
+  .mv-ext-over { outline: 2px solid #00e054; outline-offset: -2px; }
+
+  /* Permitir scroll cómodo dentro del modal de detalles en móvil/PC */
+  #modal-details > div {
+    max-height: 92vh;
+    overflow-y: auto;
+  }
+
+  /* Lightbox a pantalla completa para galerías de personajes */
+  #mv-char-lightbox {
+    backdrop-filter: blur(8px);
+  }
+</style>
+
+<script>
+(function () {
+  const TL_RED = '#ff5252';
+  const TL_YELLOW = '#feca57';
+  const TL_GREEN = '#00e054';
+  const STAR_EMPTY_FILL = 'rgba(154,171,187,0.22)';
+
+  const STATUS_CYCLE = [
+    { id: 'backlog', label: 'Pendiente', cls: 'bg-[#40bcf4]/15 text-[#40bcf4] border-[#40bcf4]/35', icon: 'fa-hourglass-half' },
+    { id: 'playing', label: 'En curso', cls: 'bg-[#ff8000]/15 text-[#ff8000] border-[#ff8000]/35', icon: 'fa-play' },
+    { id: 'completed', label: 'Completado', cls: 'bg-[#00e054]/15 text-[#00e054] border-[#00e054]/35', icon: 'fa-check' },
+    { id: 'dropped', label: 'Abandonado', cls: 'bg-red-500/15 text-red-300 border-red-500/35', icon: 'fa-ban' }
+  ];
+
+  const extState = {
+    itemId: null,
+    activeTab: 'extras',        // 'extras' | 'characters'
+    expandedExtraId: null,
+    draggedExtraId: null,
+    activeCharId: null,
+    yearFilter: 'all',
+    lastViewScope: '',
+    lightbox: null              // { charId, photoIdx }
+  };
+
+  let syncRaf = null;
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function toast(msg, type = 'success') {
+    if (typeof showToast === 'function') showToast(msg, type);
+  }
+
+  async function persist() {
+    if (typeof saveStateToDB === 'function') await saveStateToDB();
+  }
+
+  /* -------------------------------------------------------------------
+   * 1. REGLA DE COLOR SEMÁFORO (ROJO <4 | AMARILLO 4-6.9 | VERDE 7-10)
+   * ------------------------------------------------------------------- */
+  function getTrafficColor(rawVal) {
+    const v = Number(rawVal || 0);
+    if (v <= 0) return '#8c9baa';
+    if (v < 4.0) return TL_RED;
+    if (v < 7.0) return TL_YELLOW;
+    return TL_GREEN;
+  }
+
+  function applyTrafficLightToStarsAndModals() {
+    // A. Estrellas debajo de portadas (mini módulo 10 estrellas)
+    document.querySelectorAll('[data-mv-stars10="1"]').forEach(slot => {
+      const val = parseFloat(slot.getAttribute('data-mv-s10-val') || '0');
+      const targetColor = getTrafficColor(val);
+      const sig = `${val.toFixed(1)}|${targetColor}`;
+      if (slot.getAttribute('data-mv-tl-sig') === sig) return;
+
+      slot.setAttribute('data-mv-tl-sig', sig);
+      slot.querySelectorAll('.mv-s10-unit svg').forEach(svg => {
+        const fill = (svg.getAttribute('fill') || '').trim().toLowerCase();
+        if (fill && !fill.startsWith('rgba(154')) {
+          svg.setAttribute('fill', targetColor);
+        }
+      });
+      const numEl = slot.querySelector('.mv-s10-num');
+      if (numEl) numEl.style.color = targetColor;
+    });
+
+    // B. Ficha de detalles (número + color del slider)
+    const detailLabel = document.getElementById('detail-rating-number');
+    const detailWidget = document.getElementById('detail-stars-widget');
+    if (detailLabel && detailWidget) {
+      const range = detailWidget.querySelector('input[type="range"]');
+      if (range) {
+        const val = parseFloat(range.value || '0');
+        const col = getTrafficColor(val);
+        detailLabel.style.color = col;
+        range.style.accentColor = col;
+      }
+    }
+
+    // C. Notas dentro de El GOTY (#view-goty)
+    const gotySec = document.getElementById('view-goty');
+    if (gotySec && !gotySec.classList.contains('hidden')) {
+      gotySec.querySelectorAll('span').forEach(sp => {
+        if (sp.children.length > 1) return;
+        const txt = (sp.textContent || '').trim();
+        const m = txt.match(/^★\s*(\d+(?:\.\d+)?)\s*\/\s*10$/);
+        if (m) {
+          const col = getTrafficColor(parseFloat(m[1]));
+          if (sp.style.color !== col) sp.style.color = col;
+        }
+      });
+    }
+  }
+
+  // Envolver controles de calificación del módulo anterior
+  const origSetRating10 = window._mvSetRating10;
+  if (typeof origSetRating10 === 'function') {
+    window._mvSetRating10 = function () {
+      const res = origSetRating10.apply(this, arguments);
+      applyTrafficLightToStarsAndModals();
+      return res;
+    };
+  }
+
+  /* -------------------------------------------------------------------
+   * 2. TROFEO EXCLUSIVO DEL PODIO GOTY (#1 ORO, #2 PLATA, #3 BRONCE)
+   *    + AÑO LIMPIO SIN COPA PARA EL RESTO + BADGE DE EXTRAS
+   * ------------------------------------------------------------------- */
+  function cleanYear(raw) {
+    const s = String(raw || '').trim();
+    return /^\d{4}$/.test(s) ? s : '';
+  }
+
+  function getItemGotyPodium(item) {
+    if (!item || typeof appState === 'undefined') return null;
+    const year = cleanYear(item.gotyYear);
+    if (!year) return null;
+    const goty = appState.settings && appState.settings.goty;
+    if (!goty || !goty.rankings) return null;
+
+    const prefix = `${year}::${item.format}::`;
+    const bestKey = `${prefix}__best__`;
+
+    // Prioridad 1: Podio en "Lo Mejor"
+    const bestArr = goty.rankings[bestKey];
+    if (Array.isArray(bestArr)) {
+      const idx = bestArr.indexOf(item.id);
+      if (idx >= 0 && idx <= 2) {
+        return { rank: idx + 1, label: 'Lo Mejor', year };
+      }
+    }
+
+    // Prioridad 2: Mejor posición de podio en subcategorías de ese año
+    let winner = null;
+    const subs = (goty.subcategories && goty.subcategories[item.format]) || [];
+    Object.keys(goty.rankings).forEach(key => {
+      if (!key.startsWith(prefix) || key === bestKey) return;
+      const arr = goty.rankings[key];
+      if (!Array.isArray(arr)) return;
+      const idx = arr.indexOf(item.id);
+      if (idx >= 0 && idx <= 2) {
+        if (!winner || (idx + 1) < winner.rank) {
+          const subId = key.slice(prefix.length);
+          const subObj = subs.find(s => s.id === subId);
+          winner = { rank: idx + 1, label: subObj ? subObj.name : 'Subcategoría', year };
+        }
+      }
+    });
+    return winner;
+  }
+
+  function enhanceShelfCardsMeta() {
+    if (typeof appState === 'undefined' || !Array.isArray(appState.items)) return;
+    const main = document.querySelector('main');
+    if (!main) return;
+
+    main.querySelectorAll('[data-mv-goty-year-ui="1"]').forEach(slot => {
+      if (slot.closest('#view-tierlists') || slot.closest('#view-goty')) return;
+      // Si el usuario está editando el año inline, no interferir
+      if (slot.querySelector('input')) return;
+
+      const btn = slot.querySelector('button[onclick*="_mvGotyStartCardYear"]');
+      if (!btn) return;
+      const m = (btn.getAttribute('onclick') || '').match(/_mvGotyStartCardYear\([^,]+,\s*['"]([^'"]+)['"]\)/);
+      if (!m) return;
+      const itemId = m[1];
+      const item = appState.items.find(i => i.id === itemId);
+      if (!item) return;
+
+      const year = cleanYear(item.gotyYear);
+      const podium = getItemGotyPodium(item);
+      const extras = Array.isArray(item.extras) ? item.extras : [];
+      const doneExtras = extras.filter(e => e.status === 'completed').length;
+      const charsCount = Array.isArray(item.characters) ? item.characters.length : 0;
+
+      const sig = `${year}|${podium ? podium.rank + ':' + podium.label : 'none'}|${doneExtras}/${extras.length}|${charsCount}`;
+      if (slot.getAttribute('data-mv-meta-sig') === sig) return;
+      slot.setAttribute('data-mv-meta-sig', sig);
+
+      // 1. Botón de año SIEMPRE limpio (sin copa)
+      btn.className = `mv-clean-year-btn ${year ? 'mv-clean-year-has' : 'mv-clean-year-empty'}`;
+      btn.title = year ? `Año: ${year} (toca para editar)` : 'Asignar año';
+      btn.innerHTML = `<span>${year ? esc(year) : '+ Año'}</span>`;
+
+      slot.classList.add('flex-wrap', 'gap-1');
+
+      // 2. Trofeo EXCLUSIVO para podio #1 oro, #2 plata, #3 bronce
+      slot.querySelector('.mv-podium-trophy')?.remove();
+      if (podium) {
+        const cls = podium.rank === 1 ? 'mv-podium-gold' : podium.rank === 2 ? 'mv-podium-silver' : 'mv-podium-bronze';
+        const trophy = document.createElement('span');
+        trophy.className = `mv-podium-trophy ${cls}`;
+        trophy.title = `El GOTY ${podium.year} · #${podium.rank} en ${podium.label}`;
+        trophy.innerHTML = `<i class="fa-solid fa-trophy text-[8.5px]"></i><span>#${podium.rank}</span>`;
+        slot.appendChild(trophy);
+      }
+
+      // 3. Indicador discreto de extras / personajes (solo si existen)
+      slot.querySelectorAll('.mv-extra-pill').forEach(el => el.remove());
+      if (extras.length > 0) {
+        const allDone = doneExtras === extras.length;
+        const pill = document.createElement('span');
+        pill.className = `mv-extra-pill ${allDone ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/30' : 'bg-white/[0.06] text-[#9ab] border border-white/[0.08]'}`;
+        pill.title = `${doneExtras} de ${extras.length} elementos adicionales completados`;
+        pill.innerHTML = `<i class="fa-solid fa-layer-group text-[8px]"></i><span>${doneExtras}/${extras.length}</span>`;
+        slot.appendChild(pill);
+      }
+      if (charsCount > 0) {
+        const cpill = document.createElement('span');
+        cpill.className = 'mv-extra-pill bg-white/[0.05] text-[#9ab] border border-white/[0.08]';
+        cpill.title = `${charsCount} ${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}`;
+        cpill.innerHTML = `<i class="fa-solid fa-users text-[8px]"></i><span>${charsCount}</span>`;
+        slot.appendChild(cpill);
+      }
+    });
+  }
+
+  /* -------------------------------------------------------------------
+   * 3. FILTRO POR AÑO EN CADA CATEGORÍA DE LA ESTANTERÍA (#view-format)
+   * ------------------------------------------------------------------- */
+  function getFormatScopeKey() {
+    let f = '', o = '';
+    try { f = currentFormatId || ''; } catch (e) {}
+    try { o = currentOrganizerId || ''; } catch (e) {}
+    return `${f}::${o}`;
+  }
+
+  function extractItemIdFromCardEl(el) {
+    if (!el) return null;
+    const direct = el.getAttribute('data-item-id');
+    if (direct) return direct;
+    const attr = el.getAttribute('onclick') || '';
+    const m = attr.match(/openDetailsModal\(['"]([^'"]+)['"]\)/);
+    if (m) return m[1];
+    const nested = el.querySelector('[data-item-id], [onclick*="openDetailsModal("]');
+    if (nested) {
+      const nid = nested.getAttribute('data-item-id');
+      if (nid) return nid;
+      const nm = (nested.getAttribute('onclick') || '').match(/openDetailsModal\(['"]([^'"]+)['"]\)/);
+      if (nm) return nm[1];
+    }
+    return null;
+  }
+
+  function syncYearFilterUIAndApply() {
+    const viewFmt = document.getElementById('view-format');
+    const statusBar = document.getElementById('status-filter-bar');
+    const grid = document.getElementById('clean-poster-grid');
+    if (!viewFmt || viewFmt.classList.contains('hidden') || !statusBar || !grid) return;
+
+    const scopeKey = getFormatScopeKey();
+    if (extState.lastViewScope !== scopeKey) {
+      extState.lastViewScope = scopeKey;
+      extState.yearFilter = 'all';
+    }
+
+    // Recolectar años de las tarjetas actualmente cargadas en la categoría
+    const cards = Array.from(grid.children).filter(el => el.id !== 'mv-year-filter-empty');
+    const yearSet = new Set();
+    let hasNoYear = false;
+    const cardItems = cards.map(card => {
+      const id = extractItemIdFromCardEl(card);
+      const item = id ? (appState.items || []).find(i => i.id === id) : null;
+      const y = item ? cleanYear(item.gotyYear) : '';
+      if (y) yearSet.add(y);
+      else if (item) hasNoYear = true;
+      return { card, item, year: y };
+    });
+
+    const sortedYears = Array.from(yearSet).sort((a, b) => Number(b) - Number(a));
+    if (
+      extState.yearFilter !== 'all' &&
+      extState.yearFilter !== '__none__' &&
+      !yearSet.has(extState.yearFilter)
+    ) {
+      extState.yearFilter = 'all';
+    }
+
+    // Inyectar selector de año junto a los filtros de estado
+    let select = document.getElementById('mv-format-year-filter');
+    if (!select) {
+      select = document.createElement('select');
+      select.id = 'mv-format-year-filter';
+      select.setAttribute('onchange', 'window._mvSetFormatYearFilter(this.value)');
+      select.className = 'px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-lb-surface text-white border border-lb-border focus:outline-none focus:border-lb-green cursor-pointer';
+      statusBar.appendChild(select);
+    }
+
+    const optsSig = `${sortedYears.join(',')}|${hasNoYear}|${extState.yearFilter}`;
+    if (select.getAttribute('data-sig') !== optsSig) {
+      select.setAttribute('data-sig', optsSig);
+      let html = `<option value="all">📅 Todos los años</option>`;
+      sortedYears.forEach(y => {
+        html += `<option value="${y}" ${extState.yearFilter === y ? 'selected' : ''}>${y}</option>`;
+      });
+      if (hasNoYear) {
+        html += `<option value="__none__" ${extState.yearFilter === '__none__' ? 'selected' : ''}>Sin año</option>`;
+      }
+      select.innerHTML = html;
+      select.value = extState.yearFilter;
+    }
+
+    // Aplicar visibilidad según el año elegido
+    let visibleCount = 0;
+    cardItems.forEach(({ card, year }) => {
+      let show = true;
+      if (extState.yearFilter === '__none__') show = !year;
+      else if (extState.yearFilter !== 'all') show = year === extState.yearFilter;
+
+      card.style.display = show ? '' : 'none';
+      if (show) visibleCount++;
+    });
+
+    const countBadge = document.getElementById('format-header-count');
+    if (countBadge && extState.yearFilter !== 'all') {
+      countBadge.textContent = `${visibleCount}`;
+    }
+
+    // Estado vacío si el año elegido deja 0 resultados visibles
+    let emptyBox = document.getElementById('mv-year-filter-empty');
+    if (cards.length > 0 && visibleCount === 0) {
+      if (!emptyBox) {
+        emptyBox = document.createElement('div');
+        emptyBox.id = 'mv-year-filter-empty';
+        emptyBox.className = 'col-span-full py-10 text-center bg-lb-surface/40 rounded-2xl border border-dashed border-lb-border space-y-2';
+        grid.appendChild(emptyBox);
+      }
+      emptyBox.innerHTML = `
+        <p class="text-xs text-lb-text">No hay obras en esta vista para el filtro de año seleccionado.</p>
+        <button onclick="window._mvSetFormatYearFilter('all')" class="px-3 py-1.5 rounded-lg bg-lb-elevated hover:bg-lb-border text-white text-xs font-semibold">Mostrar todos los años</button>
+      `;
+    } else if (emptyBox) {
+      emptyBox.remove();
+    }
+  }
+
+  window._mvSetFormatYearFilter = function (val) {
+    extState.yearFilter = val || 'all';
+    if (extState.yearFilter === 'all' && typeof renderFormatView === 'function') {
+      renderFormatView();
+    } else {
+      syncYearFilterUIAndApply();
+    }
+  };
+
+  /* -------------------------------------------------------------------
+   * 4. PANEL INTERNO EN LA FICHA: CONTENIDO ADICIONAL + PERSONAJES
+   * ------------------------------------------------------------------- */
+  function getCurrentItem() {
+    if (!extState.itemId || typeof appState === 'undefined') return null;
+    return (appState.items || []).find(i => i.id === extState.itemId) || null;
+  }
+
+  function ensureItemArrays(item) {
+    if (!item) return;
+    if (!Array.isArray(item.extras)) item.extras = [];
+    if (!Array.isArray(item.characters)) item.characters = [];
+  }
+
+  function compressImageFile(file, maxSide = 680, quality = 0.82) {
+    return new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/webp', quality));
+        };
+        img.onerror = () => resolve(e.target.result);
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function ensureDetailsExtrasContainer() {
+    const modal = document.getElementById('modal-details');
+    if (!modal) return null;
+    const card = modal.firstElementChild;
+    if (!card) return null;
+
+    let panel = document.getElementById('mv-details-extras-panel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'mv-details-extras-panel';
+      panel.className = 'px-4 sm:px-6 pb-5 pt-4 border-t border-lb-border bg-[#181d23]/70 space-y-3.5';
+      card.appendChild(panel);
+    }
+    return panel;
+  }
+
+  function getStatusObj(statusId) {
+    return STATUS_CYCLE.find(s => s.id === statusId) || STATUS_CYCLE[0];
+  }
+
+  function renderDetailsExtrasPanel() {
+    const panel = ensureDetailsExtrasContainer();
+    const item = getCurrentItem();
+    if (!panel || !item) return;
+    ensureItemArrays(item);
+
+    const extras = item.extras;
+    const chars = item.characters;
+    const doneExtras = extras.filter(e => e.status === 'completed').length;
+    const pct = extras.length ? Math.round((doneExtras / extras.length) * 100) : 0;
+    const ratedExtras = extras.filter(e => Number(e.rating || 0) > 0);
+    const avgExtras = ratedExtras.length
+      ? (Math.round((ratedExtras.reduce((a, b) => a + Number(b.rating), 0) / ratedExtras.length) * 10) / 10)
+      : 0;
+
+    panel.innerHTML = `
+      <!-- Pestañas internas -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08]">
+          <button type="button" onclick="window._mvExtSetTab('extras')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                    extState.activeTab === 'extras' ? 'bg-[#262f3a] text-white shadow-sm' : 'text-[#8c9baa] hover:text-white'
+                  }">
+            <i class="fa-solid fa-layer-group text-[#40bcf4] text-[11px]"></i>
+            <span>DLCs / Temporadas</span>
+            <span class="text-[10px] opacity-75">(${extras.length})</span>
+          </button>
+          <button type="button" onclick="window._mvExtSetTab('characters')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
+                    extState.activeTab === 'characters' ? 'bg-[#262f3a] text-white shadow-sm' : 'text-[#8c9baa] hover:text-white'
+                  }">
+            <i class="fa-solid fa-users text-[#feca57] text-[11px]"></i>
+            <span>Personajes y Galerías</span>
+            <span class="text-[10px] opacity-75">(${chars.length})</span>
+          </button>
+        </div>
+        <span class="text-[10px] text-[#7c8a99] flex items-center gap-1">
+          <i class="fa-solid fa-bolt text-[#00e054]"></i> Guardado automático offline
+        </span>
+      </div>
+
+      ${extState.activeTab === 'extras'
+        ? renderExtrasTabHTML(extras, doneExtras, pct, avgExtras)
+        : renderCharactersTabHTML(chars)}
+    `;
+  }
+
+  function renderExtrasTabHTML(extras, doneExtras, pct, avgExtras) {
+    return `
+      <div class="space-y-3">
+        <!-- Agregar con nombre libre -->
+        <div class="flex items-center gap-2">
+          <input id="mv-new-extra-name" type="text"
+                 placeholder="Nombre libre (ej: Iceborne, Temporada 1, OVA, Ruta Verdadera...)"
+                 onkeydown="if(event.key==='Enter'){ event.preventDefault(); window._mvExtAddExtra(); }"
+                 class="flex-1 h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#00e054]" />
+          <button type="button" onclick="window._mvExtAddExtra()"
+                  class="h-9 px-3.5 rounded-xl bg-[#00e054] hover:bg-[#00c84b] text-black font-extrabold text-xs flex items-center gap-1.5 flex-shrink-0">
+            <i class="fa-solid fa-plus"></i><span>Agregar</span>
+          </button>
+        </div>
+
+        ${extras.length > 0 ? `
+          <!-- Barra de progreso + acciones de ranking -->
+          <div class="bg-[#14181c] rounded-xl p-2.5 border border-white/[0.06] space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span class="text-[#9ab] font-semibold">Progreso: <strong class="text-white">${doneExtras}/${extras.length}</strong> (${pct}%)</span>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="window._mvExtSortByRating()"
+                        class="px-2 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#dce4ec] text-[10px] font-bold">
+                  <i class="fa-solid fa-arrow-down-wide-short mr-1 text-[#40bcf4]"></i>Ordenar por nota
+                </button>
+                ${avgExtras > 0 ? `
+                  <button type="button" onclick="window._mvExtApplyAvg(${avgExtras})"
+                          class="px-2 py-1 rounded-lg bg-[#00e054]/15 hover:bg-[#00e054]/25 text-[#00e054] border border-[#00e054]/30 text-[10px] font-bold">
+                    Aplicar promedio (${avgExtras.toFixed(1)})
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+              <div class="h-full rounded-full transition-all duration-300" style="width:${pct}%; background: linear-gradient(90deg, #ff8000, #00e054);"></div>
+            </div>
+          </div>
+
+          <!-- Lista expandible y rankeable -->
+          <div class="space-y-2">
+            ${extras.map((ex, idx) => {
+              const isOpen = extState.expandedExtraId === ex.id;
+              const st = getStatusObj(ex.status);
+              const val = Number(ex.rating || 0);
+              const col = getTrafficColor(val);
+
+              return `
+                <div draggable="true"
+                     ondragstart="window._mvExtDragStart(event, '${ex.id}')"
+                     ondragend="window._mvExtDragEnd(event)"
+                     ondragover="window._mvExtDragOver(event)"
+                     ondragleave="window._mvExtDragLeave(event)"
+                     ondrop="window._mvExtDrop(event, '${ex.id}')"
+                     class="bg-[#14181c] border ${isOpen ? 'border-[#40bcf4]/45' : 'border-white/[0.07]'} rounded-xl overflow-hidden transition-colors">
+
+                  <!-- Fila compacta -->
+                  <div class="p-2 flex items-center gap-2.5">
+                    <span class="text-[11px] font-black text-[#6e7d8c] w-5 text-center flex-shrink-0 cursor-grab" title="Arrastra para rankear">#${idx + 1}</span>
+
+                    <!-- Mini portada -->
+                    <div onclick="window._mvExtToggleExpand('${ex.id}')"
+                         class="w-9 h-12 rounded-md overflow-hidden border border-white/15 bg-[#1f252c] flex-shrink-0 flex items-center justify-center cursor-pointer">
+                      ${ex.coverData
+                        ? `<img src="${ex.coverData}" class="w-full h-full object-cover" />`
+                        : `<i class="fa-regular fa-image text-[#5b6877] text-xs"></i>`}
+                    </div>
+
+                    <!-- Título y nota -->
+                    <div onclick="window._mvExtToggleExpand('${ex.id}')" class="flex-1 min-w-0 cursor-pointer">
+                      <div class="text-xs font-bold text-white truncate">${esc(ex.name)}</div>
+                      <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <button type="button" onclick="event.stopPropagation(); window._mvExtCycleStatus('${ex.id}')"
+                                title="Toca para cambiar estado"
+                                class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold flex items-center gap-1 ${st.cls}">
+                          <i class="fa-solid ${st.icon} text-[8px]"></i><span>${st.label}</span>
+                        </button>
+                        ${val > 0 ? `<span class="text-[10.5px] font-extrabold" style="color:${col}">★ ${val.toFixed(1)}</span>` : `<span class="text-[10px] text-[#6e7d8c]">Sin nota</span>`}
+                      </div>
+                    </div>
+
+                    <!-- Ranking rápido ▲ ▼ y expandir -->
+                    <div class="flex items-center gap-1 flex-shrink-0">
+                      <button type="button" onclick="window._mvExtMoveExtra('${ex.id}', -1)" ${idx === 0 ? 'disabled' : ''}
+                              class="w-6 h-6 rounded-md bg-white/[0.04] hover:bg-white/[0.1] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+                        <i class="fa-solid fa-chevron-up"></i>
+                      </button>
+                      <button type="button" onclick="window._mvExtMoveExtra('${ex.id}', 1)" ${idx === extras.length - 1 ? 'disabled' : ''}
+                              class="w-6 h-6 rounded-md bg-white/[0.04] hover:bg-white/[0.1] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+                        <i class="fa-solid fa-chevron-down"></i>
+                      </button>
+                      <button type="button" onclick="window._mvExtToggleExpand('${ex.id}')"
+                              class="w-6 h-6 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-white text-[10px] flex items-center justify-center">
+                        <i class="fa-solid ${isOpen ? 'fa-chevron-up' : 'fa-pen'}"></i>
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Editor expandido -->
+                  ${isOpen ? `
+                    <div class="px-3 pb-3 pt-2.5 border-t border-white/[0.06] bg-[#101418]/70 space-y-2.5">
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre</label>
+                          <input type="text" value="${esc(ex.name)}"
+                                 onchange="window._mvExtUpdateField('${ex.id}', 'name', this.value)"
+                                 class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-semibold focus:outline-none focus:border-[#00e054]" />
+                        </div>
+                        <div>
+                          <div class="flex items-center justify-between mb-1">
+                            <label class="text-[10px] font-bold uppercase text-[#8c9baa]">Calificación (0 - 10)</label>
+                            <span id="mv-ext-rate-lbl-${ex.id}" class="text-[11px] font-extrabold" style="color:${col}">${val > 0 ? val.toFixed(1) + ' / 10' : 'Sin nota'}</span>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <input type="range" min="0" max="10" step="0.1" value="${val}" style="accent-color:${col}"
+                                   oninput="window._mvExtPreviewRate('${ex.id}', this)"
+                                   onchange="window._mvExtUpdateField('${ex.id}', 'rating', parseFloat(this.value))"
+                                   class="flex-1 h-1.5 cursor-pointer" />
+                            <input type="number" min="0" max="10" step="0.1" value="${val > 0 ? val.toFixed(1) : ''}" placeholder="0.0"
+                                   onchange="window._mvExtUpdateField('${ex.id}', 'rating', Math.max(0, Math.min(10, parseFloat(this.value) || 0)))"
+                                   class="w-14 h-7 px-1.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold text-center focus:outline-none" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- Portada propia (archivo o URL) -->
+                      <div class="flex flex-wrap items-center gap-2">
+                        <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#262f3a] hover:bg-[#333d4b] text-white text-[11px] font-semibold flex items-center gap-1.5">
+                          <i class="fa-solid fa-image text-[#40bcf4]"></i><span>Subir portada</span>
+                          <input type="file" accept="image/*" onchange="window._mvExtUploadCover(event, '${ex.id}')" class="hidden" />
+                        </label>
+                        <input type="url" placeholder="O pega enlace de imagen y presiona Enter..."
+                               onkeydown="if(event.key==='Enter'){ event.preventDefault(); window._mvExtSetCoverUrl('${ex.id}', this.value); }"
+                               class="flex-1 min-w-[160px] h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-[11px] focus:outline-none" />
+                        ${ex.coverData ? `
+                          <button type="button" onclick="window._mvExtUpdateField('${ex.id}', 'coverData', '')"
+                                  class="h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#9ab] text-[11px]">Quitar foto</button>
+                        ` : ''}
+                      </div>
+
+                      <!-- Notas -->
+                      <textarea rows="2" placeholder="Notas o comentarios de esta expansión/temporada..."
+                                onchange="window._mvExtUpdateField('${ex.id}', 'notes', this.value)"
+                                class="w-full p-2 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none resize-none">${esc(ex.notes || '')}</textarea>
+
+                      <div class="flex justify-end">
+                        <button type="button" onclick="window._mvExtDeleteExtra('${ex.id}')"
+                                class="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-[11px] font-semibold">
+                          <i class="fa-solid fa-trash-can mr-1"></i>Eliminar
+                        </button>
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : `
+          <div class="text-center py-5 px-3 rounded-xl bg-[#14181c]/70 border border-dashed border-white/10 text-xs text-[#8c9baa]">
+            Agrega DLCs, temporadas, expansiones o rutas con el nombre que prefieras para rankearlos y puntuarlos aquí dentro.
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderCharactersTabHTML(chars) {
+    const activeChar = chars.find(c => c.id === extState.activeCharId) || chars[0] || null;
+    if (activeChar && extState.activeCharId !== activeChar.id) {
+      extState.activeCharId = activeChar.id;
+    }
+
+    return `
+      <div class="space-y-3">
+        <!-- Crear personaje favorito -->
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="mv-new-char-name" type="text" placeholder="Nombre del personaje favorito..."
+                 onkeydown="if(event.key==='Enter'){ event.preventDefault(); window._mvCharAdd(); }"
+                 class="flex-1 min-w-[150px] h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#feca57]" />
+          <input id="mv-new-char-role" type="text" placeholder="Rol / nota corta (opcional)"
+                 onkeydown="if(event.key==='Enter'){ event.preventDefault(); window._mvCharAdd(); }"
+                 class="w-40 sm:w-48 h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none" />
+          <button type="button" onclick="window._mvCharAdd()"
+                  class="h-9 px-3.5 rounded-xl bg-[#feca57] hover:opacity-95 text-black font-extrabold text-xs flex items-center gap-1.5">
+            <i class="fa-solid fa-user-plus"></i><span>Añadir</span>
+          </button>
+        </div>
+
+        ${chars.length === 0 ? `
+          <div class="text-center py-6 px-3 rounded-xl bg-[#14181c]/70 border border-dashed border-white/10 text-xs text-[#8c9baa]">
+            Aún no has agregado personajes favoritos en esta obra. Crea uno arriba para armar su galería de imágenes.
+          </div>
+        ` : `
+          <!-- Lista de chips de personajes -->
+          <div class="flex items-center gap-2 overflow-x-auto pb-1">
+            ${chars.map(c => {
+              const isAct = activeChar && c.id === activeChar.id;
+              const photos = Array.isArray(c.photos) ? c.photos : [];
+              const avatar = photos[c.avatarIdx || 0] || photos[0] || null;
+              return `
+                <button type="button" onclick="window._mvCharSelect('${c.id}')"
+                        class="flex-shrink-0 flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl border transition-all ${
+                          isAct ? 'bg-[#262f3a] border-[#feca57]/60 text-white shadow' : 'bg-[#14181c] border-white/[0.08] text-[#9ab] hover:text-white'
+                        }">
+                  <div class="w-7 h-7 rounded-lg overflow-hidden bg-[#1f252c] border border-white/15 flex items-center justify-center flex-shrink-0">
+                    ${avatar ? `<img src="${avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-[10px] text-[#6e7d8c]"></i>`}
+                  </div>
+                  <div class="text-left">
+                    <div class="text-xs font-bold leading-tight">${esc(c.name)}</div>
+                    <div class="text-[9.5px] text-[#8c9baa]">${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'}</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Galería del personaje seleccionado -->
+          ${activeChar ? renderActiveCharacterGalleryHTML(activeChar) : ''}
+        `}
+      </div>
+    `;
+  }
+
+  function renderActiveCharacterGalleryHTML(charObj) {
+    const photos = Array.isArray(charObj.photos) ? charObj.photos : [];
+    const avIdx = (charObj.avatarIdx >= 0 && charObj.avatarIdx < photos.length) ? charObj.avatarIdx : 0;
+
+    return `
+      <div class="bg-[#14181c] border border-white/[0.08] rounded-xl p-3 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06]">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-10 h-10 rounded-xl overflow-hidden bg-[#1f252c] border border-white/15 flex items-center justify-center flex-shrink-0">
+              ${photos[avIdx] ? `<img src="${photos[avIdx]}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-[#6e7d8c]"></i>`}
+            </div>
+            <div class="min-w-0">
+              <h4 class="text-sm font-extrabold text-white truncate">${esc(charObj.name)}</h4>
+              ${charObj.role ? `<p class="text-[11px] text-[#9ab] truncate">${esc(charObj.role)}</p>` : ''}
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] hover:opacity-95 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+              <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir fotos</span>
+              <input type="file" accept="image/*" multiple onchange="window._mvCharUploadPhotos(event, '${charObj.id}')" class="hidden" />
+            </label>
+            <button type="button" onclick="window._mvCharDelete('${charObj.id}')" title="Eliminar personaje"
+                    class="h-8 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs border border-red-500/25">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        </div>
+
+        ${photos.length === 0 ? `
+          <div class="py-6 text-center text-xs text-[#7c8a99]">
+            Sin fotos aún. Pulsa <strong>Subir fotos</strong> para añadir varias capturas o ilustraciones de ${esc(charObj.name)}.
+          </div>
+        ` : `
+          <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+            ${photos.map((src, idx) => `
+              <div class="group relative aspect-square rounded-lg overflow-hidden border ${idx === avIdx ? 'border-[#feca57]' : 'border-white/15'} bg-[#1f252c] cursor-pointer"
+                   onclick="window._mvCharOpenLightbox('${charObj.id}', ${idx})">
+                <img src="${src}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                ${idx === avIdx ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[#feca57] text-[9px] font-extrabold">Avatar</span>` : ''}
+                <div class="absolute inset-x-0 bottom-0 p-1 bg-gradient-to-t from-black/85 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-between" onclick="event.stopPropagation()">
+                  <button type="button" onclick="window._mvCharSetAvatar('${charObj.id}', ${idx})" title="Usar como avatar"
+                          class="px-1.5 py-0.5 rounded bg-black/70 hover:bg-[#feca57] hover:text-black text-white text-[9px] font-bold">★</button>
+                  <button type="button" onclick="window._mvCharDeletePhoto('${charObj.id}', ${idx})" title="Eliminar foto"
+                          class="px-1.5 py-0.5 rounded bg-black/70 hover:bg-red-500 text-white text-[9px] font-bold">✕</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  /* -------------------------------------------------------------------
+   * 5. LIGHTBOX A PANTALLA COMPLETA PARA GALERÍAS DE PERSONAJES
+   * ------------------------------------------------------------------- */
+  function renderLightbox() {
+    let lb = document.getElementById('mv-char-lightbox');
+    if (!extState.lightbox) {
+      if (lb) lb.remove();
+      return;
+    }
+    const item = getCurrentItem();
+    const charObj = item?.characters?.find(c => c.id === extState.lightbox.charId);
+    const photos = charObj?.photos || [];
+    if (!charObj || !photos.length) {
+      extState.lightbox = null;
+      if (lb) lb.remove();
+      return;
+    }
+    const idx = ((extState.lightbox.photoIdx % photos.length) + photos.length) % photos.length;
+    extState.lightbox.photoIdx = idx;
+
+    if (!lb) {
+      lb = document.createElement('div');
+      lb.id = 'mv-char-lightbox';
+      lb.className = 'fixed inset-0 z-[70] bg-black/90 flex flex-col items-center justify-center p-4';
+      lb.onclick = (e) => { if (e.target === lb) window._mvCharCloseLightbox(); };
+      document.body.appendChild(lb);
+    }
+
+    lb.innerHTML = `
+      <div class="w-full max-w-3xl flex items-center justify-between text-white mb-3">
+        <div class="text-sm font-extrabold">${esc(charObj.name)} <span class="text-xs text-[#9ab] font-semibold ml-1">${idx + 1} / ${photos.length}</span></div>
+        <button type="button" onclick="window._mvCharCloseLightbox()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div class="relative flex items-center justify-center w-full max-w-3xl max-h-[78vh]">
+        ${photos.length > 1 ? `
+          <button type="button" onclick="window._mvCharStepLightbox(-1)" class="absolute left-2 z-10 w-10 h-10 rounded-full bg-black/65 hover:bg-black text-white flex items-center justify-center border border-white/20">
+            <i class="fa-solid fa-chevron-left"></i>
+          </button>
+        ` : ''}
+        <img src="${photos[idx]}" class="max-h-[76vh] max-w-full rounded-xl object-contain shadow-2xl border border-white/15" />
+        ${photos.length > 1 ? `
+          <button type="button" onclick="window._mvCharStepLightbox(1)" class="absolute right-2 z-10 w-10 h-10 rounded-full bg-black/65 hover:bg-black text-white flex items-center justify-center border border-white/20">
+            <i class="fa-solid fa-chevron-right"></i>
+          </button>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  /* -------------------------------------------------------------------
+   * 6. CONTROLADORES DE EXTRAS Y PERSONAJES
+   * ------------------------------------------------------------------- */
+  window._mvExtSetTab = function (tab) { extState.activeTab = tab; renderDetailsExtrasPanel(); };
+  window._mvExtToggleExpand = function (id) {
+    extState.expandedExtraId = extState.expandedExtraId === id ? null : id;
+    renderDetailsExtrasPanel();
+  };
+
+  window._mvExtAddExtra = async function () {
+    const item = getCurrentItem();
+    const inp = document.getElementById('mv-new-extra-name');
+    const name = (inp?.value || '').trim();
+    if (!item || !name) return;
+    ensureItemArrays(item);
+    const newEx = {
+      id: 'ext_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      name,
+      status: 'backlog',
+      rating: 0,
+      coverData: '',
+      notes: ''
+    };
+    item.extras.push(newEx);
+    extState.expandedExtraId = newEx.id;
+    await persist();
+    renderDetailsExtrasPanel();
+    scheduleAllSync();
+  };
+
+  window._mvExtCycleStatus = async function (extId) {
+    const item = getCurrentItem();
+    const ex = item?.extras?.find(e => e.id === extId);
+    if (!ex) return;
+    const idx = STATUS_CYCLE.findIndex(s => s.id === ex.status);
+    ex.status = STATUS_CYCLE[(idx + 1) % STATUS_CYCLE.length].id;
+    await persist();
+    renderDetailsExtrasPanel();
+    scheduleAllSync();
+  };
+
+  window._mvExtPreviewRate = function (extId, rangeEl) {
+    const val = parseFloat(rangeEl.value || '0');
+    const col = getTrafficColor(val);
+    rangeEl.style.accentColor = col;
+    const lbl = document.getElementById(`mv-ext-rate-lbl-${extId}`);
+    if (lbl) {
+      lbl.style.color = col;
+      lbl.textContent = val > 0 ? `${val.toFixed(1)} / 10` : 'Sin nota';
+    }
+  };
+
+  window._mvExtUpdateField = async function (extId, field, value) {
+    const item = getCurrentItem();
+    const ex = item?.extras?.find(e => e.id === extId);
+    if (!ex) return;
+    ex[field] = field === 'rating' ? Math.round((Number(value) || 0) * 10) / 10 : value;
+    await persist();
+    renderDetailsExtrasPanel();
+    scheduleAllSync();
+  };
+
+  window._mvExtUploadCover = async function (event, extId) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const base64 = await compressImageFile(file, 360, 0.82);
+    await window._mvExtUpdateField(extId, 'coverData', base64);
+    toast('Portada guardada offline');
+  };
+
+  window._mvExtSetCoverUrl = async function (extId, url) {
+    const clean = (url || '').trim();
+    if (!clean) return;
+    let finalData = clean;
+    if (typeof convertUrlToOfflineBase64 === 'function') {
+      finalData = await convertUrlToOfflineBase64(clean);
+    }
+    await window._mvExtUpdateField(extId, 'coverData', finalData);
+    toast('Portada actualizada');
+  };
+
+  window._mvExtMoveExtra = async function (extId, delta) {
+    const item = getCurrentItem();
+    if (!item || !Array.isArray(item.extras)) return;
+    const idx = item.extras.findIndex(e => e.id === extId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= item.extras.length) return;
+    const [moved] = item.extras.splice(idx, 1);
+    item.extras.splice(target, 0, moved);
+    await persist();
+    renderDetailsExtrasPanel();
+  };
+
+  window._mvExtSortByRating = async function () {
+    const item = getCurrentItem();
+    if (!item || !Array.isArray(item.extras)) return;
+    item.extras.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+    await persist();
+    renderDetailsExtrasPanel();
+    toast('Ordenado por calificación');
+  };
+
+  window._mvExtApplyAvg = async function (avg) {
+    const item = getCurrentItem();
+    if (!item) return;
+    item.rating = avg;
+    if (typeof window._mvSetRating10 === 'function') {
+      window._mvSetRating10(avg, false);
+    }
+    await persist();
+    scheduleAllSync();
+    toast(`Nota principal actualizada a ${avg.toFixed(1)} / 10`);
+  };
+
+  window._mvExtDeleteExtra = async function (extId) {
+    const item = getCurrentItem();
+    if (!item || !Array.isArray(item.extras)) return;
+    item.extras = item.extras.filter(e => e.id !== extId);
+    if (extState.expandedExtraId === extId) extState.expandedExtraId = null;
+    await persist();
+    renderDetailsExtrasPanel();
+    scheduleAllSync();
+  };
+
+  // Drag & Drop de Extras
+  window._mvExtDragStart = function (e, id) {
+    extState.draggedExtraId = id;
+    e.currentTarget.classList.add('mv-ext-dragging');
+  };
+  window._mvExtDragEnd = function () {
+    extState.draggedExtraId = null;
+    document.querySelectorAll('.mv-ext-dragging, .mv-ext-over').forEach(el => {
+      el.classList.remove('mv-ext-dragging', 'mv-ext-over');
+    });
+  };
+  window._mvExtDragOver = function (e) {
+    if (!extState.draggedExtraId) return;
+    e.preventDefault();
+    e.currentTarget.classList.add('mv-ext-over');
+  };
+  window._mvExtDragLeave = function (e) { e.currentTarget.classList.remove('mv-ext-over'); };
+  window._mvExtDrop = async function (e, targetId) {
+    e.preventDefault();
+    e.currentTarget.classList.remove('mv-ext-over');
+    const fromId = extState.draggedExtraId;
+    extState.draggedExtraId = null;
+    if (!fromId || fromId === targetId) return;
+    const item = getCurrentItem();
+    if (!item || !Array.isArray(item.extras)) return;
+    const fromIdx = item.extras.findIndex(x => x.id === fromId);
+    const toIdx = item.extras.findIndex(x => x.id === targetId);
+    if (fromIdx > -1 && toIdx > -1) {
+      const [moved] = item.extras.splice(fromIdx, 1);
+      item.extras.splice(toIdx, 0, moved);
+      await persist();
+      renderDetailsExtrasPanel();
+    }
+  };
+
+  // Personajes y Galerías
+  window._mvCharAdd = async function () {
+    const item = getCurrentItem();
+    const nameInp = document.getElementById('mv-new-char-name');
+    const roleInp = document.getElementById('mv-new-char-role');
+    const name = (nameInp?.value || '').trim();
+    if (!item || !name) return;
+    ensureItemArrays(item);
+    const ch = {
+      id: 'chr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      name,
+      role: (roleInp?.value || '').trim(),
+      avatarIdx: 0,
+      photos: []
+    };
+    item.characters.push(ch);
+    extState.activeCharId = ch.id;
+    await persist();
+    renderDetailsExtrasPanel();
+    scheduleAllSync();
+  };
+
+  window._mvCharSelect = function (charId) {
+    extState.activeCharId = charId;
+    renderDetailsExtrasPanel();
+  };
+
+  window._mvCharUploadPhotos = async function (event, charId) {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    const item = getCurrentItem();
+    const ch = item?.characters?.find(c => c.id === charId);
+    if (!ch) return;
+    if (!Array.isArray(ch.photos)) ch.photos = [];
+    toast(`Guardando ${files.length} foto(s)...`, 'info');
+    for (const f of files) {
+      const b64 = await compressImageFile(f, 720, 0.82);
+      ch.photos.push(b64);
+    }
+    await persist();
+    renderDetailsExtrasPanel();
+    toast(`${files.length} foto(s) añadidas a ${ch.name}`);
+  };
+
+  window._mvCharSetAvatar = async function (charId, idx) {
+    const item = getCurrentItem();
+    const ch = item?.characters?.find(c => c.id === charId);
+    if (!ch) return;
+    ch.avatarIdx = idx;
+    await persist();
+    renderDetailsExtrasPanel();
+  };
+
+  window._mvCharDeletePhoto = async function (charId, idx) {
+    const item = getCurrentItem();
+    const ch = item?.characters?.find(c => c.id === charId);
+    if (!ch || !Array.isArray(ch.photos)) return;
+    ch.photos.splice(idx, 1);
+    if (ch.avatarIdx >= ch.photos.length) ch.avatarIdx = 0;
+    await persist();
+    renderDetailsExtrasPanel();
+  };
+
+  window._mvCharDelete = async function (charId) {
+    const item = getCurrentItem();
+    if (!item || !Array.isArray(item.characters)) return;
+    item.characters = item.characters.filter(c => c.id !== charId);
+    if (extState.activeCharId === charId) extState.activeCharId = item.characters[0]?.id || null;
+    await persist();
+    renderDetailsExtrasPanel();
+    scheduleAllSync();
+  };
+
+  window._mvCharOpenLightbox = function (charId, idx) { extState.lightbox = { charId, photoIdx: idx }; renderLightbox(); };
+  window._mvCharCloseLightbox = function () { extState.lightbox = null; renderLightbox(); };
+  window._mvCharStepLightbox = function (delta) {
+    if (!extState.lightbox) return;
+    extState.lightbox.photoIdx += delta;
+    renderLightbox();
+  };
+
+  /* -------------------------------------------------------------------
+   * 7. HOOKS GLOBALES, TECLADO Y OBSERVADOR SINCRONIZADO
+   * ------------------------------------------------------------------- */
+  function runAllSync() {
+    applyTrafficLightToStarsAndModals();
+    enhanceShelfCardsMeta();
+    syncYearFilterUIAndApply();
+  }
+
+  function scheduleAllSync() {
+    if (syncRaf) cancelAnimationFrame(syncRaf);
+    syncRaf = requestAnimationFrame(() => {
+      syncRaf = null;
+      runAllSync();
+    });
+  }
+
+  const origOpenDetailsModal = window.openDetailsModal;
+  if (typeof origOpenDetailsModal === 'function') {
+    window.openDetailsModal = function (itemId) {
+      const res = origOpenDetailsModal.apply(this, arguments);
+      extState.itemId = itemId;
+      extState.expandedExtraId = null;
+      extState.activeCharId = null;
+      renderDetailsExtrasPanel();
+      setTimeout(applyTrafficLightToStarsAndModals, 20);
+      return res;
+    };
+  }
+
+  ['renderFormatView', 'renderHomeFormats', 'renderAllActiveViews', '_mvGotySaveCardYear', '_mvGotyAssignItem', '_mvGotyRemoveSlot', '_mvGotyShiftSlot', '_mvGotyAutoFill', '_mvGotyDrop'].forEach(fnName => {
+    const orig = window[fnName];
+    if (typeof orig === 'function') {
+      window[fnName] = function () {
+        const res = orig.apply(this, arguments);
+        scheduleAllSync();
+        return res;
+      };
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (!extState.lightbox) return;
+    if (e.key === 'Escape') window._mvCharCloseLightbox();
+    else if (e.key === 'ArrowLeft') window._mvCharStepLightbox(-1);
+    else if (e.key === 'ArrowRight') window._mvCharStepLightbox(1);
+  });
+
+  window.addEventListener('load', () => {
+    const main = document.querySelector('main');
+    if (main) {
+      const obs = new MutationObserver(scheduleAllSync);
+      obs.observe(main, { childList: true, subtree: true });
+    }
+    setTimeout(runAllSync, 420);
+  });
+})();
+</script>
