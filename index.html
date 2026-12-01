@@ -17629,6 +17629,1968 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 2.3 (FINAL BLOQUE 2): ARENA VS POR MODOS                      -->
+<!-- 1v1 POR ATRIBUTOS + INTERCAMBIO DE ARSENAL + ESCUADRONES +            -->
+<!-- RULETA ALEATORIA (CHAOS REMIX) + HISTORIAL Y RÉCORDS                  -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 2.2   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. CONSTANTES, PLANTILLAS DE ATRIBUTOS Y ACCESO SEGURO A appState
+   * ------------------------------------------------------------------------ */
+  const STAT_PRESETS = {
+    combat: {
+      label: 'Combate Clásico',
+      stats: ['Fuerza', 'Velocidad', 'Resistencia', 'Battle IQ', 'Habilidades / Hax', 'Arsenal', 'Experiencia']
+    },
+    character: {
+      label: 'Personaje / Narrativa',
+      stats: ['Diseño', 'Carisma', 'Desarrollo', 'Presencia', 'Lore', 'Momentos Peak']
+    },
+    squad: {
+      label: 'Guerra de Escuadrones',
+      stats: ['Fuerza Conjunta', 'Estrategia / Liderazgo', 'Sinergia', 'Habilidades / Hax', 'Resistencia', 'Versatilidad']
+    }
+  };
+
+  const DIFFICULTIES = ['No Diff', 'Low Diff', 'Mid Diff', 'High Diff', 'Extreme Diff'];
+
+  const vsState = {
+    isOpen: false,
+    activeTab: 'duel', // 'duel' | 'squads' | 'random' | 'history'
+
+    // Estado 1v1
+    duel: {
+      originMode: 'duel', // 'duel' | 'random'
+      scoringMode: 'attributes', // 'attributes' | 'quick'
+      presetKey: 'combat',
+      stats: [...STAT_PRESETS.combat.stats],
+      votes: {}, // { statIndex: 'A' | 'B' | 'T' }
+      left: { masterId: '', versionId: '', arsenalIds: [], customGear: false },
+      right: { masterId: '', versionId: '', arsenalIds: [], customGear: false },
+      manualWinner: '', // '' (auto) | 'A' | 'B' | 'T'
+      manualDiff: '',   // '' (auto) | DIFFICULTIES
+      note: ''
+    },
+
+    // Estado Escuadrones
+    squad: {
+      scoringMode: 'attributes', // 'attributes' | 'quick'
+      stats: [...STAT_PRESETS.squad.stats],
+      votes: {},
+      left: { source: 'org', orgId: '', customName: 'Escuadrón Alfa', members: [] },
+      right: { source: 'org', orgId: '', customName: 'Escuadrón Omega', members: [] },
+      manualWinner: '',
+      manualDiff: '',
+      note: ''
+    },
+
+    // Estado Ruleta Aleatoria (Chaos Remix)
+    random: {
+      poolFilter: 'all',        // 'all' | 'character' | 'bestiary'
+      versionMode: 'definitive',// 'definitive' | 'random'
+      gearCount: 2,             // 0..3
+      allowCrossGear: true,
+      left: null,               // { masterId, versionId, arsenalIds }
+      right: null
+    },
+
+    // Estado Historial y Récords
+    historyFilter: 'all',       // 'all' | 'duel' | 'squad' | 'random'
+    recordsTab: 'fighters',     // 'fighters' | 'squads'
+
+    // Pickers temporales
+    pickerContext: null,        // { kind: 'duel-fighter' | 'duel-gear' | 'squad-member', side: 'left' | 'right' }
+    pickerSearch: '',
+    pickerFilter: 'all'
+  };
+
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function ensureVault() {
+    const st = getAppState();
+    if (!st) return null;
+    if (!st.settings || typeof st.settings !== 'object') st.settings = {};
+    if (!st.settings.charVault || typeof st.settings.charVault !== 'object') {
+      st.settings.charVault = { masters: [], evolutions: [], arsenal: [], organizations: [] };
+    }
+    const v = st.settings.charVault;
+    if (!Array.isArray(v.masters)) v.masters = [];
+    if (!Array.isArray(v.arsenal)) v.arsenal = [];
+    if (!Array.isArray(v.organizations)) v.organizations = [];
+    if (!v.vsArena || typeof v.vsArena !== 'object') {
+      v.vsArena = { history: [] };
+    }
+    if (!Array.isArray(v.vsArena.history)) v.vsArena.history = [];
+    return v;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getMasters() { return ensureVault()?.masters || []; }
+  function getArsenal() { return ensureVault()?.arsenal || []; }
+  function getOrgs() { return ensureVault()?.organizations || []; }
+  function getMasterById(id) { return id ? (getMasters().find(m => m.id === id) || null) : null; }
+  function getArsenalById(id) { return id ? (getArsenal().find(a => a.id === id) || null) : null; }
+  function getOrgById(id) { return id ? (getOrgs().find(o => o.id === id) || null) : null; }
+
+  function getVersions(master) {
+    return (master && Array.isArray(master.versions)) ? master.versions : [];
+  }
+
+  function getDefinitiveVersion(master) {
+    const vers = getVersions(master);
+    if (!vers.length) return null;
+    return vers.find(v => v.id === master.definitiveVersionId) || vers[0];
+  }
+
+  function resolveEntity(masterId, versionId) {
+    const master = getMasterById(masterId);
+    if (!master) return null;
+    const versions = getVersions(master);
+    const version = (versionId ? versions.find(v => v.id === versionId) : null) || getDefinitiveVersion(master) || versions[0] || null;
+    const photos = Array.isArray(version?.photos) ? version.photos : [];
+    const avIdx = (version && version.avatarIdx >= 0 && version.avatarIdx < photos.length) ? version.avatarIdx : 0;
+    const avatar = photos[avIdx] || photos[0] || (window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(master) : '');
+    const pwr = window.MVFactionsPower?.getEntityPowerEntry
+      ? window.MVFactionsPower.getEntityPowerEntry(master.id, version?.id || null)
+      : null;
+
+    return {
+      master,
+      version,
+      avatar,
+      isBestiary: master.entityType === 'bestiary',
+      label: version?.label || 'Versión Base',
+      canonArsenalIds: Array.isArray(version?.arsenalIds) ? [...version.arsenalIds] : [],
+      powerInfo: pwr
+    };
+  }
+
+  function getArsenalOwnerName(item) {
+    if (!item) return '';
+    if (item.originMasterId) {
+      const m = getMasterById(item.originMasterId);
+      if (m) return m.name;
+    }
+    return item.originOwnerName || '';
+  }
+
+  function formatDateShort(ts) {
+    if (!ts) return '';
+    try {
+      return new Date(ts).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
+    } catch (e) { return ''; }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. CÁLCULO DE MARCADOR, GANADOR Y DIFICULTAD AUTOMÁTICA
+   * ------------------------------------------------------------------------ */
+  function computeOutcome(modeObj) {
+    let scoreA = 0, scoreB = 0, ties = 0, voted = 0;
+
+    if (modeObj.scoringMode === 'attributes') {
+      modeObj.stats.forEach((_, idx) => {
+        const v = modeObj.votes[idx];
+        if (v === 'A') { scoreA++; voted++; }
+        else if (v === 'B') { scoreB++; voted++; }
+        else if (v === 'T') { ties++; voted++; }
+      });
+    }
+
+    let autoWinner = '';
+    if (modeObj.scoringMode === 'attributes' && voted > 0) {
+      if (scoreA > scoreB) autoWinner = 'A';
+      else if (scoreB > scoreA) autoWinner = 'B';
+      else autoWinner = 'T';
+    }
+
+    const winner = modeObj.manualWinner || autoWinner;
+
+    // Dificultad automática basada en la ventaja del marcador
+    let autoDiff = 'Mid Diff';
+    if (winner === 'T') {
+      autoDiff = 'Empate';
+    } else if (modeObj.scoringMode === 'attributes' && voted > 0) {
+      const winPts = Math.max(scoreA, scoreB);
+      const losePts = Math.min(scoreA, scoreB);
+      const margin = winPts - losePts;
+      const ratio = margin / Math.max(1, voted);
+      if (losePts === 0 && ties === 0 && voted >= 3) autoDiff = 'No Diff';
+      else if (ratio >= 0.65) autoDiff = 'Low Diff';
+      else if (ratio >= 0.35) autoDiff = 'Mid Diff';
+      else if (margin >= 2) autoDiff = 'High Diff';
+      else autoDiff = 'Extreme Diff';
+    }
+
+    const difficulty = winner === 'T' ? 'Empate' : (modeObj.manualDiff || autoDiff);
+    return { scoreA, scoreB, ties, voted, totalStats: modeObj.stats.length, winner, autoWinner, difficulty, autoDiff };
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. ESTILOS Y MONTAJE DEL BOTÓN "ARENA VS" EN LA BARRA SUPERIOR
+   * ------------------------------------------------------------------------ */
+  function injectM23Styles() {
+    if (document.getElementById('mv-m23-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-m23-styles';
+    style.textContent = `
+      .mv-vs-nav-active {
+        background: rgba(255, 82, 82, 0.18) !important;
+        color: #ff6b6b !important;
+        border-color: rgba(255, 82, 82, 0.5) !important;
+      }
+      .mv-vs-fighter-card {
+        background: #14181f;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 16px;
+        overflow: hidden;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease;
+      }
+      .mv-vs-fighter-card.side-a {
+        border-top: 3px solid #40bcf4;
+      }
+      .mv-vs-fighter-card.side-b {
+        border-top: 3px solid #ff5252;
+      }
+      .mv-vs-fighter-card.is-winner {
+        box-shadow: 0 0 0 2px rgba(254, 202, 87, 0.55), 0 14px 32px rgba(254, 202, 87, 0.16);
+        border-color: #feca57 !important;
+      }
+      .mv-vs-stat-btn {
+        transition: all 0.14s ease;
+      }
+      .mv-vs-stat-btn.pick-a {
+        background: #40bcf4 !important;
+        color: #000 !important;
+        border-color: #40bcf4 !important;
+      }
+      .mv-vs-stat-btn.pick-b {
+        background: #ff5252 !important;
+        color: #fff !important;
+        border-color: #ff5252 !important;
+      }
+      .mv-vs-stat-btn.pick-t {
+        background: #feca57 !important;
+        color: #000 !important;
+        border-color: #feca57 !important;
+      }
+      #mv-vs-picker-modal {
+        backdrop-filter: blur(8px);
+      }
+      .mv-vs-chaos-glow {
+        background: linear-gradient(135deg, rgba(192,132,252,0.14) 0%, rgba(64,188,244,0.10) 50%, rgba(255,82,82,0.14) 100%);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function mountArenaNavAndView() {
+    injectM23Styles();
+
+    const main = document.querySelector('main');
+    if (main && !document.getElementById('view-arena-vs')) {
+      const sec = document.createElement('section');
+      sec.id = 'view-arena-vs';
+      sec.className = 'hidden max-w-7xl mx-auto px-3 sm:px-6 py-5 space-y-5';
+      main.appendChild(sec);
+    }
+
+    if (!document.getElementById('mv-nav-vs-btn')) {
+      const charBtn = document.getElementById('mv-nav-characters-btn');
+      const consumedBtn = document.getElementById('mv-nav-consumed-btn');
+      const anchor = charBtn || consumedBtn || document.querySelector('header button, nav button');
+      if (anchor && anchor.parentElement) {
+        const btn = document.createElement('button');
+        btn.id = 'mv-nav-vs-btn';
+        btn.type = 'button';
+        btn.className = 'px-3 py-1.5 rounded-xl text-xs font-bold text-[#9ab] hover:text-white hover:bg-white/[0.06] border border-transparent transition-all flex items-center gap-1.5 flex-shrink-0';
+        btn.innerHTML = `<i class="fa-solid fa-hand-fist text-[#ff5252]"></i><span>Arena VS</span>`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openArenaView();
+        });
+        anchor.insertAdjacentElement('afterend', btn);
+
+        const navContainer = anchor.closest('header') || anchor.parentElement;
+        if (navContainer && !navContainer.dataset.mvVsNavBound) {
+          navContainer.dataset.mvVsNavBound = '1';
+          navContainer.addEventListener('click', (e) => {
+            const clicked = e.target.closest('button');
+            if (!clicked || clicked.id === 'mv-nav-vs-btn') return;
+            const txt = (clicked.textContent || '').toLowerCase();
+            const oc = (clicked.getAttribute('onclick') || '').toLowerCase();
+            if (/backup|respald|export|import|modal|additem|openadd/.test(oc) || /respaldo|nueva obra|\+ agregar/.test(txt)) {
+              return;
+            }
+            if (vsState.isOpen) closeArenaView();
+          });
+        }
+      }
+    }
+  }
+
+  function ensureInitialSelections() {
+    const masters = getMasters();
+    if (masters.length >= 1) {
+      if (!vsState.duel.left.masterId || !getMasterById(vsState.duel.left.masterId)) {
+        setDuelFighterInternal('left', masters[0].id, null, false);
+      }
+      if (masters.length >= 2 && (!vsState.duel.right.masterId || !getMasterById(vsState.duel.right.masterId))) {
+        const second = masters.find(m => m.id !== vsState.duel.left.masterId) || masters[1];
+        setDuelFighterInternal('right', second.id, null, false);
+      }
+    }
+
+    const orgs = getOrgs();
+    if (orgs.length >= 1) {
+      if (vsState.squad.left.source === 'org' && (!vsState.squad.left.orgId || !getOrgById(vsState.squad.left.orgId))) {
+        vsState.squad.left.orgId = orgs[0].id;
+      }
+      if (orgs.length >= 2 && vsState.squad.right.source === 'org' && (!vsState.squad.right.orgId || !getOrgById(vsState.squad.right.orgId))) {
+        const secondOrg = orgs.find(o => o.id !== vsState.squad.left.orgId) || orgs[1];
+        vsState.squad.right.orgId = secondOrg.id;
+      }
+    }
+  }
+
+  function setDuelFighterInternal(side, masterId, versionId = null, resetVotes = true) {
+    const ent = resolveEntity(masterId, versionId);
+    if (!ent) return;
+    vsState.duel[side] = {
+      masterId: ent.master.id,
+      versionId: ent.version?.id || '',
+      arsenalIds: [...ent.canonArsenalIds],
+      customGear: false
+    };
+    if (resetVotes) {
+      vsState.duel.votes = {};
+      vsState.duel.manualWinner = '';
+      vsState.duel.manualDiff = '';
+      vsState.duel.originMode = 'duel';
+    }
+  }
+
+  function openArenaView(tab = null) {
+    mountArenaNavAndView();
+    const main = document.querySelector('main');
+    const sec = document.getElementById('view-arena-vs');
+    if (!main || !sec) return;
+
+    if (window.MVVault && typeof window.MVVault.close === 'function') window.MVVault.close();
+    if (window.MVConsumedAwards && typeof window.MVConsumedAwards.close === 'function') window.MVConsumedAwards.close();
+
+    Array.from(main.children).forEach(child => {
+      if (child.id !== 'view-arena-vs') child.classList.add('hidden');
+    });
+
+    sec.classList.remove('hidden');
+    vsState.isOpen = true;
+    if (tab) vsState.activeTab = tab;
+
+    ensureInitialSelections();
+
+    const navBtn = document.getElementById('mv-nav-vs-btn');
+    if (navBtn) navBtn.classList.add('mv-vs-nav-active');
+
+    renderArenaView();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closeArenaView() {
+    const sec = document.getElementById('view-arena-vs');
+    if (sec) sec.classList.add('hidden');
+    vsState.isOpen = false;
+    const navBtn = document.getElementById('mv-nav-vs-btn');
+    if (navBtn) navBtn.classList.remove('mv-vs-nav-active');
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. RENDER PRINCIPAL DE LA ARENA VS
+   * ------------------------------------------------------------------------ */
+  function renderArenaView() {
+    const sec = document.getElementById('view-arena-vs');
+    const vault = ensureVault();
+    if (!sec || !vault) return;
+
+    const historyCount = vault.vsArena.history.length;
+
+    sec.innerHTML = `
+      <!-- Cabecera principal -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+              <i class="fa-solid fa-hand-fist text-[#ff5252]"></i>
+              <span>Arena VS</span>
+            </h1>
+            <span class="px-2 py-0.5 rounded-full bg-white/[0.07] text-[#dce4ec] text-[10.5px] font-extrabold">
+              ${historyCount} ${historyCount === 1 ? 'combate' : 'combates'}
+            </span>
+          </div>
+          <p class="text-xs text-[#8c9baa] mt-1">
+            Duelos 1v1 por atributos con intercambio de Arsenal, Guerra de Escuadrones y Ruleta Aleatoria.
+          </p>
+        </div>
+
+        <!-- Selector de modos de la Arena -->
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+          ${[
+            { id: 'duel',    label: '1v1 Ring',     icon: 'fa-hand-fist',         col: '#ff5252' },
+            { id: 'squads',  label: 'Escuadrones',  icon: 'fa-people-group',      col: '#40bcf4' },
+            { id: 'random',  label: 'Aleatorio',    icon: 'fa-shuffle',           col: '#c084fc' },
+            { id: 'history', label: `Historial (${historyCount})`, icon: 'fa-clock-rotate-left', col: '#feca57' }
+          ].map(t => `
+            <button type="button" onclick="window.MVArenaVS.setTab('${t.id}')"
+                    class="px-3.5 py-2 rounded-xl text-xs font-extrabold border flex-shrink-0 transition-all flex items-center gap-1.5 ${
+                      vsState.activeTab === t.id
+                        ? 'bg-[#222b36] text-white shadow'
+                        : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                    }" style="${vsState.activeTab === t.id ? `border-color:${t.col}88;` : ''}">
+              <i class="fa-solid ${t.icon} text-[11px]" style="color:${t.col}"></i>
+              <span>${t.label}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      ${vsState.activeTab === 'duel'    ? renderDuelTabHTML()    : ''}
+      ${vsState.activeTab === 'squads'  ? renderSquadsTabHTML()  : ''}
+      ${vsState.activeTab === 'random'  ? renderRandomTabHTML()  : ''}
+      ${vsState.activeTab === 'history' ? renderHistoryTabHTML() : ''}
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. MODO 1: RING 1v1 (ATRIBUTOS / VOTO RÁPIDO + INTERCAMBIO DE ARSENAL)
+   * ------------------------------------------------------------------------ */
+  function renderDuelTabHTML() {
+    const masters = getMasters();
+    if (masters.length < 2) {
+      return `
+        <div class="py-14 px-4 text-center rounded-2xl bg-[#181d23]/75 border border-dashed border-white/15 space-y-3">
+          <div class="w-12 h-12 rounded-2xl bg-[#ff5252]/15 border border-[#ff5252]/35 text-[#ff5252] mx-auto flex items-center justify-center text-lg">
+            <i class="fa-solid fa-hand-fist"></i>
+          </div>
+          <h3 class="text-sm font-extrabold text-white">Necesitas al menos 2 luchadores en tu Bóveda</h3>
+          <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+            Crea al menos 2 Perfiles Maestros en <strong>Personajes</strong> o en el <strong>Bestiario</strong> para empezar a armar combates en la Arena VS.
+          </p>
+          <button type="button" onclick="window.MVVault?.open('characters')"
+                  class="h-9 px-4 rounded-xl bg-[#feca57] text-black text-xs font-extrabold">
+            Ir a Personajes
+          </button>
+        </div>
+      `;
+    }
+
+    const d = vsState.duel;
+    const entA = resolveEntity(d.left.masterId, d.left.versionId);
+    const entB = resolveEntity(d.right.masterId, d.right.versionId);
+    const out = computeOutcome(d);
+
+    return `
+      <div class="space-y-4">
+        <!-- Barra de controles del Ring -->
+        <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#14181c] border border-white/[0.08]">
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex bg-[#0f1317] p-1 rounded-xl border border-white/[0.07]">
+              <button type="button" onclick="window.MVArenaVS.setDuelScoring('attributes')"
+                      class="px-3 py-1 rounded-lg text-[11px] font-extrabold ${d.scoringMode === 'attributes' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                <i class="fa-solid fa-list-check text-[#40bcf4] mr-1"></i>Por Atributos
+              </button>
+              <button type="button" onclick="window.MVArenaVS.setDuelScoring('quick')"
+                      class="px-3 py-1 rounded-lg text-[11px] font-extrabold ${d.scoringMode === 'quick' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                <i class="fa-solid fa-bolt text-[#feca57] mr-1"></i>Voto Rápido
+              </button>
+            </div>
+
+            ${d.scoringMode === 'attributes' ? `
+              <select onchange="window.MVArenaVS.applyDuelPreset(this.value)"
+                      class="h-8 px-2.5 rounded-xl bg-[#0f1317] border border-white/10 text-white text-[11px] font-bold focus:outline-none">
+                <option value="combat" ${d.presetKey === 'combat' ? 'selected' : ''}>Plantilla: Combate Clásico</option>
+                <option value="character" ${d.presetKey === 'character' ? 'selected' : ''}>Plantilla: Personaje / Narrativa</option>
+              </select>
+            ` : ''}
+
+            ${d.originMode === 'random' ? `
+              <span class="px-2.5 py-1 rounded-lg bg-[#c084fc]/15 border border-[#c084fc]/40 text-[#d8b4fe] text-[10.5px] font-extrabold">
+                <i class="fa-solid fa-shuffle mr-1"></i>Combate desde Ruleta
+              </span>
+            ` : ''}
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="window.MVArenaVS.swapDuelSides()" title="Intercambiar lados"
+                    class="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#dce4ec] text-[11px] font-bold">
+              <i class="fa-solid fa-right-left mr-1"></i>Invertir
+            </button>
+            <button type="button" onclick="window.MVArenaVS.resetDuelVotes()" title="Reiniciar marcador"
+                    class="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#dce4ec] text-[11px] font-bold">
+              <i class="fa-solid fa-rotate-left mr-1"></i>Reiniciar
+            </button>
+          </div>
+        </div>
+
+        <!-- TARJETAS ENFRENTADAS (IZQUIERDA vs DERECHA) -->
+        <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-stretch">
+          <div class="lg:col-span-5">
+            ${renderDuelFighterCardHTML('left', entA, d.left, out.winner === 'A')}
+          </div>
+
+          <!-- Marcador central VS -->
+          <div class="lg:col-span-1 flex lg:flex-col items-center justify-center gap-2 py-1">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#40bcf4] via-[#1b222c] to-[#ff5252] p-[2px] shadow-xl">
+              <div class="w-full h-full rounded-[14px] bg-[#101419] flex items-center justify-center text-sm font-black text-white">
+                VS
+              </div>
+            </div>
+            ${d.scoringMode === 'attributes' ? `
+              <div class="px-3 py-1 rounded-xl bg-[#101419] border border-white/10 text-center">
+                <div class="text-sm font-black tracking-tight">
+                  <span class="text-[#40bcf4]">${out.scoreA}</span>
+                  <span class="text-[#6e7d8c] mx-1">-</span>
+                  <span class="text-[#ff5252]">${out.scoreB}</span>
+                </div>
+                ${out.ties > 0 ? `<div class="text-[9.5px] font-bold text-[#feca57]">${out.ties} emp.</div>` : ''}
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="lg:col-span-5">
+            ${renderDuelFighterCardHTML('right', entB, d.right, out.winner === 'B')}
+          </div>
+        </div>
+
+        <!-- PANEL DE EVALUACIÓN (POR ATRIBUTOS O VOTO RÁPIDO) -->
+        ${d.scoringMode === 'attributes'
+          ? renderAttributesBoardHTML('duel', d, entA?.master.name || 'Izquierda', entB?.master.name || 'Derecha')
+          : renderQuickVoteBoardHTML('duel', d, entA?.master.name || 'Izquierda', entB?.master.name || 'Derecha')}
+
+        <!-- VEREDICTO FINAL Y GUARDAR EN HISTORIAL -->
+        ${renderVerdictFooterHTML('duel', d, out, entA?.master.name || 'Izquierda', entB?.master.name || 'Derecha')}
+      </div>
+    `;
+  }
+
+  function renderDuelFighterCardHTML(side, ent, slot, isWinner) {
+    const isLeft = side === 'left';
+    const accent = isLeft ? '#40bcf4' : '#ff5252';
+    const versions = ent ? getVersions(ent.master) : [];
+    const equipped = (slot.arsenalIds || []).map(id => getArsenalById(id)).filter(Boolean);
+
+    return `
+      <div class="mv-vs-fighter-card ${isLeft ? 'side-a' : 'side-b'} ${isWinner ? 'is-winner' : ''} h-full flex flex-col">
+        <!-- Cabecera luchador -->
+        <div class="p-3.5 flex items-start gap-3.5">
+          <div onclick="window.MVArenaVS.openFighterPicker('${side}')"
+               title="Cambiar luchador"
+               class="relative w-20 sm:w-24 aspect-[3/4] rounded-xl overflow-hidden bg-[#0e1217] border border-white/15 flex items-center justify-center flex-shrink-0 cursor-pointer group">
+            ${ent?.avatar
+              ? `<img src="${ent.avatar}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />`
+              : `<i class="fa-solid ${ent?.isBestiary ? 'fa-dragon' : 'fa-user-astronaut'} text-2xl text-[#465362]"></i>`}
+            ${isWinner ? `
+              <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#feca57] text-black text-[9px] font-black shadow">
+                <i class="fa-solid fa-crown mr-0.5"></i>WIN
+              </span>
+            ` : ''}
+            <span class="absolute inset-x-0 bottom-0 py-1 bg-black/75 text-center text-[9px] font-bold text-white opacity-0 group-hover:opacity-100 transition-opacity">
+              Cambiar
+            </span>
+          </div>
+
+          <div class="flex-1 min-w-0 space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-[10px] font-extrabold uppercase tracking-wider" style="color:${accent}">
+                  ${isLeft ? 'Esquina Azul (A)' : 'Esquina Roja (B)'}
+                </div>
+                <h3 class="text-base sm:text-lg font-black text-white truncate">${esc(ent?.master.name || 'Elegir luchador')}</h3>
+              </div>
+              <button type="button" onclick="window.MVArenaVS.openFighterPicker('${side}')"
+                      class="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.16] text-white text-[10.5px] font-bold flex-shrink-0">
+                Cambiar
+              </button>
+            </div>
+
+            <!-- Selector rápido de versión -->
+            ${versions.length > 0 ? `
+              <select onchange="window.MVArenaVS.changeDuelVersion('${side}', this.value)"
+                      class="w-full h-8 px-2.5 rounded-lg bg-[#0f1318] border border-white/10 text-[#dce4ec] text-[11px] font-bold focus:outline-none">
+                ${versions.map(v => `
+                  <option value="${esc(v.id)}" ${slot.versionId === v.id ? 'selected' : ''}>
+                    ${esc(v.label || 'Versión Base')} ${v.year ? `(${esc(v.year)})` : ''}
+                  </option>
+                `).join('')}
+              </select>
+            ` : ''}
+
+            <!-- Insignia de Nivel de Poder (2.2) + Tipo -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${ent?.isBestiary ? `
+                <span class="px-1.5 py-0.5 rounded bg-[#ff8000]/18 text-[#ff8000] border border-[#ff8000]/35 text-[9.5px] font-extrabold">
+                  <i class="fa-solid fa-dragon mr-0.5 text-[8.5px]"></i>Bestiario
+                </span>
+              ` : ''}
+              ${ent?.powerInfo?.tier ? `
+                <span class="px-2 py-0.5 rounded bg-black/60 border text-[9.5px] font-extrabold"
+                      style="color:${ent.powerInfo.tier.color}; border-color:${ent.powerInfo.tier.color}55;">
+                  <i class="fa-solid fa-ranking-star mr-1 text-[8.5px]"></i>${esc(ent.powerInfo.tier.name)} (#${ent.powerInfo.rankInTier})
+                </span>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- Bloque de Arsenal / Intercambio (Gear Swap) para este combate -->
+        <div class="px-3.5 py-2.5 bg-[#0f1318] border-t border-white/[0.07] flex-1 flex flex-col justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-[#d8b4fe]">
+              <i class="fa-solid fa-bolt text-[#c084fc] mr-1"></i>Arsenal en combate (${equipped.length})
+            </span>
+            <div class="flex items-center gap-1">
+              <button type="button" onclick="window.MVArenaVS.openDuelGearPicker('${side}')"
+                      class="px-2 py-0.5 rounded-md bg-[#c084fc]/20 hover:bg-[#c084fc] text-[#d8b4fe] hover:text-black text-[10px] font-extrabold transition-colors">
+                + Equipar / Prestar
+              </button>
+              ${slot.customGear ? `
+                <button type="button" onclick="window.MVArenaVS.resetDuelGear('${side}')" title="Volver al arsenal canon"
+                        class="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.15] text-[#9ab] text-[10px] font-bold">
+                  Canon
+                </button>
+              ` : ''}
+              ${equipped.length > 0 ? `
+                <button type="button" onclick="window.MVArenaVS.clearDuelGear('${side}')" title="Pelear a mano limpia"
+                        class="px-1.5 py-0.5 rounded-md bg-white/[0.06] hover:bg-red-500/25 text-[#9ab] hover:text-red-300 text-[10px] font-bold">
+                  Limpiar
+                </button>
+              ` : ''}
+            </div>
+          </div>
+
+          ${equipped.length === 0 ? `
+            <div class="text-[11px] text-[#6e7d8c] py-1">Sin armas ni habilidades asignadas (a mano limpia).</div>
+          ` : `
+            <div class="flex flex-wrap gap-1.5">
+              ${equipped.map(a => {
+                const isBorrowed = a.originMasterId && ent && a.originMasterId !== ent.master.id;
+                const owner = getArsenalOwnerName(a);
+                return `
+                  <div class="inline-flex items-center gap-1.5 pl-1 pr-1.5 py-0.5 rounded-lg border text-[10px] font-bold ${
+                    isBorrowed
+                      ? 'bg-[#c084fc]/15 border-[#c084fc]/45 text-[#f3e8ff]'
+                      : 'bg-[#181e26] border-white/10 text-[#dce4ec]'
+                  }">
+                    <div class="w-5 h-5 rounded overflow-hidden bg-[#101418] flex items-center justify-center flex-shrink-0">
+                      ${a.image ? `<img src="${a.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-bolt text-[9px] text-[#c084fc]"></i>`}
+                    </div>
+                    <span class="truncate max-w-[130px]">${esc(a.name)}</span>
+                    ${isBorrowed && owner ? `<span class="text-[9px] text-[#40bcf4] font-extrabold">(${esc(owner)})</span>` : ''}
+                    <button type="button" onclick="window.MVArenaVS.removeDuelGearItem('${side}', '${a.id}')"
+                            class="text-[#8c9baa] hover:text-red-400 ml-0.5">✕</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. MODO 2: ESCUADRONES / GUERRA DE ORGANIZACIONES
+   * ------------------------------------------------------------------------ */
+  function resolveSquadSide(sideObj, fallbackTitle) {
+    if (sideObj.source === 'org' && sideObj.orgId) {
+      const org = getOrgById(sideObj.orgId);
+      if (org) {
+        const members = (org.members || []).map(mem => ({
+          ...mem,
+          ent: resolveEntity(mem.masterId, mem.versionId),
+          isLeader: org.leaderMemberId === mem.id
+        })).filter(m => m.ent);
+        return {
+          title: org.name,
+          subtitle: org.motto || `${members.length} integrante(s)`,
+          color: org.color || '#40bcf4',
+          emblem: org.emblem || '',
+          isOrg: true,
+          orgId: org.id,
+          members
+        };
+      }
+    }
+
+    const members = (sideObj.members || []).map(mem => ({
+      ...mem,
+      ent: resolveEntity(mem.masterId, mem.versionId),
+      isLeader: false
+    })).filter(m => m.ent);
+
+    return {
+      title: sideObj.customName || fallbackTitle,
+      subtitle: `${members.length} integrante(s) personalizado(s)`,
+      color: '#40bcf4',
+      emblem: '',
+      isOrg: false,
+      orgId: '',
+      members
+    };
+  }
+
+  function renderSquadsTabHTML() {
+    const sq = vsState.squad;
+    const teamA = resolveSquadSide(sq.left, 'Escuadrón Alfa');
+    const teamB = resolveSquadSide(sq.right, 'Escuadrón Omega');
+    const out = computeOutcome(sq);
+
+    return `
+      <div class="space-y-4">
+        <!-- Controles de Escuadrones -->
+        <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#14181c] border border-white/[0.08]">
+          <div class="inline-flex bg-[#0f1317] p-1 rounded-xl border border-white/[0.07]">
+            <button type="button" onclick="window.MVArenaVS.setSquadScoring('attributes')"
+                    class="px-3 py-1 rounded-lg text-[11px] font-extrabold ${sq.scoringMode === 'attributes' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+              <i class="fa-solid fa-list-check text-[#40bcf4] mr-1"></i>Por Atributos
+            </button>
+            <button type="button" onclick="window.MVArenaVS.setSquadScoring('quick')"
+                    class="px-3 py-1 rounded-lg text-[11px] font-extrabold ${sq.scoringMode === 'quick' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+              <i class="fa-solid fa-bolt text-[#feca57] mr-1"></i>Voto Rápido
+            </button>
+          </div>
+
+          <button type="button" onclick="window.MVArenaVS.resetSquadVotes()"
+                  class="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#dce4ec] text-[11px] font-bold">
+            <i class="fa-solid fa-rotate-left mr-1"></i>Reiniciar marcador
+          </button>
+        </div>
+
+        <!-- Equipos enfrentados -->
+        <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-stretch">
+          <div class="lg:col-span-5">
+            ${renderSquadCardHTML('left', sq.left, teamA, out.winner === 'A')}
+          </div>
+
+          <div class="lg:col-span-1 flex lg:flex-col items-center justify-center gap-2 py-1">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#40bcf4] via-[#1b222c] to-[#ff5252] p-[2px]">
+              <div class="w-full h-full rounded-[14px] bg-[#101419] flex items-center justify-center text-sm font-black text-white">VS</div>
+            </div>
+            ${sq.scoringMode === 'attributes' ? `
+              <div class="px-3 py-1 rounded-xl bg-[#101419] border border-white/10 text-sm font-black">
+                <span class="text-[#40bcf4]">${out.scoreA}</span>
+                <span class="text-[#6e7d8c] mx-1">-</span>
+                <span class="text-[#ff5252]">${out.scoreB}</span>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="lg:col-span-5">
+            ${renderSquadCardHTML('right', sq.right, teamB, out.winner === 'B')}
+          </div>
+        </div>
+
+        <!-- Evaluación -->
+        ${sq.scoringMode === 'attributes'
+          ? renderAttributesBoardHTML('squad', sq, teamA.title, teamB.title)
+          : renderQuickVoteBoardHTML('squad', sq, teamA.title, teamB.title)}
+
+        <!-- Veredicto final -->
+        ${renderVerdictFooterHTML('squad', sq, out, teamA.title, teamB.title)}
+      </div>
+    `;
+  }
+
+  function renderSquadCardHTML(side, slot, team, isWinner) {
+    const isLeft = side === 'left';
+    const accent = isLeft ? '#40bcf4' : '#ff5252';
+    const orgs = getOrgs();
+
+    return `
+      <div class="mv-vs-fighter-card ${isLeft ? 'side-a' : 'side-b'} ${isWinner ? 'is-winner' : ''} h-full flex flex-col">
+        <div class="p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider" style="color:${accent}">
+              ${isLeft ? 'Escuadrón A' : 'Escuadrón B'}
+            </span>
+            <div class="inline-flex bg-[#0f1318] p-0.5 rounded-lg border border-white/10">
+              <button type="button" onclick="window.MVArenaVS.setSquadSource('${side}', 'org')"
+                      class="px-2 py-0.5 rounded text-[10px] font-bold ${slot.source === 'org' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa]'}">
+                Organización
+              </button>
+              <button type="button" onclick="window.MVArenaVS.setSquadSource('${side}', 'custom')"
+                      class="px-2 py-0.5 rounded text-[10px] font-bold ${slot.source === 'custom' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa]'}">
+                Equipo Libre
+              </button>
+            </div>
+          </div>
+
+          ${slot.source === 'org' ? `
+            <div class="flex items-center gap-3">
+              <div class="w-12 h-12 rounded-xl overflow-hidden bg-[#0e1217] border border-white/15 flex items-center justify-center flex-shrink-0">
+                ${team.emblem ? `<img src="${team.emblem}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-people-group text-lg" style="color:${team.color}"></i>`}
+              </div>
+              <div class="flex-1 min-w-0">
+                ${orgs.length > 0 ? `
+                  <select onchange="window.MVArenaVS.selectSquadOrg('${side}', this.value)"
+                          class="w-full h-9 px-2.5 rounded-xl bg-[#0f1318] border border-white/15 text-white text-xs font-extrabold focus:outline-none">
+                    ${orgs.map(o => `<option value="${esc(o.id)}" ${slot.orgId === o.id ? 'selected' : ''}>${esc(o.name)} (${(o.members || []).length})</option>`).join('')}
+                  </select>
+                ` : `
+                  <div class="text-xs text-[#8c9baa]">
+                    Aún no tienes Organizaciones creadas. Cambia a <strong>Equipo Libre</strong> o créalas en <em>Personajes → Organizaciones</em>.
+                  </div>
+                `}
+              </div>
+            </div>
+          ` : `
+            <div class="flex items-center gap-2">
+              <input type="text" value="${esc(slot.customName)}" placeholder="Nombre del escuadrón..."
+                     onchange="window.MVArenaVS.setSquadCustomName('${side}', this.value)"
+                     class="flex-1 h-9 px-3 rounded-xl bg-[#0f1318] border border-white/15 text-white text-xs font-extrabold focus:outline-none focus:border-[#40bcf4]" />
+              <button type="button" onclick="window.MVArenaVS.openSquadMemberPicker('${side}')"
+                      class="h-9 px-3 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold flex-shrink-0">
+                + Miembros
+              </button>
+            </div>
+          `}
+        </div>
+
+        <!-- Integrantes del Escuadrón -->
+        <div class="px-3.5 py-2.5 bg-[#0f1318] border-t border-white/[0.07] flex-1">
+          ${team.members.length === 0 ? `
+            <div class="py-4 text-center text-[11px] text-[#6e7d8c]">
+              Sin integrantes asignados todavía.
+            </div>
+          ` : `
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              ${team.members.map(m => `
+                <div class="p-1.5 rounded-xl bg-[#161c24] border ${m.isLeader ? 'border-[#feca57]/45' : 'border-white/[0.08]'} flex items-center gap-2 min-w-0">
+                  <div class="w-8 h-10 rounded-lg overflow-hidden bg-[#0e1217] flex items-center justify-center flex-shrink-0">
+                    ${m.ent.avatar ? `<img src="${m.ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${m.ent.isBestiary ? 'fa-dragon' : 'fa-user'} text-xs text-[#465362]"></i>`}
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[10.5px] font-extrabold text-white truncate">
+                      ${m.isLeader ? '<i class="fa-solid fa-crown text-[#feca57] text-[8.5px] mr-0.5"></i>' : ''}${esc(m.ent.master.name)}
+                    </div>
+                    <div class="text-[9px] text-[#8c9baa] truncate">${esc(m.role || m.ent.label)}</div>
+                  </div>
+                  ${slot.source === 'custom' ? `
+                    <button type="button" onclick="window.MVArenaVS.removeCustomSquadMember('${side}', '${m.masterId}')"
+                            class="text-[10px] text-[#7c8a99] hover:text-red-400 px-1">✕</button>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. MODO 3: RULETA ALEATORIA (CHAOS REMIX CON EQUIPAMIENTO CRUZADO)
+   * ------------------------------------------------------------------------ */
+  function renderRandomTabHTML() {
+    const r = vsState.random;
+    const masters = getMasters();
+    const arsenal = getArsenal();
+    const entL = r.left ? resolveEntity(r.left.masterId, r.left.versionId) : null;
+    const entR = r.right ? resolveEntity(r.right.masterId, r.right.versionId) : null;
+
+    return `
+      <div class="space-y-4">
+        <!-- Panel de reglas de la Ruleta -->
+        <div class="rounded-2xl mv-vs-chaos-glow border border-[#c084fc]/35 p-4 sm:p-5 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 class="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                <i class="fa-solid fa-shuffle text-[#c084fc]"></i>
+                <span>Ruleta Aleatoria (Chaos Remix)</span>
+              </h2>
+              <p class="text-xs text-[#cbd5e1] mt-0.5">
+                Sortea luchadores y cruza armas, Stands o habilidades de toda tu bóveda (ej. <em>Goku con el Susanoo de Sasuke</em>).
+              </p>
+            </div>
+
+            <button type="button" onclick="window.MVArenaVS.spinChaos(true, true)"
+                    class="h-11 px-5 rounded-xl bg-[#c084fc] hover:brightness-110 text-black font-black text-xs flex items-center justify-center gap-2 shadow-lg flex-shrink-0">
+              <i class="fa-solid fa-dice text-sm"></i>
+              <span>Girar Ruleta Completa</span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-white/10">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#cbd5e1] mb-1">Grupo de luchadores</label>
+              <select onchange="window.MVArenaVS.setRandomOpt('poolFilter', this.value)"
+                      class="w-full h-9 px-2.5 rounded-xl bg-[#101419]/90 border border-white/15 text-white text-xs font-bold focus:outline-none">
+                <option value="all" ${r.poolFilter === 'all' ? 'selected' : ''}>Personajes + Bestiario</option>
+                <option value="character" ${r.poolFilter === 'character' ? 'selected' : ''}>Solo Personajes</option>
+                <option value="bestiary" ${r.poolFilter === 'bestiary' ? 'selected' : ''}>Solo Bestiario</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#cbd5e1] mb-1">Versión al sortear</label>
+              <select onchange="window.MVArenaVS.setRandomOpt('versionMode', this.value)"
+                      class="w-full h-9 px-2.5 rounded-xl bg-[#101419]/90 border border-white/15 text-white text-xs font-bold focus:outline-none">
+                <option value="definitive" ${r.versionMode === 'definitive' ? 'selected' : ''}>Versión Definitiva</option>
+                <option value="random" ${r.versionMode === 'random' ? 'selected' : ''}>Cualquier Versión al azar</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#cbd5e1] mb-1">Arsenal al azar por luchador</label>
+              <select onchange="window.MVArenaVS.setRandomOpt('gearCount', parseInt(this.value, 10))"
+                      class="w-full h-9 px-2.5 rounded-xl bg-[#101419]/90 border border-white/15 text-white text-xs font-bold focus:outline-none">
+                <option value="0" ${r.gearCount === 0 ? 'selected' : ''}>Sin equipo extra (0)</option>
+                <option value="1" ${r.gearCount === 1 ? 'selected' : ''}>1 ítem aleatorio</option>
+                <option value="2" ${r.gearCount === 2 ? 'selected' : ''}>2 ítems aleatorios</option>
+                <option value="3" ${r.gearCount === 3 ? 'selected' : ''}>3 ítems aleatorios</option>
+              </select>
+            </div>
+
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-[#101419]/75 border border-white/10 text-xs text-white font-semibold cursor-pointer self-end h-9">
+              <input type="checkbox" ${r.allowCrossGear ? 'checked' : ''} onchange="window.MVArenaVS.setRandomOpt('allowCrossGear', this.checked)"
+                     class="accent-[#c084fc] rounded" />
+              <span class="truncate">Cruzar equipo de otros</span>
+            </label>
+          </div>
+        </div>
+
+        ${(!entL || !entR) ? `
+          <div class="py-12 text-center rounded-2xl bg-[#14181c] border border-dashed border-white/15 space-y-2">
+            <p class="text-xs text-[#9ab]">
+              ${masters.length < 2
+                ? 'Crea al menos 2 personajes o criaturas en tu Bóveda para activar la Ruleta.'
+                : `Tienes ${masters.length} luchadores y ${arsenal.length} ítems de Arsenal listos. Pulsa "Girar Ruleta Completa".`}
+            </p>
+          </div>
+        ` : `
+          <div class="grid grid-cols-1 lg:grid-cols-11 gap-3 items-stretch">
+            <div class="lg:col-span-5">${renderChaosFighterPreviewHTML('left', entL, r.left.arsenalIds)}</div>
+            <div class="lg:col-span-1 flex items-center justify-center">
+              <div class="w-12 h-12 rounded-2xl bg-[#c084fc]/20 border border-[#c084fc]/50 text-[#e9d5ff] flex items-center justify-center font-black text-sm">VS</div>
+            </div>
+            <div class="lg:col-span-5">${renderChaosFighterPreviewHTML('right', entR, r.right.arsenalIds)}</div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button type="button" onclick="window.MVArenaVS.spinChaos(true, false)"
+                    class="h-10 px-4 rounded-xl bg-white/[0.07] hover:bg-white/[0.15] border border-white/12 text-white text-xs font-bold">
+              <i class="fa-solid fa-users mr-1.5 text-[#40bcf4]"></i>Re-girar solo Luchadores
+            </button>
+            <button type="button" onclick="window.MVArenaVS.spinChaos(false, true)"
+                    class="h-10 px-4 rounded-xl bg-white/[0.07] hover:bg-white/[0.15] border border-white/12 text-white text-xs font-bold">
+              <i class="fa-solid fa-bolt mr-1.5 text-[#c084fc]"></i>Re-girar solo Arsenal
+            </button>
+            <button type="button" onclick="window.MVArenaVS.sendChaosToRing()"
+                    class="h-10 px-5 rounded-xl bg-[#00e054] hover:brightness-105 text-black text-xs font-black shadow-lg flex items-center gap-2">
+              <i class="fa-solid fa-hand-fist"></i><span>¡Llevar este combate al Ring 1v1!</span>
+            </button>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderChaosFighterPreviewHTML(side, ent, arsenalIds) {
+    const isLeft = side === 'left';
+    const items = (arsenalIds || []).map(id => getArsenalById(id)).filter(Boolean);
+    return `
+      <div class="mv-vs-fighter-card ${isLeft ? 'side-a' : 'side-b'} h-full flex flex-col">
+        <div class="p-4 flex items-center gap-3.5">
+          <div class="w-20 h-24 rounded-xl overflow-hidden bg-[#0e1217] border border-white/15 flex items-center justify-center flex-shrink-0">
+            ${ent.avatar ? `<img src="${ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${ent.isBestiary ? 'fa-dragon' : 'fa-user'} text-2xl text-[#465362]"></i>`}
+          </div>
+          <div class="min-w-0 flex-1 space-y-1">
+            <h3 class="text-base font-black text-white truncate">${esc(ent.master.name)}</h3>
+            <div class="text-xs text-[#9ab] truncate">${esc(ent.label)}</div>
+            ${ent.powerInfo?.tier ? `
+              <span class="inline-block px-2 py-0.5 rounded text-[9.5px] font-black text-black" style="background:${ent.powerInfo.tier.color};">
+                ${esc(ent.powerInfo.tier.name)}
+              </span>
+            ` : ''}
+          </div>
+        </div>
+        <div class="px-4 py-3 bg-[#0f1318] border-t border-white/[0.07] flex-1 space-y-2">
+          <div class="text-[10px] font-extrabold uppercase tracking-wider text-[#d8b4fe]">
+            <i class="fa-solid fa-bolt text-[#c084fc] mr-1"></i>Loadout Sorteado
+          </div>
+          ${items.length === 0 ? `
+            <p class="text-[11px] text-[#6e7d8c]">Sin ítems extra asignados.</p>
+          ` : `
+            <div class="space-y-1.5">
+              ${items.map(a => {
+                const owner = getArsenalOwnerName(a);
+                const borrowed = a.originMasterId && a.originMasterId !== ent.master.id;
+                return `
+                  <div class="p-1.5 rounded-xl bg-[#161c24] border ${borrowed ? 'border-[#c084fc]/45' : 'border-white/10'} flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-lg overflow-hidden bg-[#0e1217] flex items-center justify-center flex-shrink-0">
+                      ${a.image ? `<img src="${a.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-bolt text-xs text-[#c084fc]"></i>`}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-extrabold text-white truncate">${esc(a.name)}</div>
+                      <div class="text-[10px] truncate ${borrowed ? 'text-[#40bcf4] font-bold' : 'text-[#8c9baa]'}">
+                        ${borrowed && owner ? `Prestado de: ${esc(owner)}` : (owner ? `Canon de ${esc(owner)}` : 'Ítem modular')}
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 8. COMPONENTES COMPARTIDOS: TABLA DE ATRIBUTOS, VOTO RÁPIDO Y VEREDICTO
+   * ------------------------------------------------------------------------ */
+  function renderAttributesBoardHTML(scope, modeObj, nameA, nameB) {
+    return `
+      <div class="rounded-2xl bg-[#14181c] border border-white/[0.08] p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.07]">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab]">
+            Rondas por Atributos — toca quién gana cada punto
+          </h4>
+          <button type="button" onclick="window.MVArenaVS.addCustomStat('${scope}')"
+                  class="h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.15] text-white text-[11px] font-bold">
+            + Atributo
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          ${modeObj.stats.map((stat, idx) => {
+            const pick = modeObj.votes[idx] || '';
+            return `
+              <div class="grid grid-cols-12 items-center gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-[#0f1318] border border-white/[0.06]">
+                <button type="button" onclick="window.MVArenaVS.voteStat('${scope}', ${idx}, 'A')"
+                        class="mv-vs-stat-btn ${pick === 'A' ? 'pick-a' : 'bg-[#171d26] hover:bg-[#40bcf4]/20 text-[#cbd5e1] border-white/10'} col-span-4 h-9 px-2 rounded-lg border text-[11px] font-extrabold truncate">
+                  ${esc(nameA)}
+                </button>
+
+                <div class="col-span-4 flex items-center justify-center gap-1 min-w-0">
+                  <button type="button" onclick="window.MVArenaVS.voteStat('${scope}', ${idx}, 'T')" title="Marcar empate en este atributo"
+                          class="mv-vs-stat-btn ${pick === 'T' ? 'pick-t' : 'bg-white/[0.05] hover:bg-[#feca57]/20 text-[#9ab] border-white/10'} px-1.5 h-7 rounded-md border text-[10px] font-black flex-shrink-0">
+                    =
+                  </button>
+                  <span class="text-[11px] sm:text-xs font-extrabold text-white truncate text-center px-1">${esc(stat)}</span>
+                  ${modeObj.stats.length > 1 ? `
+                    <button type="button" onclick="window.MVArenaVS.removeStat('${scope}', ${idx})" title="Quitar atributo"
+                            class="text-[#5c6a78] hover:text-red-400 text-[10px] px-0.5 flex-shrink-0">✕</button>
+                  ` : ''}
+                </div>
+
+                <button type="button" onclick="window.MVArenaVS.voteStat('${scope}', ${idx}, 'B')"
+                        class="mv-vs-stat-btn ${pick === 'B' ? 'pick-b' : 'bg-[#171d26] hover:bg-[#ff5252]/20 text-[#cbd5e1] border-white/10'} col-span-4 h-9 px-2 rounded-lg border text-[11px] font-extrabold truncate">
+                  ${esc(nameB)}
+                </button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderQuickVoteBoardHTML(scope, modeObj, nameA, nameB) {
+    const w = modeObj.manualWinner;
+    return `
+      <div class="rounded-2xl bg-[#14181c] border border-white/[0.08] p-4 space-y-3 text-center">
+        <div class="text-xs font-extrabold uppercase tracking-wider text-[#9ab]">Voto Rápido — elige al ganador en 1 clic</div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'A')"
+                  class="h-12 px-4 rounded-xl border font-black text-xs transition-all truncate ${
+                    w === 'A' ? 'bg-[#40bcf4] text-black border-[#40bcf4] shadow-lg' : 'bg-[#0f1318] hover:bg-[#40bcf4]/15 text-white border-white/12'
+                  }">🏆 Gana ${esc(nameA)}</button>
+          <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'T')"
+                  class="h-12 px-4 rounded-xl border font-black text-xs transition-all ${
+                    w === 'T' ? 'bg-[#feca57] text-black border-[#feca57] shadow-lg' : 'bg-[#0f1318] hover:bg-[#feca57]/15 text-white border-white/12'
+                  }">⚖️ Empate</button>
+          <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'B')"
+                  class="h-12 px-4 rounded-xl border font-black text-xs transition-all truncate ${
+                    w === 'B' ? 'bg-[#ff5252] text-white border-[#ff5252] shadow-lg' : 'bg-[#0f1318] hover:bg-[#ff5252]/15 text-white border-white/12'
+                  }">🏆 Gana ${esc(nameB)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderVerdictFooterHTML(scope, modeObj, out, nameA, nameB) {
+    const winnerLabel = out.winner === 'A' ? nameA : out.winner === 'B' ? nameB : out.winner === 'T' ? 'Empate' : 'Pendiente';
+    const winnerColor = out.winner === 'A' ? '#40bcf4' : out.winner === 'B' ? '#ff5252' : '#feca57';
+
+    return `
+      <div class="rounded-2xl bg-[#181d25] border border-white/12 p-4 space-y-3.5">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="space-y-1">
+            <div class="text-[10.5px] font-extrabold uppercase tracking-wider text-[#8c9baa]">Veredicto del Combate</div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-base sm:text-lg font-black" style="color:${winnerColor}">
+                ${out.winner === 'T' ? '⚖️ Empate' : out.winner ? `🏆 Ganador: ${esc(winnerLabel)}` : 'Esperando votos...'}
+              </span>
+              ${out.winner && out.winner !== 'T' ? `
+                <span class="px-2.5 py-0.5 rounded-full bg-[#feca57]/18 border border-[#feca57]/45 text-[#feca57] text-xs font-black">
+                  ${esc(out.difficulty)}
+                </span>
+              ` : ''}
+              ${modeObj.scoringMode === 'attributes' && out.voted > 0 ? `
+                <span class="text-xs font-bold text-[#9ab]">(${out.scoreA} – ${out.scoreB}${out.ties ? `, ${out.ties} emp.` : ''})</span>
+              ` : ''}
+            </div>
+          </div>
+
+          <!-- Ajuste manual de ganador (por si un Hax decide la pelea) -->
+          ${modeObj.scoringMode === 'attributes' ? `
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[10px] font-bold text-[#8c9baa] mr-1">Forzar ganador:</span>
+              <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', '')"
+                      class="px-2 py-1 rounded-lg text-[10px] font-bold ${!modeObj.manualWinner ? 'bg-[#262f3a] text-white' : 'bg-white/[0.05] text-[#8c9baa]'}">Auto</button>
+              <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'A')"
+                      class="px-2 py-1 rounded-lg text-[10px] font-bold ${modeObj.manualWinner === 'A' ? 'bg-[#40bcf4] text-black' : 'bg-white/[0.05] text-[#9ab]'}">A</button>
+              <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'B')"
+                      class="px-2 py-1 rounded-lg text-[10px] font-bold ${modeObj.manualWinner === 'B' ? 'bg-[#ff5252] text-white' : 'bg-white/[0.05] text-[#9ab]'}">B</button>
+              <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'T')"
+                      class="px-2 py-1 rounded-lg text-[10px] font-bold ${modeObj.manualWinner === 'T' ? 'bg-[#feca57] text-black' : 'bg-white/[0.05] text-[#9ab]'}">=</button>
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- Selector de dificultad + Nota + Botón Guardar -->
+        <div class="flex flex-col lg:flex-row lg:items-center gap-2.5 pt-2 border-t border-white/[0.07]">
+          ${out.winner !== 'T' ? `
+            <div class="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0">
+              ${DIFFICULTIES.map(diff => {
+                const act = out.difficulty === diff;
+                return `
+                  <button type="button" onclick="window.MVArenaVS.setManualDiff('${scope}', '${diff}')"
+                          class="px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border flex-shrink-0 transition-colors ${
+                            act ? 'bg-[#feca57] text-black border-[#feca57]' : 'bg-[#101419] text-[#9ab] border-white/10 hover:text-white'
+                          }">${diff}</button>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+
+          <input type="text" value="${esc(modeObj.note)}" placeholder="Nota del combate (opcional, ej: 'Ganó gracias al Hax de GER')..."
+                 onchange="window.MVArenaVS.setNote('${scope}', this.value)"
+                 class="flex-1 h-9 px-3 rounded-xl bg-[#101419] border border-white/10 text-white text-xs focus:outline-none focus:border-[#00e054]" />
+
+          <button type="button" onclick="window.MVArenaVS.saveMatch('${scope}')" ${!out.winner ? 'disabled' : ''}
+                  class="h-10 px-5 rounded-xl bg-[#00e054] hover:brightness-105 disabled:opacity-40 text-black text-xs font-black flex items-center justify-center gap-2 flex-shrink-0 shadow-lg">
+            <i class="fa-solid fa-floppy-disk"></i><span>Guardar en Historial</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 9. MODO 4: HISTORIAL DE COMBATES Y TABLA DE RÉCORDS / RACHAS
+   * ------------------------------------------------------------------------ */
+  function computeRecords(history, kind) {
+    const map = new Map();
+    // Recorrer del más antiguo al más reciente para calcular la racha actual con precisión
+    const chrono = history.slice().reverse();
+
+    chrono.forEach(m => {
+      const isSquad = m.mode === 'squad';
+      if (kind === 'fighters' && isSquad) return;
+      if (kind === 'squads' && !isSquad) return;
+
+      const keyA = isSquad ? (m.left.orgId || `custom::${m.left.name}`) : m.left.masterId;
+      const keyB = isSquad ? (m.right.orgId || `custom::${m.right.name}`) : m.right.masterId;
+      if (!keyA || !keyB) return;
+
+      const ensure = (key, side) => {
+        if (!map.has(key)) {
+          map.set(key, { key, name: side.name, avatar: side.avatar || '', wins: 0, losses: 0, draws: 0, streak: 0 });
+        }
+        const rec = map.get(key);
+        if (side.avatar) rec.avatar = side.avatar;
+        return rec;
+      };
+
+      const recA = ensure(keyA, m.left);
+      const recB = ensure(keyB, m.right);
+
+      if (m.winner === 'A') {
+        recA.wins++; recA.streak = recA.streak >= 0 ? recA.streak + 1 : 1;
+        recB.losses++; recB.streak = 0;
+      } else if (m.winner === 'B') {
+        recB.wins++; recB.streak = recB.streak >= 0 ? recB.streak + 1 : 1;
+        recA.losses++; recA.streak = 0;
+      } else {
+        recA.draws++; recA.streak = 0;
+        recB.draws++; recB.streak = 0;
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) =>
+      b.wins - a.wins || a.losses - b.losses || b.streak - a.streak || a.name.localeCompare(b.name)
+    );
+  }
+
+  function renderHistoryTabHTML() {
+    const vault = ensureVault();
+    const history = vault?.vsArena?.history || [];
+    const filtered = vsState.historyFilter === 'all'
+      ? history
+      : history.filter(h => h.mode === vsState.historyFilter);
+
+    const records = computeRecords(history, vsState.recordsTab);
+
+    return `
+      <div class="space-y-5">
+        <!-- TABLA DE RÉCORDS Y RACHAS -->
+        <div class="rounded-2xl bg-[#14181c] border border-white/[0.08] p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#feca57] flex items-center gap-1.5">
+              <i class="fa-solid fa-trophy"></i>
+              <span>Récords y Rachas de la Arena</span>
+            </h3>
+            <div class="inline-flex bg-[#0f1318] p-1 rounded-xl border border-white/[0.08]">
+              <button type="button" onclick="window.MVArenaVS.setRecordsTab('fighters')"
+                      class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${vsState.recordsTab === 'fighters' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa]'}">
+                Luchadores (1v1)
+              </button>
+              <button type="button" onclick="window.MVArenaVS.setRecordsTab('squads')"
+                      class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${vsState.recordsTab === 'squads' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa]'}">
+                Escuadrones
+              </button>
+            </div>
+          </div>
+
+          ${records.length === 0 ? `
+            <p class="text-xs text-[#6e7d8c] py-4 text-center">Todavía no hay récords en esta categoría. Guarda tu primer veredicto en la Arena.</p>
+          ` : `
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              ${records.slice(0, 12).map((r, i) => {
+                const total = r.wins + r.losses + r.draws;
+                const wr = total ? Math.round((r.wins / total) * 100) : 0;
+                return `
+                  <div class="p-2.5 rounded-xl bg-[#0f1318] border border-white/[0.07] flex items-center gap-2.5">
+                    <span class="w-6 text-center text-xs font-black ${i === 0 ? 'text-[#feca57]' : i === 1 ? 'text-[#cbd5e1]' : i === 2 ? 'text-[#f59e0b]' : 'text-[#6e7d8c]'}">
+                      #${i + 1}
+                    </span>
+                    <div class="w-9 h-9 rounded-lg overflow-hidden bg-[#181e26] flex items-center justify-center flex-shrink-0">
+                      ${r.avatar ? `<img src="${r.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${vsState.recordsTab === 'squads' ? 'fa-people-group' : 'fa-user'} text-xs text-[#465362]"></i>`}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-extrabold text-white truncate">${esc(r.name)}</div>
+                      <div class="text-[10px] text-[#9ab] flex items-center gap-2">
+                        <span><strong class="text-[#00e054]">${r.wins}V</strong> - <strong class="text-[#ff5252]">${r.losses}D</strong>${r.draws ? ` - ${r.draws}E` : ''}</span>
+                        <span class="text-[#7c8a99]">(${wr}%)</span>
+                      </div>
+                    </div>
+                    ${r.streak >= 2 ? `
+                      <span class="px-1.5 py-0.5 rounded-md bg-[#ff8000]/20 text-[#ff8000] border border-[#ff8000]/35 text-[9.5px] font-black flex-shrink-0">
+                        🔥 ${r.streak}
+                      </span>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <!-- LISTA DEL HISTORIAL -->
+        <div class="space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08]">
+              ${[
+                { id: 'all', label: `Todos (${history.length})` },
+                { id: 'duel', label: '1v1' },
+                { id: 'squad', label: 'Escuadrones' },
+                { id: 'random', label: 'Aleatorio' }
+              ].map(f => `
+                <button type="button" onclick="window.MVArenaVS.setHistoryFilter('${f.id}')"
+                        class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${vsState.historyFilter === f.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                  ${f.label}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${filtered.length === 0 ? `
+            <div class="py-12 text-center rounded-2xl bg-[#14181c] border border-dashed border-white/12 text-xs text-[#8c9baa]">
+              Sin combates registrados en este filtro.
+            </div>
+          ` : `
+            <div class="space-y-2.5">
+              ${filtered.map(m => renderHistoryCardHTML(m)).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderHistoryCardHTML(m) {
+    const modeBadge = m.mode === 'squad'
+      ? { txt: 'Escuadrones', col: '#40bcf4' }
+      : m.mode === 'random'
+        ? { txt: 'Aleatorio', col: '#c084fc' }
+        : { txt: '1v1', col: '#ff5252' };
+
+    const winA = m.winner === 'A';
+    const winB = m.winner === 'B';
+
+    return `
+      <div class="rounded-2xl bg-[#14181c] border border-white/[0.08] p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded-md text-[10px] font-black border"
+                  style="color:${modeBadge.col}; border-color:${modeBadge.col}55; background:${modeBadge.col}18;">
+              ${modeBadge.txt}
+            </span>
+            <span class="px-2 py-0.5 rounded-md bg-[#feca57]/15 text-[#feca57] text-[10px] font-extrabold">
+              ${esc(m.difficulty)}
+            </span>
+            ${m.scoreText ? `<span class="text-[11px] font-black text-white">${esc(m.scoreText)}</span>` : ''}
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-[10.5px] text-[#7c8a99]">${formatDateShort(m.createdAt)}</span>
+            <button type="button" onclick="window.MVArenaVS.deleteHistoryItem('${m.id}')" title="Borrar del historial"
+                    class="w-7 h-7 rounded-lg bg-red-500/12 hover:bg-red-500/30 text-red-300 text-[10px] flex items-center justify-center">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-11 items-center gap-2">
+          <!-- Lado A -->
+          <div class="sm:col-span-5 p-2 rounded-xl bg-[#0f1318] border ${winA ? 'border-[#feca57]/55' : 'border-white/[0.06]'} flex items-center gap-2.5">
+            <div class="w-11 h-13 rounded-lg overflow-hidden bg-[#181e26] flex items-center justify-center flex-shrink-0">
+              ${m.left.avatar ? `<img src="${m.left.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${m.mode === 'squad' ? 'fa-people-group' : 'fa-user'} text-[#465362]"></i>`}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="text-xs font-black text-white truncate">
+                ${winA ? '<i class="fa-solid fa-crown text-[#feca57] mr-1 text-[10px]"></i>' : ''}${esc(m.left.name)}
+              </div>
+              ${m.left.sub ? `<div class="text-[10px] text-[#8c9baa] truncate">${esc(m.left.sub)}</div>` : ''}
+              ${Array.isArray(m.left.gear) && m.left.gear.length ? `
+                <div class="flex flex-wrap gap-1 mt-1">
+                  ${m.left.gear.map(g => `<span class="px-1.5 py-0.2 rounded bg-[#c084fc]/15 text-[#d8b4fe] text-[9px] font-bold">${esc(g)}</span>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+
+          <div class="sm:col-span-1 text-center text-xs font-black text-[#6e7d8c]">VS</div>
+
+          <!-- Lado B -->
+          <div class="sm:col-span-5 p-2 rounded-xl bg-[#0f1318] border ${winB ? 'border-[#feca57]/55' : 'border-white/[0.06]'} flex items-center gap-2.5">
+            <div class="w-11 h-13 rounded-lg overflow-hidden bg-[#181e26] flex items-center justify-center flex-shrink-0">
+              ${m.right.avatar ? `<img src="${m.right.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${m.mode === 'squad' ? 'fa-people-group' : 'fa-user'} text-[#465362]"></i>`}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="text-xs font-black text-white truncate">
+                ${winB ? '<i class="fa-solid fa-crown text-[#feca57] mr-1 text-[10px]"></i>' : ''}${esc(m.right.name)}
+              </div>
+              ${m.right.sub ? `<div class="text-[10px] text-[#8c9baa] truncate">${esc(m.right.sub)}</div>` : ''}
+              ${Array.isArray(m.right.gear) && m.right.gear.length ? `
+                <div class="flex flex-wrap gap-1 mt-1">
+                  ${m.right.gear.map(g => `<span class="px-1.5 py-0.2 rounded bg-[#c084fc]/15 text-[#d8b4fe] text-[9px] font-bold">${esc(g)}</span>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        ${m.note ? `<div class="text-xs text-[#cbd5e1] bg-[#0f1318] px-3 py-1.5 rounded-lg border border-white/[0.05]"><i class="fa-regular fa-comment-dots text-[#8c9baa] mr-1.5"></i>${esc(m.note)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 10. MODALES SELECTORES (LUCHADOR / ARSENAL PRESTADO / MIEMBROS ESCUADRÓN)
+   * ------------------------------------------------------------------------ */
+  function openPickerModal(kind, side) {
+    vsState.pickerContext = { kind, side };
+    vsState.pickerSearch = '';
+    vsState.pickerFilter = 'all';
+    renderPickerModal();
+  }
+
+  function closePickerModal() {
+    vsState.pickerContext = null;
+    document.getElementById('mv-vs-picker-modal')?.remove();
+  }
+
+  function renderPickerModal() {
+    if (!vsState.pickerContext) return;
+    const { kind, side } = vsState.pickerContext;
+    const q = vsState.pickerSearch.trim().toLowerCase();
+
+    let modal = document.getElementById('mv-vs-picker-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-vs-picker-modal';
+      modal.className = 'fixed inset-0 z-[75] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closePickerModal(); };
+      document.body.appendChild(modal);
+    }
+
+    let title = '';
+    let bodyHTML = '';
+
+    if (kind === 'duel-gear') {
+      const slot = vsState.duel[side];
+      const eqSet = new Set(slot.arsenalIds || []);
+      title = `Equipar / Prestar Arsenal (${side === 'left' ? 'Esquina Azul' : 'Esquina Roja'})`;
+      const items = getArsenal().filter(a =>
+        !q || `${a.name} ${a.description || ''} ${getArsenalOwnerName(a)}`.toLowerCase().includes(q)
+      );
+
+      bodyHTML = items.length === 0 ? `
+        <div class="py-10 text-center text-xs text-[#8c9baa]">
+          No hay ítems en tu Arsenal todavía. Créalos en <strong>Personajes → Arsenal</strong>.
+        </div>
+      ` : `
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+          ${items.map(a => {
+            const on = eqSet.has(a.id);
+            const owner = getArsenalOwnerName(a);
+            return `
+              <div onclick="window.MVArenaVS.toggleDuelGearPick('${a.id}')"
+                   class="relative rounded-xl overflow-hidden border-2 cursor-pointer bg-[#12161c] ${on ? 'border-[#00e054] ring-2 ring-[#00e054]/25' : 'border-white/10 hover:border-white/30'}">
+                <div class="aspect-square bg-[#0e1116] flex items-center justify-center overflow-hidden">
+                  ${a.image ? `<img src="${a.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-bolt text-2xl text-[#c084fc]/50"></i>`}
+                </div>
+                <span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black border ${on ? 'bg-[#00e054] text-black border-[#00e054]' : 'bg-black/70 text-transparent border-white/30'}">✓</span>
+                <div class="p-2">
+                  <div class="text-[11px] font-extrabold text-white truncate">${esc(a.name)}</div>
+                  <div class="text-[9.5px] text-[#40bcf4] truncate">${owner ? `De: ${esc(owner)}` : 'Modular'}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    } else {
+      const isSquadPick = kind === 'squad-member';
+      title = isSquadPick ? 'Añadir integrantes al Escuadrón' : `Elegir Luchador (${side === 'left' ? 'Esquina Azul' : 'Esquina Roja'})`;
+      const existingSquadSet = isSquadPick ? new Set((vsState.squad[side].members || []).map(m => m.masterId)) : new Set();
+
+      const list = getMasters().filter(m => {
+        const isB = m.entityType === 'bestiary';
+        if (vsState.pickerFilter === 'character' && isB) return false;
+        if (vsState.pickerFilter === 'bestiary' && !isB) return false;
+        if (q && !`${m.name} ${m.alias || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      }).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+      bodyHTML = `
+        <div class="flex items-center gap-1.5 mb-3">
+          ${[
+            { id: 'all', label: 'Todos' },
+            { id: 'character', label: 'Personajes' },
+            { id: 'bestiary', label: 'Bestiario' }
+          ].map(f => `
+            <button type="button" onclick="window.MVArenaVS.setPickerFilter('${f.id}')"
+                    class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${vsState.pickerFilter === f.id ? 'bg-[#262f3a] text-white' : 'bg-[#101418] text-[#8c9baa]'}">${f.label}</button>
+          `).join('')}
+        </div>
+        ${list.length === 0 ? `
+          <div class="py-10 text-center text-xs text-[#8c9baa]">Sin coincidencias.</div>
+        ` : `
+          <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+            ${list.map(m => {
+              const ent = resolveEntity(m.id, null);
+              const selected = isSquadPick ? existingSquadSet.has(m.id) : (vsState.duel[side].masterId === m.id);
+              return `
+                <div onclick="window.MVArenaVS.pickEntity('${m.id}')"
+                     class="relative rounded-xl overflow-hidden border-2 cursor-pointer bg-[#12161c] ${selected ? 'border-[#00e054] ring-2 ring-[#00e054]/25' : 'border-white/10 hover:border-white/30'}">
+                  <div class="aspect-[4/5] bg-[#0e1116] flex items-center justify-center overflow-hidden">
+                    ${ent?.avatar ? `<img src="${ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${ent?.isBestiary ? 'fa-dragon' : 'fa-user'} text-xl text-[#465362]"></i>`}
+                  </div>
+                  ${selected ? `<span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[#00e054] text-black flex items-center justify-center text-[10px] font-black">✓</span>` : ''}
+                  <div class="p-1.5">
+                    <div class="text-[10.5px] font-extrabold text-white truncate">${esc(m.name)}</div>
+                    <div class="text-[9px] text-[#8c9baa] truncate">${ent?.isBestiary ? 'Bestiario' : esc(ent?.label || '')}</div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      `;
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-2xl max-h-[86vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between flex-shrink-0">
+          <h3 class="text-sm font-black text-white">${esc(title)}</h3>
+          <button type="button" onclick="window.MVArenaVS.closePickerModal()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] hover:text-white flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c]/70 border-b border-white/[0.06] flex-shrink-0">
+          <input id="mv-vs-pick-inp" type="text" value="${esc(vsState.pickerSearch)}" placeholder="Buscar..."
+                 oninput="window.MVArenaVS.setPickerSearch(this.value)"
+                 class="w-full h-9 px-3 rounded-xl bg-[#101418] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4">${bodyHTML}</div>
+
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex justify-end flex-shrink-0">
+          <button type="button" onclick="window.MVArenaVS.closePickerModal()"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 11. ACCIONES DE RULETA, GUARDADO DE VEREDICTO Y API PÚBLICA
+   * ------------------------------------------------------------------------ */
+  function pickRandomItems(arr, count) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp;
+    }
+    return copy.slice(0, Math.max(0, count));
+  }
+
+  function spinChaos(rollFighters = true, rollGear = true) {
+    const r = vsState.random;
+    const pool = getMasters().filter(m => {
+      const isB = m.entityType === 'bestiary';
+      if (r.poolFilter === 'character') return !isB;
+      if (r.poolFilter === 'bestiary') return isB;
+      return true;
+    });
+
+    if (pool.length < 2) {
+      toast('Necesitas al menos 2 luchadores en ese filtro para girar la ruleta', 'info');
+      return;
+    }
+
+    if (rollFighters || !r.left || !r.right) {
+      const [mA, mB] = pickRandomItems(pool, 2);
+      const pickVer = (m) => {
+        const vers = getVersions(m);
+        if (!vers.length) return '';
+        if (r.versionMode === 'random') return vers[Math.floor(Math.random() * vers.length)].id;
+        return (getDefinitiveVersion(m) || vers[0]).id;
+      };
+      r.left = { masterId: mA.id, versionId: pickVer(mA), arsenalIds: r.left?.arsenalIds || [] };
+      r.right = { masterId: mB.id, versionId: pickVer(mB), arsenalIds: r.right?.arsenalIds || [] };
+    }
+
+    if (rollGear) {
+      const allArsenal = getArsenal();
+      const pickGearFor = (masterId) => {
+        if (!r.gearCount || !allArsenal.length) return [];
+        const source = r.allowCrossGear
+          ? allArsenal
+          : allArsenal.filter(a => !a.originMasterId || a.originMasterId === masterId);
+        return pickRandomItems(source.length ? source : allArsenal, r.gearCount).map(a => a.id);
+      };
+      r.left.arsenalIds = pickGearFor(r.left.masterId);
+      r.right.arsenalIds = pickGearFor(r.right.masterId);
+    }
+
+    renderArenaView();
+  }
+
+  function sendChaosToRing() {
+    const r = vsState.random;
+    if (!r.left || !r.right) return;
+    vsState.duel.left = {
+      masterId: r.left.masterId,
+      versionId: r.left.versionId,
+      arsenalIds: [...(r.left.arsenalIds || [])],
+      customGear: true
+    };
+    vsState.duel.right = {
+      masterId: r.right.masterId,
+      versionId: r.right.versionId,
+      arsenalIds: [...(r.right.arsenalIds || [])],
+      customGear: true
+    };
+    vsState.duel.votes = {};
+    vsState.duel.manualWinner = '';
+    vsState.duel.manualDiff = '';
+    vsState.duel.note = '';
+    vsState.duel.originMode = 'random';
+    vsState.activeTab = 'duel';
+    renderArenaView();
+    toast('Combate aleatorio cargado en el Ring 1v1');
+  }
+
+  async function saveMatch(scope) {
+    const vault = ensureVault();
+    if (!vault) return;
+
+    const modeObj = scope === 'squad' ? vsState.squad : vsState.duel;
+    const out = computeOutcome(modeObj);
+    if (!out.winner) {
+      toast('Elige al ganador o vota al menos un atributo antes de guardar', 'info');
+      return;
+    }
+
+    let record = null;
+
+    if (scope === 'duel') {
+      const entA = resolveEntity(modeObj.left.masterId, modeObj.left.versionId);
+      const entB = resolveEntity(modeObj.right.masterId, modeObj.right.versionId);
+      if (!entA || !entB) return;
+
+      const gearLabels = (ids, ownerMasterId) => (ids || []).map(id => {
+        const a = getArsenalById(id);
+        if (!a) return '';
+        const ow = getArsenalOwnerName(a);
+        return (a.originMasterId && a.originMasterId !== ownerMasterId && ow) ? `${a.name} (${ow})` : a.name;
+      }).filter(Boolean);
+
+      record = {
+        id: uid('vsm'),
+        mode: modeObj.originMode === 'random' ? 'random' : 'duel',
+        createdAt: Date.now(),
+        winner: out.winner,
+        difficulty: out.difficulty,
+        scoreText: modeObj.scoringMode === 'attributes' ? `${out.scoreA} - ${out.scoreB}` : 'Voto Rápido',
+        note: (modeObj.note || '').trim(),
+        left: {
+          masterId: entA.master.id,
+          versionId: entA.version?.id || '',
+          name: entA.master.name,
+          sub: entA.label,
+          avatar: entA.avatar || '',
+          gear: gearLabels(modeObj.left.arsenalIds, entA.master.id)
+        },
+        right: {
+          masterId: entB.master.id,
+          versionId: entB.version?.id || '',
+          name: entB.master.name,
+          sub: entB.label,
+          avatar: entB.avatar || '',
+          gear: gearLabels(modeObj.right.arsenalIds, entB.master.id)
+        }
+      };
+    } else {
+      const teamA = resolveSquadSide(modeObj.left, 'Escuadrón Alfa');
+      const teamB = resolveSquadSide(modeObj.right, 'Escuadrón Omega');
+
+      record = {
+        id: uid('vsm'),
+        mode: 'squad',
+        createdAt: Date.now(),
+        winner: out.winner,
+        difficulty: out.difficulty,
+        scoreText: modeObj.scoringMode === 'attributes' ? `${out.scoreA} - ${out.scoreB}` : 'Voto Rápido',
+        note: (modeObj.note || '').trim(),
+        left: {
+          orgId: teamA.orgId || '',
+          name: teamA.title,
+          sub: `${teamA.members.length} miembro(s)`,
+          avatar: teamA.emblem || teamA.members[0]?.ent?.avatar || '',
+          gear: []
+        },
+        right: {
+          orgId: teamB.orgId || '',
+          name: teamB.title,
+          sub: `${teamB.members.length} miembro(s)`,
+          avatar: teamB.emblem || teamB.members[0]?.ent?.avatar || '',
+          gear: []
+        }
+      };
+    }
+
+    vault.vsArena.history.unshift(record);
+    modeObj.votes = {};
+    modeObj.manualWinner = '';
+    modeObj.manualDiff = '';
+    modeObj.note = '';
+
+    await persist();
+    renderArenaView();
+    toast('Combate guardado en el Historial de la Arena');
+  }
+
+  window.MVArenaVS = {
+    open: openArenaView,
+    close: closeArenaView,
+    setTab(t) { vsState.activeTab = t; ensureInitialSelections(); renderArenaView(); },
+
+    // 1v1
+    setDuelScoring(m) { vsState.duel.scoringMode = m; vsState.duel.manualWinner = ''; renderArenaView(); },
+    applyDuelPreset(key) {
+      const p = STAT_PRESETS[key];
+      if (!p) return;
+      vsState.duel.presetKey = key;
+      vsState.duel.stats = [...p.stats];
+      vsState.duel.votes = {};
+      vsState.duel.manualWinner = '';
+      renderArenaView();
+    },
+    changeDuelVersion(side, verId) {
+      const mId = vsState.duel[side].masterId;
+      setDuelFighterInternal(side, mId, verId, false);
+      renderArenaView();
+    },
+    swapDuelSides() {
+      const tmp = vsState.duel.left;
+      vsState.duel.left = vsState.duel.right;
+      vsState.duel.right = tmp;
+      const flipped = {};
+      Object.keys(vsState.duel.votes).forEach(k => {
+        const v = vsState.duel.votes[k];
+        flipped[k] = v === 'A' ? 'B' : v === 'B' ? 'A' : v;
+      });
+      vsState.duel.votes = flipped;
+      if (vsState.duel.manualWinner === 'A') vsState.duel.manualWinner = 'B';
+      else if (vsState.duel.manualWinner === 'B') vsState.duel.manualWinner = 'A';
+      renderArenaView();
+    },
+    resetDuelVotes() {
+      vsState.duel.votes = {};
+      vsState.duel.manualWinner = '';
+      vsState.duel.manualDiff = '';
+      vsState.duel.note = '';
+      renderArenaView();
+    },
+    openFighterPicker(side) { openPickerModal('duel-fighter', side); },
+    openDuelGearPicker(side) { openPickerModal('duel-gear', side); },
+    resetDuelGear(side) {
+      const ent = resolveEntity(vsState.duel[side].masterId, vsState.duel[side].versionId);
+      vsState.duel[side].arsenalIds = ent ? [...ent.canonArsenalIds] : [];
+      vsState.duel[side].customGear = false;
+      renderArenaView();
+    },
+    clearDuelGear(side) {
+      vsState.duel[side].arsenalIds = [];
+      vsState.duel[side].customGear = true;
+      renderArenaView();
+    },
+    removeDuelGearItem(side, arsenalId) {
+      vsState.duel[side].arsenalIds = (vsState.duel[side].arsenalIds || []).filter(id => id !== arsenalId);
+      vsState.duel[side].customGear = true;
+      renderArenaView();
+    },
+
+    // Escuadrones
+    setSquadScoring(m) { vsState.squad.scoringMode = m; vsState.squad.manualWinner = ''; renderArenaView(); },
+    resetSquadVotes() {
+      vsState.squad.votes = {};
+      vsState.squad.manualWinner = '';
+      vsState.squad.manualDiff = '';
+      vsState.squad.note = '';
+      renderArenaView();
+    },
+    setSquadSource(side, src) {
+      vsState.squad[side].source = src;
+      ensureInitialSelections();
+      renderArenaView();
+    },
+    selectSquadOrg(side, orgId) { vsState.squad[side].orgId = orgId; renderArenaView(); },
+    setSquadCustomName(side, val) { vsState.squad[side].customName = String(val || '').trim() || 'Escuadrón'; renderArenaView(); },
+    openSquadMemberPicker(side) { openPickerModal('squad-member', side); },
+    removeCustomSquadMember(side, masterId) {
+      vsState.squad[side].members = (vsState.squad[side].members || []).filter(m => m.masterId !== masterId);
+      renderArenaView();
+    },
+
+    // Atributos y veredicto (compartidos entre 1v1 y Escuadrones)
+    voteStat(scope, idx, sideCode) {
+      const obj = scope === 'squad' ? vsState.squad : vsState.duel;
+      obj.votes[idx] = obj.votes[idx] === sideCode ? '' : sideCode;
+      renderArenaView();
+    },
+    addCustomStat(scope) {
+      const val = window.prompt('Nombre del nuevo atributo (ej: Sigilo, Destrucción, Potencial):');
+      const clean = String(val || '').trim();
+      if (!clean) return;
+      const obj = scope === 'squad' ? vsState.squad : vsState.duel;
+      obj.stats.push(clean);
+      renderArenaView();
+    },
+    removeStat(scope, idx) {
+      const obj = scope === 'squad' ? vsState.squad : vsState.duel;
+      if (obj.stats.length <= 1) return;
+      obj.stats.splice(idx, 1);
+      const nextVotes = {};
+      obj.stats.forEach((_, i) => {
+        const oldIdx = i >= idx ? i + 1 : i;
+        if (obj.votes[oldIdx]) nextVotes[i] = obj.votes[oldIdx];
+      });
+      obj.votes = nextVotes;
+      renderArenaView();
+    },
+    setManualWinner(scope, code) {
+      const obj = scope === 'squad' ? vsState.squad : vsState.duel;
+      obj.manualWinner = code;
+      renderArenaView();
+    },
+    setManualDiff(scope, diff) {
+      const obj = scope === 'squad' ? vsState.squad : vsState.duel;
+      obj.manualDiff = diff;
+      renderArenaView();
+    },
+    setNote(scope, val) {
+      const obj = scope === 'squad' ? vsState.squad : vsState.duel;
+      obj.note = String(val || '');
+    },
+    saveMatch,
+
+    // Ruleta Aleatoria
+    setRandomOpt(key, val) { vsState.random[key] = val; renderArenaView(); },
+    spinChaos,
+    sendChaosToRing,
+
+    // Historial y Récords
+    setHistoryFilter(f) { vsState.historyFilter = f; renderArenaView(); },
+    setRecordsTab(t) { vsState.recordsTab = t; renderArenaView(); },
+    async deleteHistoryItem(matchId) {
+      const vault = ensureVault();
+      if (!vault) return;
+      vault.vsArena.history = vault.vsArena.history.filter(h => h.id !== matchId);
+      await persist();
+      renderArenaView();
+      toast('Combate eliminado del historial', 'info');
+    },
+
+    // Picker Modal
+    closePickerModal,
+    setPickerFilter(f) { vsState.pickerFilter = f; renderPickerModal(); },
+    setPickerSearch(val) {
+      vsState.pickerSearch = val || '';
+      const pos = document.getElementById('mv-vs-pick-inp')?.selectionStart || vsState.pickerSearch.length;
+      renderPickerModal();
+      const inp = document.getElementById('mv-vs-pick-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    pickEntity(masterId) {
+      if (!vsState.pickerContext) return;
+      const { kind, side } = vsState.pickerContext;
+      if (kind === 'duel-fighter') {
+        setDuelFighterInternal(side, masterId, null, true);
+        closePickerModal();
+        renderArenaView();
+      } else if (kind === 'squad-member') {
+        const list = vsState.squad[side].members;
+        const idx = list.findIndex(m => m.masterId === masterId);
+        if (idx > -1) {
+          list.splice(idx, 1);
+        } else {
+          const m = getMasterById(masterId);
+          const defV = getDefinitiveVersion(m);
+          list.push({ masterId, versionId: defV?.id || '', role: '' });
+        }
+        renderPickerModal();
+        renderArenaView();
+      }
+    },
+    toggleDuelGearPick(arsenalId) {
+      if (!vsState.pickerContext) return;
+      const slot = vsState.duel[vsState.pickerContext.side];
+      if (!Array.isArray(slot.arsenalIds)) slot.arsenalIds = [];
+      const idx = slot.arsenalIds.indexOf(arsenalId);
+      if (idx > -1) slot.arsenalIds.splice(idx, 1);
+      else slot.arsenalIds.push(arsenalId);
+      slot.customGear = true;
+      renderPickerModal();
+      renderArenaView();
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 12. HOOKS DE NAVEGACIÓN GLOBAL, TECLADO Y ARRANQUE
+   * ------------------------------------------------------------------------ */
+  function hookGlobalViews() {
+    [
+      'switchView', 'showHome', 'showHomeView', 'openFormatView',
+      'openOrganizersView', 'openTierListsView', '_mvGotyOpenView', 'navigateTo'
+    ].forEach(fnName => {
+      const orig = window[fnName];
+      if (typeof orig === 'function' && !orig._mvVsHooked) {
+        const wrapped = function () {
+          if (vsState.isOpen) closeArenaView();
+          return orig.apply(this, arguments);
+        };
+        wrapped._mvVsHooked = true;
+        window[fnName] = wrapped;
+      }
+    });
+
+    if (window.MVVault && typeof window.MVVault.open === 'function' && !window.MVVault.open._mvVsHooked) {
+      const origV = window.MVVault.open;
+      const wrapV = function () {
+        if (vsState.isOpen) closeArenaView();
+        return origV.apply(this, arguments);
+      };
+      wrapV._mvVsHooked = true;
+      window.MVVault.open = wrapV;
+    }
+
+    if (window.MVConsumedAwards && typeof window.MVConsumedAwards.open === 'function' && !window.MVConsumedAwards.open._mvVsHooked) {
+      const origC = window.MVConsumedAwards.open;
+      const wrapC = function () {
+        if (vsState.isOpen) closeArenaView();
+        return origC.apply(this, arguments);
+      };
+      wrapC._mvVsHooked = true;
+      window.MVConsumedAwards.open = wrapC;
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('mv-vs-picker-modal')) {
+      closePickerModal();
+    }
+  });
+
+  function initM23() {
+    mountArenaNavAndView();
+    hookGlobalViews();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM23, 800));
+  } else {
+    setTimeout(initM23, 800);
+  }
+  window.addEventListener('load', () => setTimeout(initM23, 1200));
+})();
+</script>
+
+
 
 
 
