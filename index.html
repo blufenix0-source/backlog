@@ -12920,5 +12920,1298 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 1.4: UNIFICACIÓN Y TAMAÑO COMPACTO DE TARJETAS DE PERSONAJES  -->
+<!--              (BÓVEDA + DENTRO DE OBRAS) + PREMIOS POR AÑO DE CONSUMO  -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 1.3   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. UTILIDADES BASE Y ACCESO SEGURO A appState
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getTrafficColor(val) {
+    const n = Number(val || 0);
+    if (n <= 0) return '#8c9baa';
+    if (n < 4.0) return '#ff5252';
+    if (n < 7.0) return '#feca57';
+    return '#00e054';
+  }
+
+  function getShelfItems() {
+    const st = getAppState();
+    return (st && Array.isArray(st.items)) ? st.items : [];
+  }
+
+  function getItemCover(item) {
+    if (!item) return '';
+    return item.coverData || item.cover || item.image || item.poster || '';
+  }
+
+  function ensureConsumedStore() {
+    const st = getAppState();
+    if (!st) return null;
+    if (!st.settings || typeof st.settings !== 'object') st.settings = {};
+    if (!st.settings.consumedAwards || typeof st.settings.consumedAwards !== 'object') {
+      st.settings.consumedAwards = { rankings: {}, subcategories: {}, customYears: [] };
+    }
+    const store = st.settings.consumedAwards;
+    if (!store.rankings || typeof store.rankings !== 'object') store.rankings = {};
+    if (!store.subcategories || typeof store.subcategories !== 'object') store.subcategories = {};
+    if (!Array.isArray(store.customYears)) store.customYears = [];
+    return store;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. ESTILOS UNIFICADOS: TARJETAS COMPACTAS EN BÓVEDA Y DENTRO DE OBRAS
+   *    + PODIO DE PREMIOS POR AÑO DE CONSUMO
+   * ------------------------------------------------------------------------ */
+  function injectM14Styles() {
+    if (document.getElementById('mv-m14-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-m14-styles';
+    style.textContent = `
+      /* A. Tarjetas compactas en pestaña global Personajes y Bestiario (siempre activo) */
+      #view-characters.mv-density-compact .mv-char-grid,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .grid:has(.mv-v-card) {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 0.5rem !important;
+      }
+      @media (min-width: 640px) {
+        #view-characters.mv-density-compact .mv-char-grid,
+        #view-characters:not(.mv-density-normal):not(.mv-density-mini) .grid:has(.mv-v-card) {
+          grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+          gap: 0.55rem !important;
+        }
+      }
+      @media (min-width: 768px) {
+        #view-characters.mv-density-compact .mv-char-grid,
+        #view-characters:not(.mv-density-normal):not(.mv-density-mini) .grid:has(.mv-v-card) {
+          grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+        }
+      }
+      @media (min-width: 1024px) {
+        #view-characters.mv-density-compact .mv-char-grid,
+        #view-characters:not(.mv-density-normal):not(.mv-density-mini) .grid:has(.mv-v-card) {
+          grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+        }
+      }
+      @media (min-width: 1280px) {
+        #view-characters.mv-density-compact .mv-char-grid,
+        #view-characters:not(.mv-density-normal):not(.mv-density-mini) .grid:has(.mv-v-card) {
+          grid-template-columns: repeat(8, minmax(0, 1fr)) !important;
+        }
+      }
+
+      /* Pulido interno de la tarjeta compacta en Bóveda para que no se rompa nada */
+      #view-characters.mv-density-compact .mv-v-card,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card {
+        border-radius: 10px !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card > div:first-child,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card > div:first-child {
+        aspect-ratio: 4 / 5 !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card > div:last-child,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card > div:last-child {
+        padding: 0.4rem 0.45rem !important;
+        gap: 0.25rem !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card h3,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card h3 {
+        font-size: 0.7rem !important;
+        line-height: 1.2 !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card p,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card p {
+        font-size: 0.6rem !important;
+        line-height: 1.2 !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card .mv-v-pill,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card .mv-v-pill {
+        font-size: 8px !important;
+        padding: 1.5px 5px !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card button,
+      #view-characters:not(.mv-density-normal):not(.mv-density-mini) .mv-v-card button {
+        padding: 0.25rem 0.35rem !important;
+        font-size: 9px !important;
+      }
+
+      /* B. Tarjetas unificadas dentro de la ficha de cada obra (#mv-details-extras-panel) */
+      .mv-work-char-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.5rem;
+      }
+      @media (min-width: 640px) {
+        .mv-work-char-grid {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 0.55rem;
+        }
+      }
+      @media (min-width: 768px) {
+        .mv-work-char-grid {
+          grid-template-columns: repeat(5, minmax(0, 1fr));
+        }
+      }
+      .mv-work-char-card {
+        background: #181d23;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 10px;
+        overflow: hidden;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+        text-align: left;
+      }
+      .mv-work-char-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(254, 202, 87, 0.45);
+      }
+      .mv-work-char-card.is-selected {
+        border-color: #feca57;
+        box-shadow: 0 0 0 2px rgba(254, 202, 87, 0.25);
+      }
+
+      /* C. Botón activo en barra superior y estilos de Premios Año de Consumo */
+      .mv-ca-nav-active {
+        background: rgba(64, 188, 244, 0.16) !important;
+        color: #40bcf4 !important;
+        border-color: rgba(64, 188, 244, 0.45) !important;
+      }
+      .mv-ca-podium-1 {
+        border-color: rgba(254, 202, 87, 0.55) !important;
+        background: linear-gradient(180deg, rgba(254, 202, 87, 0.12) 0%, #181d23 55%) !important;
+      }
+      .mv-ca-podium-2 {
+        border-color: rgba(203, 213, 225, 0.45) !important;
+        background: linear-gradient(180deg, rgba(203, 213, 225, 0.10) 0%, #181d23 55%) !important;
+      }
+      .mv-ca-podium-3 {
+        border-color: rgba(217, 119, 6, 0.50) !important;
+        background: linear-gradient(180deg, rgba(217, 119, 6, 0.12) 0%, #181d23 55%) !important;
+      }
+      .mv-ca-dragging { opacity: 0.4; }
+      .mv-ca-over { outline: 2px solid #40bcf4; outline-offset: -2px; }
+      #mv-ca-assign-modal { backdrop-filter: blur(7px); }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. REPARACIÓN DE DENSIDAD EN #view-characters + UNIFICACIÓN EN OBRAS
+   * ------------------------------------------------------------------------ */
+  let vaultObs = null;
+  let workPanelObs = null;
+
+  function enforceGlobalVaultDensity() {
+    const sec = document.getElementById('view-characters');
+    const st = getAppState();
+    if (!sec) return;
+
+    const density = st?.settings?.charVault?.cardDensity || 'compact';
+    if (!sec.classList.contains(`mv-density-${density}`)) {
+      sec.classList.remove('mv-density-compact', 'mv-density-mini', 'mv-density-normal');
+      sec.classList.add(`mv-density-${density}`);
+    }
+
+    sec.querySelectorAll('.grid').forEach(g => {
+      if (g.querySelector('.mv-v-card') && !g.classList.contains('mv-char-grid')) {
+        g.classList.add('mv-char-grid');
+      }
+    });
+
+    // Asegurar selector de tamaño visible siempre en Personajes y Bestiario
+    const searchInp = sec.querySelector('#mv-vault-search-inp, #mv-b-search-inp');
+    const filterRow = searchInp ? searchInp.closest('.flex') : null;
+    if (filterRow && !document.getElementById('mv-density-switcher')) {
+      const sw = document.createElement('div');
+      sw.id = 'mv-density-switcher';
+      sw.className = 'inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08] flex-shrink-0 self-start sm:self-auto';
+      sw.title = 'Tamaño de tarjetas';
+      sw.innerHTML = [
+        { id: 'mini', icon: 'fa-table-cells', label: 'Mini' },
+        { id: 'compact', icon: 'fa-grip', label: 'Compacto' },
+        { id: 'normal', icon: 'fa-th-large', label: 'Normal' }
+      ].map(opt => `
+        <button type="button" onclick="window.MVConsumedAwards.setVaultDensity('${opt.id}')"
+                class="px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors flex items-center gap-1 ${
+                  density === opt.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'
+                }">
+          <i class="fa-solid ${opt.icon} text-[9.5px]"></i>
+          <span class="hidden sm:inline">${opt.label}</span>
+        </button>
+      `).join('');
+      filterRow.appendChild(sw);
+    }
+  }
+
+  function upgradeWorkCharactersToUnifiedCards() {
+    const panel = document.getElementById('mv-details-extras-panel');
+    if (!panel) return;
+
+    // Buscar la tira de chips de personajes original (botones con _mvCharSelect)
+    const selectBtns = Array.from(panel.querySelectorAll('button[onclick*="_mvCharSelect("]'));
+    if (!selectBtns.length) return;
+
+    const stripContainer = selectBtns[0].parentElement;
+    if (!stripContainer || stripContainer.dataset.mvUnifiedCards === '1') return;
+
+    // Detectar qué personaje está seleccionado actualmente y a qué obra pertenecen
+    let activeCharId = null;
+    const charIds = [];
+    selectBtns.forEach(btn => {
+      const m = (btn.getAttribute('onclick') || '').match(/_mvCharSelect\(['"]([^'"]+)['"]\)/);
+      if (!m) return;
+      charIds.push(m[1]);
+      if (btn.className.includes('border-[#feca57]') || btn.className.includes('bg-[#262f3a]')) {
+        activeCharId = m[1];
+      }
+    });
+    if (!charIds.length) return;
+
+    const ownerItem = getShelfItems().find(it =>
+      Array.isArray(it.characters) && it.characters.some(c => c.id === charIds[0])
+    );
+    if (!ownerItem || !Array.isArray(ownerItem.characters)) return;
+
+    const chars = ownerItem.characters;
+    if (!activeCharId) activeCharId = chars[0]?.id || null;
+
+    const vaultMasters = getAppState()?.settings?.charVault?.masters || [];
+
+    stripContainer.dataset.mvUnifiedCards = '1';
+    stripContainer.className = 'mv-work-char-grid';
+    stripContainer.innerHTML = chars.map(ch => {
+      const photos = Array.isArray(ch.photos) ? ch.photos : [];
+      const avIdx = (ch.avatarIdx >= 0 && ch.avatarIdx < photos.length) ? ch.avatarIdx : 0;
+      const avatar = photos[avIdx] || photos[0] || '';
+      const isSel = ch.id === activeCharId;
+
+      // Buscar si está vinculado a un Perfil Maestro en la Bóveda para mostrar su nota/versiones
+      const linkedMaster = ch.vaultMasterId
+        ? vaultMasters.find(m => m.id === ch.vaultMasterId)
+        : null;
+      const linkedVer = linkedMaster && ch.vaultVersionId
+        ? (linkedMaster.versions || []).find(v => v.id === ch.vaultVersionId)
+        : null;
+      const vRating = Number(linkedVer?.rating || 0);
+      const vCol = getTrafficColor(vRating);
+
+      return `
+        <div onclick="window._mvCharSelect('${esc(ch.id)}')"
+             class="mv-work-char-card ${isSel ? 'is-selected' : ''} group">
+          <div class="relative aspect-[4/5] bg-[#12161a] overflow-hidden flex items-center justify-center">
+            ${avatar
+              ? `<img src="${avatar}" class="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300" />`
+              : `<i class="fa-solid fa-user text-2xl text-[#3b4654]"></i>`}
+            <div class="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none"></div>
+
+            ${linkedMaster ? `
+              <span title="Vinculado a Bóveda de Personajes"
+                    class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/80 text-[#feca57] border border-[#feca57]/40 text-[8px] font-extrabold inline-flex items-center gap-0.5">
+                <i class="fa-solid fa-crown text-[7.5px]"></i>
+                <span>${(linkedMaster.versions || []).length}v</span>
+              </span>
+            ` : ''}
+
+            ${vRating > 0 ? `
+              <span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/80 border border-white/15 text-[8.5px] font-extrabold" style="color:${vCol}">
+                ★${vRating.toFixed(1)}
+              </span>
+            ` : `
+              <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/75 text-[#dce4ec] border border-white/10 text-[8px] font-extrabold inline-flex items-center gap-0.5">
+                <i class="fa-regular fa-images text-[7.5px]"></i>
+                <span>${photos.length}</span>
+              </span>
+            `}
+
+            ${isSel ? `
+              <span class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#feca57] text-black text-[8px] font-black">
+                Activo
+              </span>
+            ` : ''}
+          </div>
+
+          <div class="p-1.5 flex-1 flex flex-col justify-between gap-0.5">
+            <div class="text-[11px] font-extrabold text-white truncate leading-tight">${esc(ch.name)}</div>
+            <div class="text-[9.5px] text-[#8c9baa] truncate leading-tight">
+              ${esc(ch.role || `${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'}`)}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function observeCardContainers() {
+    const charView = document.getElementById('view-characters');
+    if (charView && !vaultObs) {
+      vaultObs = new MutationObserver(() => enforceGlobalVaultDensity());
+      vaultObs.observe(charView, { childList: true, subtree: true });
+      enforceGlobalVaultDensity();
+    }
+
+    const modalDetails = document.getElementById('modal-details');
+    if (modalDetails && !workPanelObs) {
+      workPanelObs = new MutationObserver(() => upgradeWorkCharactersToUnifiedCards());
+      workPanelObs.observe(modalDetails, { childList: true, subtree: true });
+      upgradeWorkCharactersToUnifiedCards();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. PREMIOS POR "AÑO EN QUE LO CONSUMÍ" (INDEPENDIENTE DE AÑO DE ESTRENO)
+   * ------------------------------------------------------------------------ */
+  const caState = {
+    isOpen: false,
+    year: String(new Date().getFullYear()),
+    format: 'all',             // 'all' o ID de formato (games, movies, etc.)
+    subId: '__best__',
+    searchCand: '',
+    dragItemId: null
+  };
+
+  function extractYearFromDateValue(raw) {
+    if (!raw) return '';
+    const s = String(raw).trim();
+    if (/^\d{4}$/.test(s)) return s;
+    const iso = s.match(/^(\d{4})[-/]/);
+    if (iso) return iso[1];
+    const dmy = s.match(/[-/](\d{4})$/);
+    if (dmy) return dmy[1];
+    const any4 = s.match(/\b(19\d{2}|20\d{2})\b/);
+    return any4 ? any4[1] : '';
+  }
+
+  // Lee el año en que se consumió la obra (NUNCA usa gotyYear de lanzamiento)
+  function getItemConsumptionYear(item) {
+    if (!item) return '';
+    const explicit = extractYearFromDateValue(item.consumptionYear);
+    if (explicit) return explicit;
+    const candidates = [
+      item.consumptionDate,
+      item.completedDate,
+      item.dateCompleted,
+      item.finishDate,
+      item.finishedDate,
+      item.watchedDate,
+      item.playedDate,
+      item.logDate,
+      item.endDate,
+      item.date
+    ];
+    for (const val of candidates) {
+      const y = extractYearFromDateValue(val);
+      if (y) return y;
+    }
+    return '';
+  }
+
+  function getAvailableFormats() {
+    const st = getAppState();
+    const map = new Map();
+    const friendly = {
+      games: 'Videojuegos', videojuegos: 'Videojuegos',
+      movies: 'Películas', peliculas: 'Películas',
+      series: 'Series', tv: 'Series',
+      anime: 'Anime', manga: 'Manga',
+      books: 'Libros', libros: 'Libros',
+      comics: 'Cómics'
+    };
+
+    if (st && Array.isArray(st.formats)) {
+      st.formats.forEach(f => {
+        if (!f || !f.id) return;
+        map.set(f.id, f.name || f.label || f.title || friendly[f.id] || f.id);
+      });
+    }
+    getShelfItems().forEach(it => {
+      if (it.format && !map.has(it.format)) {
+        const key = String(it.format);
+        map.set(key, friendly[key.toLowerCase()] || key);
+      }
+    });
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }
+
+  function getAvailableConsumedYears() {
+    const store = ensureConsumedStore();
+    const set = new Set();
+    getShelfItems().forEach(it => {
+      const y = getItemConsumptionYear(it);
+      if (y) set.add(y);
+    });
+    if (store) {
+      store.customYears.forEach(y => { if (/^\d{4}$/.test(String(y))) set.add(String(y)); });
+      Object.keys(store.rankings).forEach(k => {
+        const y = k.split('::')[0];
+        if (/^\d{4}$/.test(y)) set.add(y);
+      });
+    }
+    set.add(String(new Date().getFullYear()));
+    return Array.from(set).sort((a, b) => Number(b) - Number(a));
+  }
+
+  function getRankingKey(year, format, subId) {
+    return `${year}::${format}::${subId || '__best__'}`;
+  }
+
+  function getSubcategoriesForScope(format) {
+    const store = ensureConsumedStore();
+    if (!store) return [];
+    const list = store.subcategories[format];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function getRankingArray(year, format, subId) {
+    const store = ensureConsumedStore();
+    if (!store) return [];
+    const key = getRankingKey(year, format, subId);
+    if (!Array.isArray(store.rankings[key])) store.rankings[key] = [];
+    // Limpiar IDs de obras que ya no existan
+    const validIds = new Set(getShelfItems().map(i => i.id));
+    store.rankings[key] = store.rankings[key].filter(id => validIds.has(id));
+    return store.rankings[key];
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. NAVEGACIÓN: BOTÓN "MI AÑO" EN BARRA + CONMUTADOR EN EL GOTY
+   * ------------------------------------------------------------------------ */
+  function findGotyNavButton() {
+    const btns = Array.from(document.querySelectorAll('header button, nav button'));
+    return btns.find(b =>
+      b.id !== 'mv-nav-consumed-btn' &&
+      (/goty/i.test(b.id || '') || /goty/i.test(b.getAttribute('onclick') || '') || /el goty/i.test(b.textContent || ''))
+    ) || null;
+  }
+
+  function mountConsumedAwardsNavAndView() {
+    injectM14Styles();
+
+    const main = document.querySelector('main');
+    if (main && !document.getElementById('view-consumed-awards')) {
+      const sec = document.createElement('section');
+      sec.id = 'view-consumed-awards';
+      sec.className = 'hidden max-w-7xl mx-auto px-3 sm:px-6 py-5 space-y-5';
+      main.appendChild(sec);
+    }
+
+    // Inyectar botón "Mi Año" junto a El GOTY dentro de la barra deslizable
+    if (!document.getElementById('mv-nav-consumed-btn')) {
+      const gotyBtn = findGotyNavButton();
+      const charBtn = document.getElementById('mv-nav-characters-btn');
+      const anchor = gotyBtn || charBtn;
+      if (anchor && anchor.parentElement) {
+        const btn = document.createElement('button');
+        btn.id = 'mv-nav-consumed-btn';
+        btn.type = 'button';
+        btn.className = 'px-3 py-1.5 rounded-xl text-xs font-bold text-[#9ab] hover:text-white hover:bg-white/[0.06] border border-transparent transition-all flex items-center gap-1.5 flex-shrink-0';
+        btn.innerHTML = `<i class="fa-solid fa-calendar-check text-[#40bcf4]"></i><span>Mi Año</span>`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openConsumedAwardsView();
+        });
+        anchor.insertAdjacentElement('afterend', btn);
+
+        // Asegurar cierre de "Mi Año" al pulsar otro botón de navegación
+        const navContainer = anchor.closest('header') || anchor.parentElement;
+        if (navContainer && !navContainer.dataset.mvCaNavBound) {
+          navContainer.dataset.mvCaNavBound = '1';
+          navContainer.addEventListener('click', (e) => {
+            const clicked = e.target.closest('button');
+            if (!clicked || clicked.id === 'mv-nav-consumed-btn') return;
+            const txt = (clicked.textContent || '').toLowerCase();
+            const oc = (clicked.getAttribute('onclick') || '').toLowerCase();
+            if (/backup|respald|export|import|modal|additem|openadd/.test(oc) || /respaldo|nueva obra|\+ agregar/.test(txt)) {
+              return;
+            }
+            if (caState.isOpen) closeConsumedAwardsView();
+          });
+        }
+      }
+    }
+
+    // Inyectar conmutador rápido en la parte superior de #view-goty
+    injectSwitcherInsideGoty();
+  }
+
+  function injectSwitcherInsideGoty() {
+    const gotySec = document.getElementById('view-goty');
+    if (!gotySec || document.getElementById('mv-goty-mode-switcher')) return;
+
+    const bar = document.createElement('div');
+    bar.id = 'mv-goty-mode-switcher';
+    bar.className = 'max-w-7xl mx-auto px-3 sm:px-6 pt-3 pb-1 flex flex-wrap items-center justify-between gap-2';
+    bar.innerHTML = `
+      <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.09]">
+        <button type="button" class="px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#262f3a] text-[#feca57] flex items-center gap-1.5 shadow-sm">
+          <i class="fa-solid fa-trophy"></i><span>Por Año de Lanzamiento (GOTY)</span>
+        </button>
+        <button type="button" onclick="window.MVConsumedAwards.open()"
+                class="px-3 py-1.5 rounded-lg text-xs font-bold text-[#9ab] hover:text-white flex items-center gap-1.5 transition-colors">
+          <i class="fa-solid fa-calendar-check text-[#40bcf4]"></i><span>Por Año de Consumo (Mi Año)</span>
+        </button>
+      </div>
+    `;
+    gotySec.insertBefore(bar, gotySec.firstChild);
+  }
+
+  function openGotyViewFromSwitcher() {
+    closeConsumedAwardsView();
+    const gotyBtn = findGotyNavButton();
+    if (gotyBtn) {
+      gotyBtn.click();
+    } else if (typeof window._mvGotyOpenView === 'function') {
+      window._mvGotyOpenView();
+    }
+  }
+
+  function openConsumedAwardsView() {
+    mountConsumedAwardsNavAndView();
+    const main = document.querySelector('main');
+    const sec = document.getElementById('view-consumed-awards');
+    if (!main || !sec) return;
+
+    if (window.MVVault && typeof window.MVVault.close === 'function') {
+      window.MVVault.close();
+    }
+
+    Array.from(main.children).forEach(child => {
+      if (child.id !== 'view-consumed-awards') child.classList.add('hidden');
+    });
+
+    sec.classList.remove('hidden');
+    caState.isOpen = true;
+
+    const years = getAvailableConsumedYears();
+    if (!years.includes(caState.year)) caState.year = years[0] || String(new Date().getFullYear());
+
+    const navBtn = document.getElementById('mv-nav-consumed-btn');
+    if (navBtn) navBtn.classList.add('mv-ca-nav-active');
+
+    renderConsumedAwardsView();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closeConsumedAwardsView() {
+    const sec = document.getElementById('view-consumed-awards');
+    if (sec) sec.classList.add('hidden');
+    caState.isOpen = false;
+    const navBtn = document.getElementById('mv-nav-consumed-btn');
+    if (navBtn) navBtn.classList.remove('mv-ca-nav-active');
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. RENDER PRINCIPAL: PREMIOS POR AÑO EN QUE LO CONSUMÍ
+   * ------------------------------------------------------------------------ */
+  function renderConsumedAwardsView() {
+    const sec = document.getElementById('view-consumed-awards');
+    if (!sec) return;
+
+    const years = getAvailableConsumedYears();
+    if (!years.includes(caState.year)) caState.year = years[0];
+
+    const formats = getAvailableFormats();
+    const subs = getSubcategoriesForScope(caState.format);
+    if (caState.subId !== '__best__' && !subs.some(s => s.id === caState.subId)) {
+      caState.subId = '__best__';
+    }
+
+    const allItems = getShelfItems();
+    const itemsThisYearAll = allItems.filter(it => getItemConsumptionYear(it) === caState.year);
+    const itemsThisScope = caState.format === 'all'
+      ? itemsThisYearAll
+      : itemsThisYearAll.filter(it => it.format === caState.format);
+
+    // Estadísticas semáforo del año de consumo
+    const rated = itemsThisScope.filter(i => Number(i.rating || 0) > 0);
+    const avg = rated.length ? (rated.reduce((a, b) => a + Number(b.rating), 0) / rated.length) : 0;
+    const greenCnt = rated.filter(i => Number(i.rating) >= 7.0).length;
+    const yellowCnt = rated.filter(i => Number(i.rating) >= 4.0 && Number(i.rating) < 7.0).length;
+    const redCnt = rated.filter(i => Number(i.rating) > 0 && Number(i.rating) < 4.0).length;
+    const noDateCount = allItems.filter(i => !getItemConsumptionYear(i)).length;
+
+    // Ranking actual y candidatos disponibles
+    const rankIds = getRankingArray(caState.year, caState.format, caState.subId);
+    const rankSet = new Set(rankIds);
+    const rankedItems = rankIds.map(id => allItems.find(i => i.id === id)).filter(Boolean);
+
+    const q = caState.searchCand.trim().toLowerCase();
+    const candidates = itemsThisScope
+      .filter(it => !rankSet.has(it.id))
+      .filter(it => !q || (it.title || '').toLowerCase().includes(q))
+      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0) || (a.title || '').localeCompare(b.title || ''));
+
+    const podium1 = rankedItems[0] || null;
+    const podium2 = rankedItems[1] || null;
+    const podium3 = rankedItems[2] || null;
+    const restRanked = rankedItems.slice(3);
+
+    const fmtLabel = caState.format === 'all'
+      ? 'Todo lo consumido'
+      : (formats.find(f => f.id === caState.format)?.name || caState.format);
+
+    sec.innerHTML = `
+      <!-- Conmutador hermano con El GOTY -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.09]">
+          <button type="button" onclick="window.MVConsumedAwards.openGoty()"
+                  class="px-3 py-1.5 rounded-lg text-xs font-bold text-[#9ab] hover:text-white flex items-center gap-1.5 transition-colors">
+            <i class="fa-solid fa-trophy text-[#feca57]"></i><span>Por Año de Lanzamiento (GOTY)</span>
+          </button>
+          <button type="button" class="px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#262f3a] text-[#40bcf4] flex items-center gap-1.5 shadow-sm">
+            <i class="fa-solid fa-calendar-check"></i><span>Por Año de Consumo (Mi Año)</span>
+          </button>
+        </div>
+
+        <button type="button" onclick="window.MVConsumedAwards.openAssignYearModal()"
+                class="h-9 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-[#dce4ec] flex items-center gap-1.5">
+          <i class="fa-solid fa-calendar-plus text-[#40bcf4]"></i>
+          <span>Asignar año de consumo</span>
+          ${noDateCount > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-[#40bcf4]/20 text-[#40bcf4] text-[10px] font-black">${noDateCount} sin fecha</span>` : ''}
+        </button>
+      </div>
+
+      <!-- Cabecera y Resumen Semáforo del Año -->
+      <div class="rounded-2xl bg-[#181d23] border border-white/[0.08] p-4 sm:p-5 space-y-4">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+              <i class="fa-solid fa-calendar-check text-[#40bcf4]"></i>
+              <span>Lo Mejor que Consumí en ${esc(caState.year)}</span>
+            </h1>
+            <p class="text-xs text-[#8c9baa] mt-0.5">
+              Basado en la fecha en que viste, jugaste o leíste cada obra — independiente de su año de estreno.
+            </p>
+          </div>
+
+          <!-- Selector de año + Añadir año -->
+          <div class="flex flex-wrap items-center gap-2">
+            <select onchange="window.MVConsumedAwards.setYear(this.value)"
+                    class="h-9 px-3 rounded-xl bg-[#12161a] border border-white/15 text-white text-xs font-extrabold focus:outline-none focus:border-[#40bcf4]">
+              ${years.map(y => `<option value="${esc(y)}" ${caState.year === y ? 'selected' : ''}>📅 Año ${esc(y)}</option>`).join('')}
+            </select>
+            <button type="button" onclick="window.MVConsumedAwards.promptAddYear()"
+                    class="h-9 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-bold border border-white/10">
+              + Año
+            </button>
+          </div>
+        </div>
+
+        <!-- Mini resumen del año -->
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <div class="p-2.5 rounded-xl bg-[#12161a] border border-white/[0.06]">
+            <div class="text-[10px] uppercase font-bold text-[#8c9baa]">Consumidas (${esc(fmtLabel)})</div>
+            <div class="text-lg font-black text-white mt-0.5">${itemsThisScope.length}</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[#12161a] border border-white/[0.06]">
+            <div class="text-[10px] uppercase font-bold text-[#8c9baa]">Nota Promedio</div>
+            <div class="text-lg font-black mt-0.5" style="color:${getTrafficColor(avg)}">
+              ${avg > 0 ? `★ ${avg.toFixed(1)}` : '—'}
+            </div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[#12161a] border border-[#00e054]/20">
+            <div class="text-[10px] uppercase font-bold text-[#00e054]">Verdes (7 - 10)</div>
+            <div class="text-lg font-black text-white mt-0.5">${greenCnt}</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[#12161a] border border-[#feca57]/20">
+            <div class="text-[10px] uppercase font-bold text-[#feca57]">Amarillas (4 - 6.9)</div>
+            <div class="text-lg font-black text-white mt-0.5">${yellowCnt}</div>
+          </div>
+          <div class="p-2.5 rounded-xl bg-[#12161a] border border-[#ff5252]/20 col-span-2 sm:col-span-1">
+            <div class="text-[10px] uppercase font-bold text-[#ff5252]">Rojas (0.1 - 3.9)</div>
+            <div class="text-lg font-black text-white mt-0.5">${redCnt}</div>
+          </div>
+        </div>
+
+        <!-- Filtros de Formato y Subcategorías -->
+        <div class="space-y-2 pt-1 border-t border-white/[0.06]">
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <button type="button" onclick="window.MVConsumedAwards.setFormat('all')"
+                    class="px-3 py-1.5 rounded-xl text-xs font-bold border flex-shrink-0 transition-colors ${
+                      caState.format === 'all' ? 'bg-[#40bcf4] text-black border-[#40bcf4]' : 'bg-[#12161a] text-[#9ab] border-white/[0.08] hover:text-white'
+                    }">Global (${itemsThisYearAll.length})</button>
+            ${formats.map(f => {
+              const cnt = itemsThisYearAll.filter(i => i.format === f.id).length;
+              const act = caState.format === f.id;
+              return `
+                <button type="button" onclick="window.MVConsumedAwards.setFormat('${esc(f.id)}')"
+                        class="px-3 py-1.5 rounded-xl text-xs font-bold border flex-shrink-0 transition-colors ${
+                          act ? 'bg-[#40bcf4] text-black border-[#40bcf4]' : 'bg-[#12161a] text-[#9ab] border-white/[0.08] hover:text-white'
+                        }">${esc(f.name)} <span class="opacity-75">(${cnt})</span></button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Subcategorías del formato -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" onclick="window.MVConsumedAwards.setSub('__best__')"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold border ${
+                      caState.subId === '__best__' ? 'bg-[#262f3a] text-[#feca57] border-[#feca57]/45' : 'bg-[#12161a] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                    }">🏆 Lo Mejor del Año</button>
+            ${subs.map(s => `
+              <div class="inline-flex items-center rounded-lg border overflow-hidden ${
+                caState.subId === s.id ? 'bg-[#262f3a] border-[#40bcf4]/50' : 'bg-[#12161a] border-white/[0.07]'
+              }">
+                <button type="button" onclick="window.MVConsumedAwards.setSub('${esc(s.id)}')"
+                        class="px-2.5 py-1 text-[11px] font-bold ${caState.subId === s.id ? 'text-white' : 'text-[#8c9baa] hover:text-white'}">
+                  ${esc(s.name)}
+                </button>
+                <button type="button" onclick="window.MVConsumedAwards.deleteSub('${esc(s.id)}')" title="Eliminar subcategoría"
+                        class="px-1.5 py-1 text-[10px] text-[#6e7d8c] hover:text-red-400">✕</button>
+              </div>
+            `).join('')}
+            <button type="button" onclick="window.MVConsumedAwards.promptAddSub()"
+                    class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/[0.04] hover:bg-white/[0.1] text-[#9ab] hover:text-white border border-dashed border-white/15">
+              + Subcategoría
+            </button>
+
+            <div class="ml-auto flex items-center gap-1.5">
+              <button type="button" onclick="window.MVConsumedAwards.autoFillByRating()"
+                      class="px-2.5 py-1 rounded-lg bg-[#00e054]/15 hover:bg-[#00e054]/25 text-[#00e054] border border-[#00e054]/30 text-[11px] font-extrabold">
+                <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Auto-rellenar por nota
+              </button>
+              ${rankedItems.length > 0 ? `
+                <button type="button" onclick="window.MVConsumedAwards.clearRanking()"
+                        class="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/25 text-red-300 text-[11px] font-bold">
+                  Limpiar
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PODIO DE CONSUMO (#1 ORO, #2 PLATA, #3 BRONCE) -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        ${renderPodiumSlotHTML(podium2, 2, '🥈 #2 Plata', 'mv-ca-podium-2', 'sm:order-1')}
+        ${renderPodiumSlotHTML(podium1, 1, '🥇 #1 Lo Mejor', 'mv-ca-podium-1 sm:-translate-y-2', 'sm:order-2')}
+        ${renderPodiumSlotHTML(podium3, 3, '🥉 #3 Bronce', 'mv-ca-podium-3', 'sm:order-3')}
+      </div>
+
+      <!-- RESTO DEL RANKING (#4 en adelante) -->
+      ${restRanked.length > 0 ? `
+        <div class="rounded-2xl bg-[#181d23] border border-white/[0.08] p-4 space-y-2.5">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab]">Resto del Ranking (${rankedItems.length} en total)</h3>
+          <div class="space-y-2">
+            ${restRanked.map((it, idx) => {
+              const rank = idx + 4;
+              const rating = Number(it.rating || 0);
+              const col = getTrafficColor(rating);
+              const cov = getItemCover(it);
+              return `
+                <div draggable="true"
+                     ondragstart="window.MVConsumedAwards.dragStart(event, '${esc(it.id)}')"
+                     ondragend="window.MVConsumedAwards.dragEnd()"
+                     ondragover="window.MVConsumedAwards.dragOver(event)"
+                     ondragleave="window.MVConsumedAwards.dragLeave(event)"
+                     ondrop="window.MVConsumedAwards.drop(event, '${esc(it.id)}')"
+                     class="p-2 rounded-xl bg-[#12161a] border border-white/[0.07] flex items-center gap-3">
+                  <span class="w-7 text-center text-xs font-black text-[#8c9baa] cursor-grab">#${rank}</span>
+                  <div class="w-9 h-12 rounded-md overflow-hidden bg-[#1b2128] flex-shrink-0 flex items-center justify-center">
+                    ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-regular fa-image text-[#4b5867] text-xs"></i>`}
+                  </div>
+                  <div class="flex-1 min-w-0">
+                    <div class="text-xs font-extrabold text-white truncate">${esc(it.title)}</div>
+                    <div class="flex items-center gap-2 text-[10.5px] text-[#8c9baa]">
+                      ${it.gotyYear ? `<span>Estreno ${esc(it.gotyYear)}</span>` : ''}
+                      ${rating > 0 ? `<span class="font-extrabold" style="color:${col}">★ ${rating.toFixed(1)}</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1 flex-shrink-0">
+                    <button type="button" onclick="window.MVConsumedAwards.shiftItem('${esc(it.id)}', -1)"
+                            class="w-7 h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-[#9ab] hover:text-white text-[10px]">
+                      <i class="fa-solid fa-chevron-up"></i>
+                    </button>
+                    <button type="button" onclick="window.MVConsumedAwards.shiftItem('${esc(it.id)}', 1)" ${rank === rankedItems.length ? 'disabled' : ''}
+                            class="w-7 h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px]">
+                      <i class="fa-solid fa-chevron-down"></i>
+                    </button>
+                    <button type="button" onclick="window.MVConsumedAwards.removeFromRanking('${esc(it.id)}')"
+                            class="w-7 h-7 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-[10px]">
+                      <i class="fa-solid fa-xmark"></i>
+                    </button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- BOLSA DE CANDIDATOS CONSUMIDOS EN ESTE AÑO -->
+      <div class="rounded-2xl bg-[#181d23] border border-white/[0.08] p-4 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab]">
+              Candidatos consumidos en ${esc(caState.year)} (${candidates.length} disponibles)
+            </h3>
+            <p class="text-[11px] text-[#7c8a99]">Toca cualquier obra para sumarla al siguiente puesto de tu ranking.</p>
+          </div>
+          <input id="mv-ca-cand-search" type="text" value="${esc(caState.searchCand)}" placeholder="Filtrar candidatos..."
+                 oninput="window.MVConsumedAwards.setSearch(this.value)"
+                 class="h-8 w-full sm:w-56 px-3 rounded-lg bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+        </div>
+
+        ${candidates.length === 0 ? `
+          <div class="py-8 text-center rounded-xl bg-[#12161a] border border-dashed border-white/10 space-y-2">
+            <p class="text-xs text-[#8c9baa]">
+              ${itemsThisScope.length === 0
+                ? `No tienes obras registradas con fecha de consumo en ${esc(caState.year)} para esta categoría.`
+                : 'Ya incluiste todos los candidatos visibles en tu ranking.'}
+            </p>
+            ${itemsThisScope.length === 0 ? `
+              <button type="button" onclick="window.MVConsumedAwards.openAssignYearModal()"
+                      class="px-3.5 py-1.5 rounded-lg bg-[#40bcf4] text-black text-xs font-extrabold">
+                Asignar obras a ${esc(caState.year)}
+              </button>
+            ` : ''}
+          </div>
+        ` : `
+          <div class="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-7 gap-2.5">
+            ${candidates.map(it => {
+              const cov = getItemCover(it);
+              const r = Number(it.rating || 0);
+              const col = getTrafficColor(r);
+              return `
+                <div onclick="window.MVConsumedAwards.addToRanking('${esc(it.id)}')"
+                     class="group rounded-xl bg-[#12161a] border border-white/[0.08] hover:border-[#40bcf4] overflow-hidden cursor-pointer transition-all flex flex-col">
+                  <div class="relative aspect-[3/4] bg-[#0e1115] overflow-hidden flex items-center justify-center">
+                    ${cov ? `<img src="${cov}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />` : `<i class="fa-solid fa-film text-xl text-[#334155]"></i>`}
+                    ${r > 0 ? `<span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[9px] font-black" style="color:${col}">★${r.toFixed(1)}</span>` : ''}
+                    ${it.gotyYear && it.gotyYear !== caState.year ? `
+                      <span class="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[8.5px] font-bold text-[#cbd5e1]">
+                        ${esc(it.gotyYear)}
+                      </span>
+                    ` : ''}
+                    <span class="absolute inset-0 bg-[#40bcf4]/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                      <span class="px-2 py-1 rounded-lg bg-black/85 text-[#40bcf4] text-[10px] font-black">+ Añadir</span>
+                    </span>
+                  </div>
+                  <div class="p-1.5">
+                    <div class="text-[10.5px] font-extrabold text-white truncate">${esc(it.title)}</div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderPodiumSlotHTML(item, rank, label, extraCls, orderCls) {
+    if (!item) {
+      return `
+        <div class="${orderCls} rounded-2xl border border-dashed border-white/15 bg-[#14181c]/70 p-4 text-center space-y-1.5 min-h-[175px] flex flex-col items-center justify-center">
+          <span class="text-xs font-black text-[#8c9baa]">${label}</span>
+          <span class="text-[11px] text-[#5e6c7b]">Elige un candidato abajo</span>
+        </div>
+      `;
+    }
+
+    const cov = getItemCover(item);
+    const rating = Number(item.rating || 0);
+    const col = getTrafficColor(rating);
+    const rankArr = getRankingArray(caState.year, caState.format, caState.subId);
+
+    return `
+      <div draggable="true"
+           ondragstart="window.MVConsumedAwards.dragStart(event, '${esc(item.id)}')"
+           ondragend="window.MVConsumedAwards.dragEnd()"
+           ondragover="window.MVConsumedAwards.dragOver(event)"
+           ondragleave="window.MVConsumedAwards.dragLeave(event)"
+           ondrop="window.MVConsumedAwards.drop(event, '${esc(item.id)}')"
+           class="${orderCls} ${extraCls} rounded-2xl border p-3.5 flex flex-col gap-3 transition-all">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-black text-white">${label}</span>
+          <div class="flex items-center gap-1">
+            <button type="button" onclick="window.MVConsumedAwards.shiftItem('${esc(item.id)}', -1)" ${rank === 1 ? 'disabled' : ''}
+                    class="w-6 h-6 rounded bg-black/40 hover:bg-black/70 disabled:opacity-30 text-white text-[9px]">
+              <i class="fa-solid fa-chevron-up"></i>
+            </button>
+            <button type="button" onclick="window.MVConsumedAwards.shiftItem('${esc(item.id)}', 1)" ${rank >= rankArr.length ? 'disabled' : ''}
+                    class="w-6 h-6 rounded bg-black/40 hover:bg-black/70 disabled:opacity-30 text-white text-[9px]">
+              <i class="fa-solid fa-chevron-down"></i>
+            </button>
+            <button type="button" onclick="window.MVConsumedAwards.removeFromRanking('${esc(item.id)}')"
+                    class="w-6 h-6 rounded bg-red-500/20 hover:bg-red-500/40 text-red-200 text-[9px]">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <div class="w-16 h-24 rounded-xl overflow-hidden bg-[#101418] border border-white/15 flex-shrink-0 flex items-center justify-center shadow-lg">
+            ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xl text-[#475569]"></i>`}
+          </div>
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="text-sm font-black text-white leading-snug line-clamp-2">${esc(item.title)}</div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${rating > 0 ? `<span class="text-xs font-black" style="color:${col}">★ ${rating.toFixed(1)}</span>` : ''}
+              ${item.gotyYear ? `<span class="px-1.5 py-0.5 rounded bg-white/[0.08] text-[10px] font-bold text-[#cbd5e1]">Estreno ${esc(item.gotyYear)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. MODAL RÁPIDO: ASIGNAR AÑO DE CONSUMO SIN TOCAR EL AÑO DE LANZAMIENTO
+   * ------------------------------------------------------------------------ */
+  let assignFilter = '';
+
+  function openAssignYearModal() {
+    assignFilter = '';
+    renderAssignYearModal();
+  }
+
+  function renderAssignYearModal() {
+    let modal = document.getElementById('mv-ca-assign-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-ca-assign-modal';
+      modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.body.appendChild(modal);
+    }
+
+    const q = assignFilter.trim().toLowerCase();
+    const list = getShelfItems()
+      .filter(it => !q || (it.title || '').toLowerCase().includes(q))
+      .sort((a, b) => {
+        const ya = getItemConsumptionYear(a) ? 1 : 0;
+        const yb = getItemConsumptionYear(b) ? 1 : 0;
+        if (ya !== yb) return ya - yb; // Sin año de consumo primero
+        return (a.title || '').localeCompare(b.title || '');
+      });
+
+    modal.innerHTML = `
+      <div class="w-full max-w-2xl max-h-[88vh] bg-[#181d23] border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between gap-2 flex-shrink-0">
+          <div>
+            <h3 class="text-sm font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-calendar-plus text-[#40bcf4]"></i>
+              <span>Asignar Año de Consumo</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">Define en qué año viste o jugaste cada obra (no modifica su año de estreno).</p>
+          </div>
+          <button type="button" onclick="document.getElementById('mv-ca-assign-modal')?.remove()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c]/70 border-b border-white/[0.06] flex-shrink-0">
+          <input id="mv-ca-assign-search" type="text" value="${esc(assignFilter)}" placeholder="Buscar obra..."
+                 oninput="window.MVConsumedAwards.setAssignSearch(this.value)"
+                 class="w-full h-9 px-3 rounded-xl bg-[#101418] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4 space-y-2">
+          ${list.map(it => {
+            const cYear = getItemConsumptionYear(it);
+            const cov = getItemCover(it);
+            return `
+              <div class="p-2 rounded-xl bg-[#12161a] border border-white/[0.07] flex items-center gap-3">
+                <div class="w-8 h-11 rounded overflow-hidden bg-[#1b2128] flex-shrink-0 flex items-center justify-center">
+                  ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-[#475569] text-xs"></i>`}
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-extrabold text-white truncate">${esc(it.title)}</div>
+                  <div class="text-[10px] text-[#8c9baa]">
+                    ${it.gotyYear ? `Estreno: ${esc(it.gotyYear)}` : 'Sin año de estreno'}
+                    ${cYear ? ` · <span class="text-[#40bcf4] font-bold">Consumido: ${esc(cYear)}</span>` : ''}
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                  <button type="button" onclick="window.MVConsumedAwards.setItemConsumedYear('${esc(it.id)}', '${esc(caState.year)}')"
+                          class="px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold ${
+                            cYear === caState.year
+                              ? 'bg-[#40bcf4] text-black'
+                              : 'bg-white/[0.06] hover:bg-[#40bcf4] hover:text-black text-[#dce4ec]'
+                          }">${esc(caState.year)}</button>
+                  <input type="text" maxlength="4" value="${esc(cYear)}" placeholder="Año"
+                         onchange="window.MVConsumedAwards.setItemConsumedYear('${esc(it.id)}', this.value)"
+                         class="w-14 h-7 px-1.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold text-center focus:outline-none focus:border-[#40bcf4]" />
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 8. CONTROLADORES Y API PÚBLICA
+   * ------------------------------------------------------------------------ */
+  window.MVConsumedAwards = {
+    open: openConsumedAwardsView,
+    close: closeConsumedAwardsView,
+    openGoty: openGotyViewFromSwitcher,
+
+    async setVaultDensity(mode) {
+      const st = getAppState();
+      if (!st) return;
+      if (!st.settings) st.settings = {};
+      if (!st.settings.charVault) st.settings.charVault = { masters: [], evolutions: [] };
+      st.settings.charVault.cardDensity = mode;
+      await persist();
+      if (window.MVVault && typeof window.MVVault.render === 'function') window.MVVault.render();
+      document.getElementById('mv-density-switcher')?.remove();
+      enforceGlobalVaultDensity();
+    },
+
+    setYear(y) { caState.year = y; renderConsumedAwardsView(); },
+    setFormat(f) { caState.format = f; caState.subId = '__best__'; renderConsumedAwardsView(); },
+    setSub(s) { caState.subId = s; renderConsumedAwardsView(); },
+    setSearch(val) {
+      caState.searchCand = val || '';
+      const pos = document.getElementById('mv-ca-cand-search')?.selectionStart || caState.searchCand.length;
+      renderConsumedAwardsView();
+      const inp = document.getElementById('mv-ca-cand-search');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+
+    async promptAddYear() {
+      const val = window.prompt('Escribe el año de consumo (4 dígitos, ej: 2024):', caState.year);
+      const clean = String(val || '').trim();
+      if (!/^\d{4}$/.test(clean)) return;
+      const store = ensureConsumedStore();
+      if (store && !store.customYears.includes(clean)) {
+        store.customYears.push(clean);
+        await persist();
+      }
+      caState.year = clean;
+      renderConsumedAwardsView();
+    },
+
+    async promptAddSub() {
+      const val = window.prompt('Nombre de la subcategoría (ej: Mejor Sorpresa, Mejor Clásico, Decepción):');
+      const name = String(val || '').trim();
+      if (!name) return;
+      const store = ensureConsumedStore();
+      if (!store) return;
+      if (!Array.isArray(store.subcategories[caState.format])) store.subcategories[caState.format] = [];
+      const newSub = { id: uid('csub'), name };
+      store.subcategories[caState.format].push(newSub);
+      caState.subId = newSub.id;
+      await persist();
+      renderConsumedAwardsView();
+    },
+
+    async deleteSub(subId) {
+      const store = ensureConsumedStore();
+      if (!store || !Array.isArray(store.subcategories[caState.format])) return;
+      store.subcategories[caState.format] = store.subcategories[caState.format].filter(s => s.id !== subId);
+      delete store.rankings[getRankingKey(caState.year, caState.format, subId)];
+      if (caState.subId === subId) caState.subId = '__best__';
+      await persist();
+      renderConsumedAwardsView();
+    },
+
+    async addToRanking(itemId) {
+      const arr = getRankingArray(caState.year, caState.format, caState.subId);
+      if (!arr.includes(itemId)) {
+        arr.push(itemId);
+        await persist();
+        renderConsumedAwardsView();
+      }
+    },
+
+    async removeFromRanking(itemId) {
+      const store = ensureConsumedStore();
+      if (!store) return;
+      const key = getRankingKey(caState.year, caState.format, caState.subId);
+      store.rankings[key] = getRankingArray(caState.year, caState.format, caState.subId).filter(id => id !== itemId);
+      await persist();
+      renderConsumedAwardsView();
+    },
+
+    async shiftItem(itemId, delta) {
+      const arr = getRankingArray(caState.year, caState.format, caState.subId);
+      const idx = arr.indexOf(itemId);
+      const to = idx + delta;
+      if (idx < 0 || to < 0 || to >= arr.length) return;
+      const [moved] = arr.splice(idx, 1);
+      arr.splice(to, 0, moved);
+      await persist();
+      renderConsumedAwardsView();
+    },
+
+    async autoFillByRating() {
+      const store = ensureConsumedStore();
+      if (!store) return;
+      const items = getShelfItems()
+        .filter(it => getItemConsumptionYear(it) === caState.year)
+        .filter(it => caState.format === 'all' || it.format === caState.format)
+        .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+
+      if (!items.length) {
+        toast(`No hay obras consumidas en ${caState.year} para auto-rellenar`, 'info');
+        return;
+      }
+      store.rankings[getRankingKey(caState.year, caState.format, caState.subId)] = items.slice(0, 10).map(i => i.id);
+      await persist();
+      renderConsumedAwardsView();
+      toast('Ranking ordenado por mejor calificación');
+    },
+
+    async clearRanking() {
+      const store = ensureConsumedStore();
+      if (!store) return;
+      store.rankings[getRankingKey(caState.year, caState.format, caState.subId)] = [];
+      await persist();
+      renderConsumedAwardsView();
+    },
+
+    dragStart(e, id) {
+      caState.dragItemId = id;
+      e.currentTarget.classList.add('mv-ca-dragging');
+    },
+    dragEnd() {
+      caState.dragItemId = null;
+      document.querySelectorAll('.mv-ca-dragging, .mv-ca-over').forEach(el => {
+        el.classList.remove('mv-ca-dragging', 'mv-ca-over');
+      });
+    },
+    dragOver(e) {
+      if (!caState.dragItemId) return;
+      e.preventDefault();
+      e.currentTarget.classList.add('mv-ca-over');
+    },
+    dragLeave(e) { e.currentTarget.classList.remove('mv-ca-over'); },
+    async drop(e, targetId) {
+      e.preventDefault();
+      e.currentTarget.classList.remove('mv-ca-over');
+      const fromId = caState.dragItemId;
+      caState.dragItemId = null;
+      if (!fromId || fromId === targetId) return;
+      const arr = getRankingArray(caState.year, caState.format, caState.subId);
+      const fromIdx = arr.indexOf(fromId);
+      const toIdx = arr.indexOf(targetId);
+      if (fromIdx > -1 && toIdx > -1) {
+        const [moved] = arr.splice(fromIdx, 1);
+        arr.splice(toIdx, 0, moved);
+        await persist();
+        renderConsumedAwardsView();
+      }
+    },
+
+    openAssignYearModal,
+    setAssignSearch(val) {
+      assignFilter = val || '';
+      const pos = document.getElementById('mv-ca-assign-search')?.selectionStart || assignFilter.length;
+      renderAssignYearModal();
+      const inp = document.getElementById('mv-ca-assign-search');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    async setItemConsumedYear(itemId, rawYear) {
+      const it = getShelfItems().find(i => i.id === itemId);
+      if (!it) return;
+      const clean = String(rawYear || '').trim();
+      if (!clean) {
+        delete it.consumptionYear;
+      } else if (/^\d{4}$/.test(clean)) {
+        it.consumptionYear = clean;
+      } else {
+        return;
+      }
+      await persist();
+      renderAssignYearModal();
+      renderConsumedAwardsView();
+      toast(clean ? `Consumo asignado a ${clean}` : 'Año de consumo limpiado');
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 9. HOOKS GLOBALES Y ARRANQUE
+   * ------------------------------------------------------------------------ */
+  function hookViews() {
+    [
+      'switchView', 'showHome', 'showHomeView', 'openFormatView',
+      'openOrganizersView', 'openTierListsView', '_mvGotyOpenView', 'navigateTo'
+    ].forEach(fnName => {
+      const orig = window[fnName];
+      if (typeof orig === 'function' && !orig._mvCaHooked) {
+        const wrapped = function () {
+          if (caState.isOpen) closeConsumedAwardsView();
+          const res = orig.apply(this, arguments);
+          if (fnName === '_mvGotyOpenView') setTimeout(injectSwitcherInsideGoty, 60);
+          return res;
+        };
+        wrapped._mvCaHooked = true;
+        window[fnName] = wrapped;
+      }
+    });
+
+    if (window.MVVault && typeof window.MVVault.open === 'function' && !window.MVVault.open._mvCaHooked) {
+      const origVaultOpen = window.MVVault.open;
+      const wrappedVault = function () {
+        if (caState.isOpen) closeConsumedAwardsView();
+        const res = origVaultOpen.apply(this, arguments);
+        setTimeout(enforceGlobalVaultDensity, 30);
+        return res;
+      };
+      wrappedVault._mvCaHooked = true;
+      window.MVVault.open = wrappedVault;
+    }
+  }
+
+  function init() {
+    mountConsumedAwardsNavAndView();
+    observeCardContainers();
+    hookViews();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(init, 650));
+  } else {
+    setTimeout(init, 650);
+  }
+  window.addEventListener('load', () => {
+    setTimeout(init, 950);
+    setTimeout(enforceGlobalVaultDensity, 1250);
+  });
+})();
+</script>
+
+
 
 
