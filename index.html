@@ -8829,3 +8829,1558 @@
   });
 })();
 </script>
+
+<!-- ENTREGA 1.1: BÓVEDA DE PERSONAJES Y VERSIONES -->
+<script>/* ============================================================================
+ * MediaVault — Entrega 1.1: Pestaña Personajes (Índice Global + Versiones)
+ * Archivo modular independiente · Compatible con MediaVaultOfflineDB (.JSON)
+ * ============================================================================ */
+(function () {
+  'use strict';
+
+  const TL_RED = '#ff5252';
+  const TL_YELLOW = '#feca57';
+  const TL_GREEN = '#00e054';
+
+  const state = {
+    isOpen: false,
+    activeSubTab: 'characters', // Preparado para 1.2 (bestiary, evolution, etc.)
+    search: '',
+    originFilter: 'all',        // 'all' | 'masters' | 'shelf'
+    workFilter: 'all',          // 'all' | itemId
+    activeMasterId: null,
+    activeVersionId: null,
+    promoteRef: null,           // { itemId, charId }
+    lightbox: null,             // { photos: [], idx: 0, title: '' }
+    extraSubTabs: []            // Hook para entregas futuras (1.2, 1.3, Bloque 2)
+  };
+
+  /* ------------------------------------------------------------------------
+   * UTILIDADES BASE Y PERSISTENCIA
+   * ------------------------------------------------------------------------ */
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getTrafficColor(rawVal) {
+    const v = Number(rawVal || 0);
+    if (v <= 0) return '#8c9baa';
+    if (v < 4.0) return TL_RED;
+    if (v < 7.0) return TL_YELLOW;
+    return TL_GREEN;
+  }
+
+  function toast(msg, type = 'success') {
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function ensureVault() {
+    if (typeof window.appState === 'undefined' || !window.appState) return null;
+    if (!window.appState.settings || typeof window.appState.settings !== 'object') {
+      window.appState.settings = {};
+    }
+    if (!window.appState.settings.charVault || typeof window.appState.settings.charVault !== 'object') {
+      window.appState.settings.charVault = { masters: [] };
+    }
+    const vault = window.appState.settings.charVault;
+    if (!Array.isArray(vault.masters)) vault.masters = [];
+    return vault;
+  }
+
+  async function persist() {
+    if (typeof window.saveStateToDB === 'function') {
+      await window.saveStateToDB();
+    }
+  }
+
+  function getShelfItems() {
+    return (typeof window.appState !== 'undefined' && Array.isArray(window.appState.items))
+      ? window.appState.items
+      : [];
+  }
+
+  function getItemById(id) {
+    if (!id) return null;
+    return getShelfItems().find(i => i.id === id) || null;
+  }
+
+  function compressImageFile(file, maxSide = 720, quality = 0.82) {
+    return new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/webp', quality));
+        };
+        img.onerror = () => resolve(e.target.result);
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * DATOS UNIFICADOS (PERFILES MAESTROS + PERSONAJES DE LA ESTANTERÍA)
+   * ------------------------------------------------------------------------ */
+  function getMasterVersions(master) {
+    if (!master) return [];
+    if (!Array.isArray(master.versions)) master.versions = [];
+    return master.versions;
+  }
+
+  function getDefinitiveVersion(master) {
+    const versions = getMasterVersions(master);
+    if (!versions.length) return null;
+    return versions.find(v => v.id === master.definitiveVersionId) || versions[0];
+  }
+
+  function getVersionAvatar(version) {
+    if (!version || !Array.isArray(version.photos) || !version.photos.length) return '';
+    const idx = (version.avatarIdx >= 0 && version.avatarIdx < version.photos.length) ? version.avatarIdx : 0;
+    return version.photos[idx] || version.photos[0] || '';
+  }
+
+  function getMasterAvatar(master) {
+    const def = getDefinitiveVersion(master);
+    const av = getVersionAvatar(def);
+    if (av) return av;
+    for (const v of getMasterVersions(master)) {
+      const alt = getVersionAvatar(v);
+      if (alt) return alt;
+    }
+    return '';
+  }
+
+  function getLinkedShelfKeySet() {
+    const vault = ensureVault();
+    const set = new Set();
+    if (!vault) return set;
+    vault.masters.forEach(m => {
+      getMasterVersions(m).forEach(v => {
+        if (v.linkedItemCharRef && v.linkedItemCharRef.itemId && v.linkedItemCharRef.charId) {
+          set.add(`${v.linkedItemCharRef.itemId}::${v.linkedItemCharRef.charId}`);
+        }
+      });
+    });
+    return set;
+  }
+
+  function getUnlinkedShelfCharacters() {
+    const linked = getLinkedShelfKeySet();
+    const list = [];
+    getShelfItems().forEach(item => {
+      const chars = Array.isArray(item.characters) ? item.characters : [];
+      chars.forEach(ch => {
+        const key = `${item.id}::${ch.id}`;
+        if (linked.has(key)) return;
+        const photos = Array.isArray(ch.photos) ? ch.photos : [];
+        const avIdx = (ch.avatarIdx >= 0 && ch.avatarIdx < photos.length) ? ch.avatarIdx : 0;
+        list.push({
+          key,
+          itemId: item.id,
+          itemTitle: item.title || 'Sin título',
+          itemYear: item.gotyYear || '',
+          itemFormat: item.format || '',
+          charId: ch.id,
+          name: ch.name || 'Personaje',
+          role: ch.role || '',
+          avatar: photos[avIdx] || photos[0] || '',
+          photos
+        });
+      });
+    });
+    return list;
+  }
+
+  /* ------------------------------------------------------------------------
+   * ESTILOS E INYECCIÓN EN LA BARRA SUPERIOR
+   * ------------------------------------------------------------------------ */
+  function injectStyles() {
+    if (document.getElementById('mv-vault-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-vault-styles';
+    style.textContent = `
+      .mv-v-card {
+        background: #181d23;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px;
+        overflow: hidden;
+        transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      }
+      .mv-v-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(254, 202, 87, 0.42);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+      }
+      .mv-v-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 800;
+        padding: 2px 7px;
+        border-radius: 999px;
+        line-height: 1.3;
+        font-variant-numeric: tabular-nums;
+      }
+      .mv-v-version-card {
+        background: #14181c;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+      }
+      .mv-v-version-card.is-selected {
+        border-color: #40bcf4;
+        background: #1c232b;
+      }
+      .mv-v-version-card.is-definitive {
+        box-shadow: inset 0 0 0 1px rgba(254, 202, 87, 0.45);
+      }
+      #mv-vault-modal, #mv-vault-promote-modal, #mv-vault-lightbox {
+        backdrop-filter: blur(7px);
+      }
+      .mv-v-nav-active {
+        background: rgba(254, 202, 87, 0.16) !important;
+        color: #feca57 !important;
+        border-color: rgba(254, 202, 87, 0.45) !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function findNavAnchorButton() {
+    const candidates = Array.from(document.querySelectorAll('header button, nav button'));
+    // Prioridad: junto a El GOTY o Tier Lists
+    const byId = candidates.find(b => /goty|tier/i.test(b.id || '') || /goty|tier/i.test(b.getAttribute('onclick') || ''));
+    if (byId) return byId;
+    const byText = candidates.find(b => /el goty|tier list/i.test((b.textContent || '').trim()));
+    if (byText) return byText;
+    return candidates[candidates.length - 1] || null;
+  }
+
+  function mountNavigationAndView() {
+    injectStyles();
+
+    // 1. Sección principal en <main>
+    const main = document.querySelector('main');
+    if (main && !document.getElementById('view-characters')) {
+      const sec = document.createElement('section');
+      sec.id = 'view-characters';
+      sec.className = 'hidden max-w-7xl mx-auto px-3 sm:px-6 py-5 space-y-5';
+      main.appendChild(sec);
+    }
+
+    // 2. Botón en la barra superior
+    if (!document.getElementById('mv-nav-characters-btn')) {
+      const anchor = findNavAnchorButton();
+      if (anchor && anchor.parentElement) {
+        const btn = document.createElement('button');
+        btn.id = 'mv-nav-characters-btn';
+        btn.type = 'button';
+        btn.className = 'px-3 py-1.5 rounded-xl text-xs font-bold text-[#9ab] hover:text-white hover:bg-white/[0.06] border border-transparent transition-all flex items-center gap-1.5 flex-shrink-0';
+        btn.innerHTML = `<i class="fa-solid fa-users text-[#feca57]"></i><span>Personajes</span>`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openCharactersView();
+        });
+        anchor.insertAdjacentElement('afterend', btn);
+
+        // Si se pulsa cualquier otro botón de la barra superior, cerrar Personajes
+        const navContainer = anchor.closest('header') || anchor.parentElement;
+        if (navContainer && !navContainer.dataset.mvCharNavBound) {
+          navContainer.dataset.mvCharNavBound = '1';
+          navContainer.addEventListener('click', (e) => {
+            const clickedBtn = e.target.closest('button');
+            if (!clickedBtn || clickedBtn.id === 'mv-nav-characters-btn') return;
+            // Evitar cerrar si es un botón utilitario (respaldo, agregar obra, tema)
+            const txt = (clickedBtn.textContent || '').toLowerCase();
+            const oc = (clickedBtn.getAttribute('onclick') || '').toLowerCase();
+            if (/backup|respald|export|import|modal|additem|openadd/.test(oc) || /respaldo|nueva obra|\+ agregar/.test(txt)) {
+              return;
+            }
+            if (state.isOpen) closeCharactersView();
+          });
+        }
+      }
+    }
+  }
+
+  function openCharactersView(subTab = 'characters') {
+    mountNavigationAndView();
+    const main = document.querySelector('main');
+    const sec = document.getElementById('view-characters');
+    if (!main || !sec) return;
+
+    // Ocultar el resto de vistas directas dentro de <main>
+    Array.from(main.children).forEach(child => {
+      if (child.id !== 'view-characters') child.classList.add('hidden');
+    });
+
+    sec.classList.remove('hidden');
+    state.isOpen = true;
+    state.activeSubTab = subTab || 'characters';
+
+    const navBtn = document.getElementById('mv-nav-characters-btn');
+    if (navBtn) navBtn.classList.add('mv-v-nav-active');
+
+    renderCharactersView();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function closeCharactersView() {
+    const sec = document.getElementById('view-characters');
+    if (sec) sec.classList.add('hidden');
+    state.isOpen = false;
+    const navBtn = document.getElementById('mv-nav-characters-btn');
+    if (navBtn) navBtn.classList.remove('mv-v-nav-active');
+  }
+
+  /* ------------------------------------------------------------------------
+   * RENDER PRINCIPAL: ÍNDICE GLOBAL DE PERSONAJES
+   * ------------------------------------------------------------------------ */
+  function renderCharactersView() {
+    const sec = document.getElementById('view-characters');
+    const vault = ensureVault();
+    if (!sec || !vault) return;
+
+    const masters = vault.masters.filter(m => !m.entityType || m.entityType === 'character');
+    const shelfUnlinked = getUnlinkedShelfCharacters();
+
+    // Construir lista de obras que tienen personajes (para el filtro por obra)
+    const worksMap = new Map();
+    masters.forEach(m => {
+      getMasterVersions(m).forEach(v => {
+        if (v.sourceItemId) {
+          const it = getItemById(v.sourceItemId);
+          if (it) worksMap.set(it.id, it.title);
+        }
+      });
+    });
+    shelfUnlinked.forEach(s => {
+      worksMap.set(s.itemId, s.itemTitle);
+    });
+    const workOptions = Array.from(worksMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+
+    const q = state.search.trim().toLowerCase();
+
+    // Filtrar Perfiles Maestros
+    const filteredMasters = (state.originFilter === 'shelf') ? [] : masters.filter(m => {
+      const versions = getMasterVersions(m);
+      if (state.workFilter !== 'all') {
+        const hasWork = versions.some(v => v.sourceItemId === state.workFilter);
+        if (!hasWork) return false;
+      }
+      if (!q) return true;
+      const hay = [
+        m.name,
+        m.alias,
+        m.notes,
+        ...versions.map(v => `${v.label || ''} ${v.sourceTitle || ''} ${v.year || ''} ${(getItemById(v.sourceItemId)?.title) || ''}`)
+      ].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    // Filtrar Personajes directos de la Estantería (no absorbidos aún)
+    const filteredShelf = (state.originFilter === 'masters') ? [] : shelfUnlinked.filter(s => {
+      if (state.workFilter !== 'all' && s.itemId !== state.workFilter) return false;
+      if (!q) return true;
+      return `${s.name} ${s.role} ${s.itemTitle} ${s.itemYear}`.toLowerCase().includes(q);
+    });
+
+    const totalVersionsCount = masters.reduce((acc, m) => acc + getMasterVersions(m).length, 0);
+
+    // Sub-pestañas preparadas para futuras entregas (1.2, 1.3)
+    const subTabsHTML = state.extraSubTabs.length > 0 ? `
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <button type="button" onclick="window.MVVault.setSubTab('characters')"
+                class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                  state.activeSubTab === 'characters'
+                    ? 'bg-[#262f3a] text-white border-[#feca57]/50'
+                    : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                }">
+          <i class="fa-solid fa-users text-[#feca57] mr-1.5"></i>Personajes y Versiones
+        </button>
+        ${state.extraSubTabs.map(t => `
+          <button type="button" onclick="window.MVVault.setSubTab('${esc(t.id)}')"
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                    state.activeSubTab === t.id
+                      ? 'bg-[#262f3a] text-white border-[#40bcf4]/50'
+                      : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                  }">
+            ${t.icon ? `<i class="${esc(t.icon)} mr-1.5"></i>` : ''}${esc(t.label)}
+          </button>
+        `).join('')}
+      </div>
+    ` : '';
+
+    // Si otra entrega registró una sub-pestaña y está activa, delegar su render
+    const externalTab = state.extraSubTabs.find(t => t.id === state.activeSubTab);
+    if (externalTab && typeof externalTab.render === 'function') {
+      sec.innerHTML = `${subTabsHTML}<div id="mv-vault-subtab-host"></div>`;
+      externalTab.render(document.getElementById('mv-vault-subtab-host'));
+      return;
+    }
+
+    sec.innerHTML = `
+      <!-- Encabezado principal -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+              <i class="fa-solid fa-users text-[#feca57]"></i>
+              <span>Bóveda de Personajes</span>
+            </h1>
+            <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${masters.length + shelfUnlinked.length} en total</span>
+          </div>
+          <p class="text-xs text-[#8c9baa] mt-1">
+            ${masters.length} ${masters.length === 1 ? 'perfil maestro' : 'perfiles maestros'} (${totalVersionsCount} ${totalVersionsCount === 1 ? 'versión' : 'versiones'}) ·
+            ${shelfUnlinked.length} sincronizados desde tus obras
+          </p>
+        </div>
+
+        <button type="button" onclick="window.MVVault.openCreateMasterModal()"
+                class="h-10 px-4 rounded-xl bg-[#feca57] hover:brightness-105 text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg transition-all flex-shrink-0">
+          <i class="fa-solid fa-user-plus"></i>
+          <span>Nuevo Perfil Maestro</span>
+        </button>
+      </div>
+
+      ${subTabsHTML}
+
+      <!-- Barra de búsqueda y filtros -->
+      <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+        <div class="relative flex-1">
+          <i class="fa-solid fa-magnifying-glass text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input id="mv-vault-search-inp" type="text" value="${esc(state.search)}"
+                 placeholder="Buscar personaje, versión (ej. Arkham, 1989), rol u obra..."
+                 oninput="window.MVVault.setSearch(this.value)"
+                 class="w-full h-10 pl-9 pr-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#feca57]" />
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08]">
+            ${[
+              { id: 'all', label: 'Todos' },
+              { id: 'masters', label: `Maestros (${masters.length})` },
+              { id: 'shelf', label: `Desde Obras (${shelfUnlinked.length})` }
+            ].map(f => `
+              <button type="button" onclick="window.MVVault.setOriginFilter('${f.id}')"
+                      class="px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                        state.originFilter === f.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'
+                      }">${f.label}</button>
+            `).join('')}
+          </div>
+
+          <select onchange="window.MVVault.setWorkFilter(this.value)"
+                  class="h-10 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs font-semibold focus:outline-none focus:border-[#feca57] max-w-[210px]">
+            <option value="all" ${state.workFilter === 'all' ? 'selected' : ''}>Todas las obras</option>
+            ${workOptions.map(([id, title]) => `
+              <option value="${esc(id)}" ${state.workFilter === id ? 'selected' : ''}>${esc(title)}</option>
+            `).join('')}
+          </select>
+        </div>
+      </div>
+
+      <!-- SECCIÓN 1: PERFILES MAESTROS CON VERSIONES -->
+      ${filteredMasters.length > 0 ? `
+        <div class="space-y-3">
+          <div class="flex items-center justify-between">
+            <h2 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab] flex items-center gap-1.5">
+              <i class="fa-solid fa-crown text-[#feca57]"></i>
+              <span>Perfiles Maestros y Encarnaciones (${filteredMasters.length})</span>
+            </h2>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+            ${filteredMasters.map(m => renderMasterCardHTML(m)).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- SECCIÓN 2: PERSONAJES SINCRONIZADOS DESDE TUS OBRAS -->
+      ${filteredShelf.length > 0 ? `
+        <div class="space-y-3 pt-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab] flex items-center gap-1.5">
+              <i class="fa-solid fa-layer-group text-[#40bcf4]"></i>
+              <span>Personajes desde tus Obras (${filteredShelf.length})</span>
+            </h2>
+            <span class="text-[11px] text-[#7c8a99]">Puedes convertirlos en Perfil Maestro o unirlos como versión de uno existente</span>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+            ${filteredShelf.map(s => renderShelfCharCardHTML(s)).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- ESTADO VACÍO -->
+      ${filteredMasters.length === 0 && filteredShelf.length === 0 ? `
+        <div class="py-14 px-4 text-center rounded-2xl bg-[#181d23]/70 border border-dashed border-white/15 space-y-3">
+          <div class="w-12 h-12 rounded-2xl bg-[#feca57]/10 border border-[#feca57]/25 text-[#feca57] mx-auto flex items-center justify-center text-lg">
+            <i class="fa-solid fa-users"></i>
+          </div>
+          <div class="space-y-1">
+            <h3 class="text-sm font-extrabold text-white">
+              ${(q || state.workFilter !== 'all' || state.originFilter !== 'all')
+                ? 'Sin coincidencias con ese filtro'
+                : 'Tu Bóveda de Personajes está lista'}
+            </h3>
+            <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+              Crea un Perfil Maestro (ej. Batman o Drácula) para coleccionar todas sus versiones, o agrega personajes dentro de tus obras para que aparezcan aquí automáticamente.
+            </p>
+          </div>
+          <button type="button" onclick="window.MVVault.openCreateMasterModal()"
+                  class="px-4 py-2 rounded-xl bg-[#feca57] text-black font-extrabold text-xs">
+            <i class="fa-solid fa-plus mr-1"></i>Crear primer personaje
+          </button>
+        </div>
+      ` : ''}
+    `;
+  }
+
+  function renderMasterCardHTML(master) {
+    const versions = getMasterVersions(master);
+    const defVer = getDefinitiveVersion(master);
+    const avatar = getMasterAvatar(master);
+    const rating = Number(defVer?.rating || 0);
+    const col = getTrafficColor(rating);
+    const defWork = defVer?.sourceItemId ? getItemById(defVer.sourceItemId)?.title : (defVer?.sourceTitle || '');
+
+    return `
+      <div onclick="window.MVVault.openMasterModal('${master.id}')"
+           class="mv-v-card cursor-pointer flex flex-col group">
+        <div class="relative aspect-[3/4] bg-[#12161a] overflow-hidden flex items-center justify-center">
+          ${avatar
+            ? `<img src="${avatar}" class="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300" />`
+            : `<i class="fa-solid fa-user-astronaut text-3xl text-[#3b4654]"></i>`}
+
+          <div class="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none"></div>
+
+          <!-- Badge cantidad de versiones -->
+          <span class="mv-v-pill absolute top-2 left-2 bg-black/75 text-white border border-white/15 backdrop-blur-sm">
+            <i class="fa-solid fa-clone text-[#40bcf4] text-[9px]"></i>
+            <span>${versions.length} ${versions.length === 1 ? 'versión' : 'versiones'}</span>
+          </span>
+
+          <!-- Nota semáforo de la versión definitiva -->
+          ${rating > 0 ? `
+            <span class="mv-v-pill absolute top-2 right-2 bg-black/80 border border-white/15" style="color:${col}">
+              ★ ${rating.toFixed(1)}
+            </span>
+          ` : ''}
+
+          <!-- Etiqueta de Versión Definitiva -->
+          ${defVer ? `
+            <div class="absolute inset-x-2 bottom-2 flex items-center gap-1 text-[10px] font-bold text-[#feca57] truncate">
+              <i class="fa-solid fa-crown text-[9px] flex-shrink-0"></i>
+              <span class="truncate">${esc(defVer.label || 'Versión base')}</span>
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+          <div>
+            <h3 class="text-xs sm:text-sm font-extrabold text-white truncate">${esc(master.name)}</h3>
+            <p class="text-[10.5px] text-[#8c9baa] truncate">
+              ${esc(master.alias || defWork || 'Perfil maestro')}
+            </p>
+          </div>
+          ${versions.length > 1 ? `
+            <div class="flex items-center -space-x-1.5 pt-1">
+              ${versions.slice(0, 5).map(v => {
+                const vAv = getVersionAvatar(v);
+                return `
+                  <div title="${esc(v.label)}" class="w-6 h-6 rounded-full overflow-hidden border-2 border-[#181d23] bg-[#262f3a] flex items-center justify-center">
+                    ${vAv ? `<img src="${vAv}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-[8px] text-[#7c8a99]"></i>`}
+                  </div>
+                `;
+              }).join('')}
+              ${versions.length > 5 ? `<span class="pl-2.5 text-[10px] font-bold text-[#8c9baa]">+${versions.length - 5}</span>` : ''}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderShelfCharCardHTML(s) {
+    return `
+      <div class="mv-v-card flex flex-col group">
+        <div onclick="window.MVVault.openShelfCharPreview('${esc(s.itemId)}', '${esc(s.charId)}')"
+             class="relative aspect-[3/4] bg-[#12161a] overflow-hidden flex items-center justify-center cursor-pointer">
+          ${s.avatar
+            ? `<img src="${s.avatar}" class="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300" />`
+            : `<i class="fa-solid fa-user text-3xl text-[#3b4654]"></i>`}
+          <div class="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/85 to-transparent pointer-events-none"></div>
+
+          <span class="mv-v-pill absolute top-2 left-2 bg-black/75 text-[#40bcf4] border border-[#40bcf4]/30">
+            <i class="fa-solid fa-book-open text-[8px]"></i>
+            <span>Obra</span>
+          </span>
+
+          <span class="mv-v-pill absolute bottom-2 right-2 bg-black/75 text-[#dce4ec] border border-white/10">
+            <i class="fa-regular fa-images text-[8.5px]"></i>
+            <span>${s.photos.length}</span>
+          </span>
+        </div>
+
+        <div class="p-2.5 flex-1 flex flex-col justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="text-xs sm:text-sm font-extrabold text-white truncate">${esc(s.name)}</h3>
+            <p class="text-[10.5px] text-[#8c9baa] truncate" title="${esc(s.itemTitle)}">${esc(s.itemTitle)}</p>
+          </div>
+
+          <button type="button"
+                  onclick="window.MVVault.openPromoteModal('${esc(s.itemId)}', '${esc(s.charId)}')"
+                  class="w-full py-1.5 px-2 rounded-lg bg-white/[0.05] hover:bg-[#feca57] hover:text-black text-[#dce4ec] text-[10.5px] font-bold transition-colors flex items-center justify-center gap-1">
+            <i class="fa-solid fa-code-branch text-[9.5px]"></i>
+            <span>Agrupar / Versiones</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * MODAL 1: CREAR PERFIL MAESTRO RÁPIDO
+   * ------------------------------------------------------------------------ */
+  function openCreateMasterModal() {
+    closeAuxModals();
+    const items = getShelfItems();
+    const modal = document.createElement('div');
+    modal.id = 'mv-vault-promote-modal';
+    modal.className = 'fixed inset-0 z-[65] bg-black/80 flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) closeAuxModals(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/10 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-extrabold text-white flex items-center gap-2">
+            <i class="fa-solid fa-crown text-[#feca57]"></i>
+            <span>Nuevo Perfil Maestro</span>
+          </h3>
+          <button type="button" onclick="window.MVVault.closeAuxModals()" class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <form onsubmit="window.MVVault.submitCreateMaster(event)" class="p-5 space-y-3.5">
+          <div>
+            <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Nombre del personaje *</label>
+            <input id="mv-cm-name" type="text" required placeholder="Ej: Batman, Drácula, Alucard, Goku..."
+                   class="w-full h-10 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#feca57]" />
+          </div>
+
+          <div>
+            <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Alias / Descripción corta</label>
+            <input id="mv-cm-alias" type="text" placeholder="Ej: El Caballero Oscuro, Señor de los Vampiros..."
+                   class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#feca57]" />
+          </div>
+
+          <div class="pt-2 border-t border-white/[0.07] space-y-3">
+            <p class="text-[11px] font-bold text-[#40bcf4]">Primera encarnación / versión</p>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="col-span-2">
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de esta versión</label>
+                <input id="mv-cm-vlabel" type="text" placeholder="Ej: Arkham Asylum, Original, Anime..."
+                       class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Año</label>
+                <input id="mv-cm-vyear" type="text" maxlength="4" placeholder="2009"
+                       class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs text-center focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Vincular a una obra de tu Estantería (opcional)</label>
+              <select id="mv-cm-vwork" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none">
+                <option value="">— Sin vincular / obra libre —</option>
+                ${items.slice().sort((a, b) => (a.title || '').localeCompare(b.title || '')).map(it => `
+                  <option value="${esc(it.id)}">${esc(it.title)} ${it.gotyYear ? `(${esc(it.gotyYear)})` : ''}</option>
+                `).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="pt-2 flex items-center justify-end gap-2">
+            <button type="button" onclick="window.MVVault.closeAuxModals()"
+                    class="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="submit"
+                    class="h-9 px-4 rounded-xl bg-[#feca57] hover:brightness-105 text-black text-xs font-extrabold">Crear y abrir ficha</button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+    setTimeout(() => document.getElementById('mv-cm-name')?.focus(), 40);
+  }
+
+  async function submitCreateMaster(e) {
+    e.preventDefault();
+    const vault = ensureVault();
+    if (!vault) return;
+
+    const name = (document.getElementById('mv-cm-name')?.value || '').trim();
+    if (!name) return;
+    const alias = (document.getElementById('mv-cm-alias')?.value || '').trim();
+    const vLabel = (document.getElementById('mv-cm-vlabel')?.value || '').trim() || 'Versión Principal';
+    const vYear = (document.getElementById('mv-cm-vyear')?.value || '').trim();
+    const vWorkId = document.getElementById('mv-cm-vwork')?.value || '';
+    const linkedItem = getItemById(vWorkId);
+
+    const firstVerId = uid('ver');
+    const master = {
+      id: uid('mst'),
+      entityType: 'character',
+      name,
+      alias,
+      notes: '',
+      definitiveVersionId: firstVerId,
+      createdAt: Date.now(),
+      versions: [
+        {
+          id: firstVerId,
+          label: vLabel,
+          sourceItemId: vWorkId,
+          sourceTitle: linkedItem ? linkedItem.title : '',
+          year: /^\d{4}$/.test(vYear) ? vYear : (linkedItem?.gotyYear || ''),
+          rating: 0,
+          notes: '',
+          avatarIdx: 0,
+          photos: [],
+          linkedItemCharRef: null
+        }
+      ]
+    };
+
+    vault.masters.unshift(master);
+    await persist();
+    closeAuxModals();
+    renderCharactersView();
+    openMasterModal(master.id, firstVerId);
+    toast(`Perfil maestro "${name}" creado`);
+  }
+
+  /* ------------------------------------------------------------------------
+   * MODAL 2: PROMOVER / AGRUPAR UN PERSONAJE DE LA ESTANTERÍA
+   * ------------------------------------------------------------------------ */
+  function openPromoteModal(itemId, charId) {
+    closeAuxModals();
+    const item = getItemById(itemId);
+    const ch = item?.characters?.find(c => c.id === charId);
+    const vault = ensureVault();
+    if (!item || !ch || !vault) return;
+
+    const masters = vault.masters.filter(m => !m.entityType || m.entityType === 'character');
+    const photos = Array.isArray(ch.photos) ? ch.photos : [];
+    const avatar = photos[ch.avatarIdx || 0] || photos[0] || '';
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-vault-promote-modal';
+    modal.className = 'fixed inset-0 z-[65] bg-black/80 flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) closeAuxModals(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/10 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-9 h-9 rounded-xl overflow-hidden bg-[#262f3a] border border-white/15 flex items-center justify-center flex-shrink-0">
+              ${avatar ? `<img src="${avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-[#7c8a99]"></i>`}
+            </div>
+            <div class="min-w-0">
+              <h3 class="text-sm font-extrabold text-white truncate">${esc(ch.name)}</h3>
+              <p class="text-[11px] text-[#8c9baa] truncate">Desde: ${esc(item.title)}</p>
+            </div>
+          </div>
+          <button type="button" onclick="window.MVVault.closeAuxModals()" class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <div class="p-5 space-y-4">
+          <!-- Opción A: Crear perfil maestro nuevo -->
+          <div class="p-3.5 rounded-xl bg-[#14181c] border border-white/[0.08] space-y-2.5">
+            <div class="text-xs font-extrabold text-white flex items-center gap-1.5">
+              <i class="fa-solid fa-crown text-[#feca57]"></i>
+              <span>Crear Perfil Maestro nuevo</span>
+            </div>
+            <p class="text-[11px] text-[#8c9baa]">Se copiarán sus ${photos.length} foto(s) y quedará enlazado a <strong>${esc(item.title)}</strong> como su primera versión.</p>
+            <input id="mv-pr-verlabel" type="text" value="${esc(item.title)}" placeholder="Nombre de esta versión..."
+                   class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none focus:border-[#feca57]" />
+            <button type="button" onclick="window.MVVault.promoteToNewMaster('${esc(itemId)}', '${esc(charId)}')"
+                    class="w-full h-9 rounded-xl bg-[#feca57] hover:brightness-105 text-black font-extrabold text-xs">
+              Convertir en Perfil Maestro
+            </button>
+          </div>
+
+          <!-- Opción B: Unir como versión de un maestro existente -->
+          ${masters.length > 0 ? `
+            <div class="p-3.5 rounded-xl bg-[#14181c] border border-white/[0.08] space-y-2.5">
+              <div class="text-xs font-extrabold text-white flex items-center gap-1.5">
+                <i class="fa-solid fa-code-branch text-[#40bcf4]"></i>
+                <span>Añadir como versión de un personaje existente</span>
+              </div>
+              <select id="mv-pr-target-master" class="w-full h-9 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-semibold focus:outline-none">
+                ${masters.map(m => `<option value="${esc(m.id)}">${esc(m.name)} (${getMasterVersions(m).length} vers.)</option>`).join('')}
+              </select>
+              <button type="button" onclick="window.MVVault.attachToExistingMaster('${esc(itemId)}', '${esc(charId)}')"
+                      class="w-full h-9 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-xs">
+                Unir como versión
+              </button>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+
+  async function promoteToNewMaster(itemId, charId) {
+    const vault = ensureVault();
+    const item = getItemById(itemId);
+    const ch = item?.characters?.find(c => c.id === charId);
+    if (!vault || !item || !ch) return;
+
+    const vLabel = (document.getElementById('mv-pr-verlabel')?.value || '').trim() || item.title || 'Versión Original';
+    const verId = uid('ver');
+    const master = {
+      id: uid('mst'),
+      entityType: 'character',
+      name: ch.name || 'Personaje',
+      alias: ch.role || '',
+      notes: '',
+      definitiveVersionId: verId,
+      createdAt: Date.now(),
+      versions: [
+        {
+          id: verId,
+          label: vLabel,
+          sourceItemId: item.id,
+          sourceTitle: item.title || '',
+          year: item.gotyYear || '',
+          rating: 0,
+          notes: ch.role || '',
+          avatarIdx: ch.avatarIdx || 0,
+          photos: Array.isArray(ch.photos) ? [...ch.photos] : [],
+          linkedItemCharRef: { itemId: item.id, charId: ch.id }
+        }
+      ]
+    };
+
+    vault.masters.unshift(master);
+    await persist();
+    closeAuxModals();
+    renderCharactersView();
+    openMasterModal(master.id, verId);
+    toast(`"${master.name}" ahora es un Perfil Maestro`);
+  }
+
+  async function attachToExistingMaster(itemId, charId) {
+    const vault = ensureVault();
+    const item = getItemById(itemId);
+    const ch = item?.characters?.find(c => c.id === charId);
+    const targetId = document.getElementById('mv-pr-target-master')?.value;
+    const master = vault?.masters?.find(m => m.id === targetId);
+    if (!vault || !item || !ch || !master) return;
+
+    const vLabel = (document.getElementById('mv-pr-verlabel')?.value || '').trim() || item.title || ch.name;
+    const verId = uid('ver');
+    getMasterVersions(master).push({
+      id: verId,
+      label: vLabel,
+      sourceItemId: item.id,
+      sourceTitle: item.title || '',
+      year: item.gotyYear || '',
+      rating: 0,
+      notes: ch.role || '',
+      avatarIdx: ch.avatarIdx || 0,
+      photos: Array.isArray(ch.photos) ? [...ch.photos] : [],
+      linkedItemCharRef: { itemId: item.id, charId: ch.id }
+    });
+
+    await persist();
+    closeAuxModals();
+    renderCharactersView();
+    openMasterModal(master.id, verId);
+    toast(`Versión añadida a "${master.name}"`);
+  }
+
+  function openShelfCharPreview(itemId, charId) {
+    const item = getItemById(itemId);
+    const ch = item?.characters?.find(c => c.id === charId);
+    if (!item || !ch) return;
+    if (Array.isArray(ch.photos) && ch.photos.length > 0) {
+      openLightbox(ch.photos, ch.avatarIdx || 0, `${ch.name} (${item.title})`);
+    } else {
+      openPromoteModal(itemId, charId);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * MODAL 3: FICHA DEL PERFIL MAESTRO (VERSIONES + CORONA + GALERÍA)
+   * ------------------------------------------------------------------------ */
+  function openMasterModal(masterId, versionId = null) {
+    const vault = ensureVault();
+    const master = vault?.masters?.find(m => m.id === masterId);
+    if (!master) return;
+
+    state.activeMasterId = master.id;
+    const versions = getMasterVersions(master);
+    const picked = versions.find(v => v.id === versionId) || getDefinitiveVersion(master) || versions[0] || null;
+    state.activeVersionId = picked ? picked.id : null;
+
+    renderMasterModal();
+  }
+
+  function closeMasterModal() {
+    state.activeMasterId = null;
+    state.activeVersionId = null;
+    document.getElementById('mv-vault-modal')?.remove();
+  }
+
+  function closeAuxModals() {
+    document.getElementById('mv-vault-promote-modal')?.remove();
+  }
+
+  function renderMasterModal() {
+    const vault = ensureVault();
+    const master = vault?.masters?.find(m => m.id === state.activeMasterId);
+    if (!master) { closeMasterModal(); return; }
+
+    const versions = getMasterVersions(master);
+    let activeVer = versions.find(v => v.id === state.activeVersionId) || getDefinitiveVersion(master) || versions[0] || null;
+    if (activeVer) state.activeVersionId = activeVer.id;
+
+    const masterAvatar = getMasterAvatar(master);
+    const defVer = getDefinitiveVersion(master);
+    const items = getShelfItems().slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+
+    let modal = document.getElementById('mv-vault-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-vault-modal';
+      modal.className = 'fixed inset-0 z-[60] bg-black/80 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeMasterModal(); };
+      document.body.appendChild(modal);
+    }
+
+    const vRating = Number(activeVer?.rating || 0);
+    const vCol = getTrafficColor(vRating);
+    const vPhotos = Array.isArray(activeVer?.photos) ? activeVer.photos : [];
+    const vAvIdx = (activeVer && activeVer.avatarIdx >= 0 && activeVer.avatarIdx < vPhotos.length) ? activeVer.avatarIdx : 0;
+
+    modal.innerHTML = `
+      <div class="w-full max-w-4xl max-h-[92vh] sm:max-h-[89vh] bg-[#181d23] border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <!-- Cabecera fija del Perfil Maestro -->
+        <div class="px-4 sm:px-6 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between gap-3 flex-shrink-0">
+          <div class="flex items-center gap-3 min-w-0 flex-1">
+            <div class="w-11 h-11 rounded-xl overflow-hidden bg-[#262f3a] border border-white/15 flex items-center justify-center flex-shrink-0">
+              ${masterAvatar ? `<img src="${masterAvatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user-astronaut text-[#7c8a99]"></i>`}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <input type="text" value="${esc(master.name)}"
+                       onchange="window.MVVault.updateMasterField('name', this.value)"
+                       class="bg-transparent text-base sm:text-lg font-black text-white focus:outline-none focus:bg-[#1b2128] rounded px-1 -ml-1 w-full max-w-[260px]" />
+              </div>
+              <div class="flex flex-wrap items-center gap-2 mt-0.5">
+                <input type="text" value="${esc(master.alias || '')}" placeholder="Agregar alias o descripción breve..."
+                       onchange="window.MVVault.updateMasterField('alias', this.value)"
+                       class="bg-transparent text-[11px] text-[#9ab] placeholder:text-[#5d6b79] focus:outline-none focus:bg-[#1b2128] rounded px-1 -ml-1 w-full max-w-[260px]" />
+                ${defVer ? `
+                  <span class="mv-v-pill bg-[#feca57]/15 text-[#feca57] border border-[#feca57]/35">
+                    <i class="fa-solid fa-crown text-[8.5px]"></i>
+                    <span>Definitiva: ${esc(defVer.label)}</span>
+                  </span>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 flex-shrink-0">
+            <button type="button" onclick="window.MVVault.deleteMaster('${master.id}')" title="Eliminar perfil maestro"
+                    class="w-9 h-9 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-300 border border-red-500/25 flex items-center justify-center">
+              <i class="fa-solid fa-trash-can text-xs"></i>
+            </button>
+            <button type="button" onclick="window.MVVault.closeMasterModal()"
+                    class="w-9 h-9 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] text-[#dce4ec] flex items-center justify-center">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Cuerpo scrollable -->
+        <div class="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+          <!-- Tira comparativa de Versiones / Encarnaciones -->
+          <div class="space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab] flex items-center gap-1.5">
+                <i class="fa-solid fa-clone text-[#40bcf4]"></i>
+                <span>Versiones / Encarnaciones (${versions.length})</span>
+              </h3>
+              <button type="button" onclick="window.MVVault.addVersion()"
+                      class="h-8 px-3 rounded-lg bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+                <i class="fa-solid fa-plus"></i><span>Nueva versión</span>
+              </button>
+            </div>
+
+            <div class="flex items-stretch gap-2.5 overflow-x-auto pb-2">
+              ${versions.map(v => {
+                const isSel = activeVer && v.id === activeVer.id;
+                const isDef = master.definitiveVersionId === v.id;
+                const av = getVersionAvatar(v);
+                const r = Number(v.rating || 0);
+                const rc = getTrafficColor(r);
+                const wTitle = v.sourceItemId ? (getItemById(v.sourceItemId)?.title || v.sourceTitle) : v.sourceTitle;
+
+                return `
+                  <div onclick="window.MVVault.selectVersion('${v.id}')"
+                       class="mv-v-version-card ${isSel ? 'is-selected' : ''} ${isDef ? 'is-definitive' : ''} w-36 sm:w-40 flex-shrink-0 p-2 cursor-pointer flex flex-col gap-2">
+                    <div class="relative aspect-[4/3] rounded-lg overflow-hidden bg-[#101418] flex items-center justify-center">
+                      ${av ? `<img src="${av}" class="w-full h-full object-cover" />` : `<i class="fa-regular fa-image text-[#495664] text-lg"></i>`}
+                      ${isDef ? `
+                        <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[#feca57] text-[9px] font-extrabold border border-[#feca57]/40">
+                          <i class="fa-solid fa-crown mr-0.5"></i>Def.
+                        </span>
+                      ` : ''}
+                      ${r > 0 ? `
+                        <span class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[9.5px] font-extrabold" style="color:${rc}">
+                          ★ ${r.toFixed(1)}
+                        </span>
+                      ` : ''}
+                    </div>
+                    <div class="min-w-0">
+                      <div class="text-xs font-extrabold text-white truncate">${esc(v.label || 'Sin nombre')}</div>
+                      <div class="text-[10px] text-[#8c9baa] truncate">
+                        ${v.year ? `${esc(v.year)} · ` : ''}${esc(wTitle || 'Sin obra')}
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- Inspector de la Versión Seleccionada -->
+          ${activeVer ? `
+            <div class="rounded-2xl bg-[#14181c] border border-white/[0.08] p-4 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.07]">
+                <div class="flex items-center gap-2">
+                  <span class="text-xs font-extrabold uppercase tracking-wider text-white">Detalle de versión</span>
+                  ${master.definitiveVersionId === activeVer.id
+                    ? `<span class="mv-v-pill bg-[#feca57]/15 text-[#feca57] border border-[#feca57]/35"><i class="fa-solid fa-crown text-[8.5px]"></i> Versión Definitiva</span>`
+                    : `<button type="button" onclick="window.MVVault.setDefinitiveVersion('${activeVer.id}')"
+                               class="px-2.5 py-1 rounded-lg bg-[#feca57]/15 hover:bg-[#feca57] hover:text-black text-[#feca57] border border-[#feca57]/35 text-[10.5px] font-extrabold transition-colors">
+                         <i class="fa-solid fa-crown mr-1"></i>Coronar como Definitiva
+                       </button>`}
+                </div>
+
+                ${versions.length > 1 ? `
+                  <button type="button" onclick="window.MVVault.deleteVersion('${activeVer.id}')"
+                          class="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-[11px] font-bold">
+                    <i class="fa-solid fa-trash-can mr-1"></i>Borrar versión
+                  </button>
+                ` : ''}
+              </div>
+
+              <!-- Campos de la versión -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de esta versión / encarnación</label>
+                  <input type="text" value="${esc(activeVer.label || '')}"
+                         onchange="window.MVVault.updateVersionField('${activeVer.id}', 'label', this.value)"
+                         placeholder="Ej: Batman Arkham, Drácula de Castlevania, Parte 4..."
+                         class="w-full h-9 px-3 rounded-xl bg-[#1b2128] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+                </div>
+                <div>
+                  <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Año</label>
+                  <input type="text" maxlength="4" value="${esc(activeVer.year || '')}"
+                         onchange="window.MVVault.updateVersionField('${activeVer.id}', 'year', this.value)"
+                         placeholder="Ej: 1997"
+                         class="w-full h-9 px-3 rounded-xl bg-[#1b2128] border border-white/10 text-white text-xs text-center font-bold focus:outline-none focus:border-[#40bcf4]" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Obra de tu Estantería</label>
+                  <select onchange="window.MVVault.updateVersionWork('${activeVer.id}', this.value)"
+                          class="w-full h-9 px-2.5 rounded-xl bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]">
+                    <option value="">— Obra libre / no está en la estantería —</option>
+                    ${items.map(it => `
+                      <option value="${esc(it.id)}" ${activeVer.sourceItemId === it.id ? 'selected' : ''}>
+                        ${esc(it.title)} ${it.gotyYear ? `(${esc(it.gotyYear)})` : ''}
+                      </option>
+                    `).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Obra / Origen (texto libre)</label>
+                  <input type="text" value="${esc(activeVer.sourceTitle || '')}"
+                         onchange="window.MVVault.updateVersionField('${activeVer.id}', 'sourceTitle', this.value)"
+                         placeholder="Ej: Cómic Año Uno, Novela 1897..."
+                         class="w-full h-9 px-3 rounded-xl bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+                </div>
+              </div>
+
+              <!-- Nota semáforo 0 - 10 -->
+              <div class="p-3 rounded-xl bg-[#1b2128] border border-white/[0.07] space-y-2">
+                <div class="flex items-center justify-between">
+                  <label class="text-[10.5px] font-bold uppercase text-[#8c9baa]">Calificación de esta versión (0 - 10)</label>
+                  <span id="mv-ver-rate-lbl" class="text-xs font-black" style="color:${vCol}">
+                    ${vRating > 0 ? `★ ${vRating.toFixed(1)} / 10` : 'Sin nota'}
+                  </span>
+                </div>
+                <div class="flex items-center gap-3">
+                  <input type="range" min="0" max="10" step="0.1" value="${vRating}" style="accent-color:${vCol}"
+                         oninput="window.MVVault.previewVersionRating(this)"
+                         onchange="window.MVVault.updateVersionField('${activeVer.id}', 'rating', parseFloat(this.value))"
+                         class="flex-1 h-1.5 cursor-pointer" />
+                  <input type="number" min="0" max="10" step="0.1" value="${vRating > 0 ? vRating.toFixed(1) : ''}" placeholder="0.0"
+                         onchange="window.MVVault.updateVersionField('${activeVer.id}', 'rating', Math.max(0, Math.min(10, parseFloat(this.value) || 0)))"
+                         class="w-16 h-8 px-2 rounded-lg bg-[#14181c] border border-white/10 text-white text-xs font-extrabold text-center focus:outline-none" />
+                </div>
+              </div>
+
+              <!-- Notas de esta versión -->
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Notas / Qué hace especial a esta encarnación</label>
+                <textarea rows="2" placeholder="Diseño, personalidad, diferencias con otras versiones..."
+                          onchange="window.MVVault.updateVersionField('${activeVer.id}', 'notes', this.value)"
+                          class="w-full p-2.5 rounded-xl bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4] resize-none">${esc(activeVer.notes || '')}</textarea>
+              </div>
+
+              <!-- Galería propia de esta versión -->
+              <div class="space-y-2.5 pt-1">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#9ab]">
+                    <i class="fa-regular fa-images text-[#feca57] mr-1"></i>Galería de esta versión (${vPhotos.length})
+                  </span>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+                      <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir fotos</span>
+                      <input type="file" accept="image/*" multiple onchange="window.MVVault.uploadVersionPhotos(event, '${activeVer.id}')" class="hidden" />
+                    </label>
+                    <input type="url" placeholder="O pega enlace y Enter..."
+                           onkeydown="if(event.key==='Enter'){ event.preventDefault(); window.MVVault.addVersionPhotoUrl('${activeVer.id}', this.value); this.value=''; }"
+                           class="h-8 w-44 sm:w-52 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-[11px] focus:outline-none focus:border-[#40bcf4]" />
+                  </div>
+                </div>
+
+                ${vPhotos.length === 0 ? `
+                  <div class="py-6 text-center rounded-xl bg-[#101418]/70 border border-dashed border-white/10 text-xs text-[#7c8a99]">
+                    Sube ilustraciones, portadas o capturas para esta encarnación de ${esc(master.name)}.
+                  </div>
+                ` : `
+                  <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                    ${vPhotos.map((src, idx) => `
+                      <div onclick="window.MVVault.openVersionLightbox('${activeVer.id}', ${idx})"
+                           class="group relative aspect-square rounded-lg overflow-hidden border ${idx === vAvIdx ? 'border-[#feca57]' : 'border-white/15'} bg-[#1b2128] cursor-pointer">
+                        <img src="${src}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                        ${idx === vAvIdx ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[#feca57] text-[9px] font-extrabold">Avatar</span>` : ''}
+                        <div onclick="event.stopPropagation()" class="absolute inset-x-0 bottom-0 p-1 bg-gradient-to-t from-black/85 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-between">
+                          <button type="button" onclick="window.MVVault.setVersionAvatar('${activeVer.id}', ${idx})" title="Usar como avatar"
+                                  class="px-1.5 py-0.5 rounded bg-black/75 hover:bg-[#feca57] hover:text-black text-white text-[9px] font-bold">★</button>
+                          <button type="button" onclick="window.MVVault.deleteVersionPhoto('${activeVer.id}', ${idx})" title="Eliminar foto"
+                                  class="px-1.5 py-0.5 rounded bg-black/75 hover:bg-red-500 text-white text-[9px] font-bold">✕</button>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                `}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * CONTROLADORES DE PERFIL MAESTRO Y VERSIONES
+   * ------------------------------------------------------------------------ */
+  function getActiveMaster() {
+    const vault = ensureVault();
+    return vault?.masters?.find(m => m.id === state.activeMasterId) || null;
+  }
+
+  async function updateMasterField(field, value) {
+    const m = getActiveMaster();
+    if (!m) return;
+    const clean = String(value || '').trim();
+    if (field === 'name' && !clean) return;
+    m[field] = clean;
+    await persist();
+    renderCharactersView();
+  }
+
+  async function deleteMaster(masterId) {
+    const vault = ensureVault();
+    if (!vault) return;
+    const target = vault.masters.find(m => m.id === masterId);
+    if (!target) return;
+    if (!window.confirm(`¿Eliminar el perfil maestro "${target.name}" y todas sus versiones?`)) return;
+    vault.masters = vault.masters.filter(m => m.id !== masterId);
+    await persist();
+    closeMasterModal();
+    renderCharactersView();
+    toast('Perfil maestro eliminado', 'info');
+  }
+
+  async function addVersion() {
+    const m = getActiveMaster();
+    if (!m) return;
+    const versions = getMasterVersions(m);
+    const vId = uid('ver');
+    versions.push({
+      id: vId,
+      label: `Versión ${versions.length + 1}`,
+      sourceItemId: '',
+      sourceTitle: '',
+      year: '',
+      rating: 0,
+      notes: '',
+      avatarIdx: 0,
+      photos: [],
+      linkedItemCharRef: null
+    });
+    if (!m.definitiveVersionId) m.definitiveVersionId = vId;
+    state.activeVersionId = vId;
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+  }
+
+  function selectVersion(verId) {
+    state.activeVersionId = verId;
+    renderMasterModal();
+  }
+
+  async function setDefinitiveVersion(verId) {
+    const m = getActiveMaster();
+    if (!m) return;
+    m.definitiveVersionId = verId;
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+    toast('Versión Definitiva actualizada');
+  }
+
+  async function deleteVersion(verId) {
+    const m = getActiveMaster();
+    if (!m) return;
+    const versions = getMasterVersions(m);
+    if (versions.length <= 1) return;
+    m.versions = versions.filter(v => v.id !== verId);
+    if (m.definitiveVersionId === verId) {
+      m.definitiveVersionId = m.versions[0]?.id || null;
+    }
+    state.activeVersionId = m.versions[0]?.id || null;
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+  }
+
+  function previewVersionRating(rangeEl) {
+    const val = parseFloat(rangeEl.value || '0');
+    const col = getTrafficColor(val);
+    rangeEl.style.accentColor = col;
+    const lbl = document.getElementById('mv-ver-rate-lbl');
+    if (lbl) {
+      lbl.style.color = col;
+      lbl.textContent = val > 0 ? `★ ${val.toFixed(1)} / 10` : 'Sin nota';
+    }
+  }
+
+  async function updateVersionField(verId, field, value) {
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!v) return;
+    if (field === 'rating') {
+      v.rating = Math.round((Number(value) || 0) * 10) / 10;
+    } else if (field === 'year') {
+      const s = String(value || '').trim();
+      v.year = /^\d{4}$/.test(s) ? s : '';
+    } else {
+      v[field] = String(value || '').trim();
+    }
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+  }
+
+  async function updateVersionWork(verId, itemId) {
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!v) return;
+    v.sourceItemId = itemId || '';
+    const it = getItemById(itemId);
+    if (it) {
+      v.sourceTitle = it.title || '';
+      if (!v.year && it.gotyYear) v.year = it.gotyYear;
+    }
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+  }
+
+  async function uploadVersionPhotos(event, verId) {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!v) return;
+    if (!Array.isArray(v.photos)) v.photos = [];
+    toast(`Comprimiendo ${files.length} foto(s)...`, 'info');
+    for (const f of files) {
+      const b64 = await compressImageFile(f, 720, 0.82);
+      v.photos.push(b64);
+    }
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+    toast(`${files.length} foto(s) añadidas`);
+  }
+
+  async function addVersionPhotoUrl(verId, url) {
+    const clean = String(url || '').trim();
+    if (!clean) return;
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!v) return;
+    let finalSrc = clean;
+    if (typeof window.convertUrlToOfflineBase64 === 'function') {
+      finalSrc = await window.convertUrlToOfflineBase64(clean);
+    }
+    if (!Array.isArray(v.photos)) v.photos = [];
+    v.photos.push(finalSrc);
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+    toast('Imagen añadida');
+  }
+
+  async function setVersionAvatar(verId, idx) {
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!v) return;
+    v.avatarIdx = idx;
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+  }
+
+  async function deleteVersionPhoto(verId, idx) {
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!v || !Array.isArray(v.photos)) return;
+    v.photos.splice(idx, 1);
+    if (v.avatarIdx >= v.photos.length) v.avatarIdx = 0;
+    await persist();
+    renderMasterModal();
+    renderCharactersView();
+  }
+
+  /* ------------------------------------------------------------------------
+   * LIGHTBOX A PANTALLA COMPLETA
+   * ------------------------------------------------------------------------ */
+  function openVersionLightbox(verId, idx) {
+    const m = getActiveMaster();
+    const v = getMasterVersions(m).find(x => x.id === verId);
+    if (!m || !v || !Array.isArray(v.photos) || !v.photos.length) return;
+    openLightbox(v.photos, idx, `${m.name} — ${v.label}`);
+  }
+
+  function openLightbox(photos, idx, title) {
+    state.lightbox = { photos, idx: idx || 0, title: title || '' };
+    renderLightbox();
+  }
+
+  function closeLightbox() {
+    state.lightbox = null;
+    document.getElementById('mv-vault-lightbox')?.remove();
+  }
+
+  function stepLightbox(delta) {
+    if (!state.lightbox || !state.lightbox.photos.length) return;
+    const len = state.lightbox.photos.length;
+    state.lightbox.idx = ((state.lightbox.idx + delta) % len + len) % len;
+    renderLightbox();
+  }
+
+  function renderLightbox() {
+    let lb = document.getElementById('mv-vault-lightbox');
+    if (!state.lightbox || !state.lightbox.photos.length) {
+      lb?.remove();
+      return;
+    }
+    const { photos, idx, title } = state.lightbox;
+    if (!lb) {
+      lb = document.createElement('div');
+      lb.id = 'mv-vault-lightbox';
+      lb.className = 'fixed inset-0 z-[80] bg-black/92 flex flex-col items-center justify-center p-4';
+      lb.onclick = (e) => { if (e.target === lb) closeLightbox(); };
+      document.body.appendChild(lb);
+    }
+    lb.innerHTML = `
+      <div class="w-full max-w-3xl flex items-center justify-between text-white mb-3">
+        <div class="text-sm font-extrabold truncate">${esc(title)} <span class="text-xs text-[#9ab] font-semibold ml-1">${idx + 1} / ${photos.length}</span></div>
+        <button type="button" onclick="window.MVVault.closeLightbox()" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div class="relative flex items-center justify-center w-full max-w-3xl max-h-[78vh]">
+        ${photos.length > 1 ? `
+          <button type="button" onclick="window.MVVault.stepLightbox(-1)" class="absolute left-2 z-10 w-10 h-10 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center border border-white/20">
+            <i class="fa-solid fa-chevron-left"></i>
+          </button>
+        ` : ''}
+        <img src="${photos[idx]}" class="max-h-[76vh] max-w-full rounded-xl object-contain shadow-2xl border border-white/15" />
+        ${photos.length > 1 ? `
+          <button type="button" onclick="window.MVVault.stepLightbox(1)" class="absolute right-2 z-10 w-10 h-10 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center border border-white/20">
+            <i class="fa-solid fa-chevron-right"></i>
+          </button>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * API PÚBLICA PARA EVENTOS Y ENTREGAS FUTURAS (1.2, 1.3, BLOQUE 2)
+   * ------------------------------------------------------------------------ */
+  window.MVVault = {
+    open: openCharactersView,
+    close: closeCharactersView,
+    render: renderCharactersView,
+    getData: ensureVault,
+    persist,
+    getTrafficColor,
+    compressImageFile,
+    getDefinitiveVersion,
+    getMasterAvatar,
+    getVersionAvatar,
+    getUnlinkedShelfCharacters,
+
+    // Permite a Entrega 1.2 / 1.3 enchufar sub-pestañas limpiamente
+    registerSubTab(tabConfig) {
+      if (!tabConfig || !tabConfig.id) return;
+      if (!state.extraSubTabs.some(t => t.id === tabConfig.id)) {
+        state.extraSubTabs.push(tabConfig);
+      }
+      if (state.isOpen) renderCharactersView();
+    },
+    setSubTab(id) {
+      state.activeSubTab = id;
+      renderCharactersView();
+    },
+
+    // Filtros
+    setSearch(val) {
+      state.search = val || '';
+      const pos = document.getElementById('mv-vault-search-inp')?.selectionStart || state.search.length;
+      renderCharactersView();
+      const inp = document.getElementById('mv-vault-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    setOriginFilter(val) { state.originFilter = val; renderCharactersView(); },
+    setWorkFilter(val) { state.workFilter = val; renderCharactersView(); },
+
+    // Modales y acciones
+    openCreateMasterModal,
+    submitCreateMaster,
+    openPromoteModal,
+    promoteToNewMaster,
+    attachToExistingMaster,
+    openShelfCharPreview,
+    openMasterModal,
+    closeMasterModal,
+    closeAuxModals,
+    updateMasterField,
+    deleteMaster,
+    addVersion,
+    selectVersion,
+    setDefinitiveVersion,
+    deleteVersion,
+    previewVersionRating,
+    updateVersionField,
+    updateVersionWork,
+    uploadVersionPhotos,
+    addVersionPhotoUrl,
+    setVersionAvatar,
+    deleteVersionPhoto,
+    openVersionLightbox,
+    openLightbox,
+    closeLightbox,
+    stepLightbox
+  };
+
+  /* ------------------------------------------------------------------------
+   * HOOKS DE NAVEGACIÓN GLOBAL, TECLADO Y ARRANQUE
+   * ------------------------------------------------------------------------ */
+  function hookGlobalViews() {
+    [
+      'switchView', 'showHome', 'showHomeView', 'openFormatView',
+      'openOrganizersView', 'openTierListsView', '_mvGotyOpenView', 'navigateTo'
+    ].forEach(fnName => {
+      const orig = window[fnName];
+      if (typeof orig === 'function' && !orig._mvCharHooked) {
+        const wrapped = function () {
+          if (state.isOpen) closeCharactersView();
+          return orig.apply(this, arguments);
+        };
+        wrapped._mvCharHooked = true;
+        window[fnName] = wrapped;
+      }
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (state.lightbox) {
+      if (e.key === 'Escape') closeLightbox();
+      else if (e.key === 'ArrowLeft') stepLightbox(-1);
+      else if (e.key === 'ArrowRight') stepLightbox(1);
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (document.getElementById('mv-vault-promote-modal')) closeAuxModals();
+      else if (state.activeMasterId) closeMasterModal();
+    }
+  });
+
+  function init() {
+    mountNavigationAndView();
+    hookGlobalViews();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(init, 350));
+  } else {
+    setTimeout(init, 350);
+  }
+  window.addEventListener('load', () => setTimeout(init, 550));
+})();
+
+</script>
+
