@@ -16042,6 +16042,1592 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 2.2: FIX SCROLL Y BARRA DE PESTAÑAS EN FICHA DE PERSONAJE +   -->
+<!--              ORGANIZACIONES / FACCIONES + NIVELES DE PODER            -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 2.1   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. CONSTANTES, UTILIDADES Y ACCESO SEGURO A appState
+   * ------------------------------------------------------------------------ */
+  const DEFAULT_POWER_TIERS = [
+    { id: 'pt_cosmic',   name: 'Cósmico / Universal',  color: '#c084fc', desc: 'Alteración de realidad, universos o escala cósmica' },
+    { id: 'pt_planet',   name: 'Estelar / Planetario', color: '#ff5252', desc: 'Capacidad de destruir planetas o estrellas' },
+    { id: 'pt_country',  name: 'Continental / País',   color: '#ff8000', desc: 'Amenazas de escala nacional o continental' },
+    { id: 'pt_city',     name: 'Ciudad / Isla',        color: '#feca57', desc: 'Destrucción masiva de ciudades o islas' },
+    { id: 'pt_building', name: 'Edificio / Bloque',    color: '#40bcf4', desc: 'Combate sobrehumano de alto impacto urbano' },
+    { id: 'pt_street',   name: 'Callejero / Humano',   color: '#00e054', desc: 'Artes marciales, táctico, sigilo o nivel humano pico' }
+  ];
+
+  const ORG_COLORS = ['#40bcf4', '#feca57', '#ff5252', '#c084fc', '#00e054', '#ff8000', '#ec4899', '#94a3b8'];
+
+  const m22State = {
+    // Organizaciones
+    orgSearch: '',
+    activeOrgId: null,
+    orgDraftEmblem: '',
+    memberPickerSearch: '',
+    memberPickerType: 'all', // 'all' | 'character' | 'bestiary'
+
+    // Niveles de Poder
+    powerSearch: '',
+    powerTypeFilter: 'all',  // 'all' | 'character' | 'bestiary'
+    compareA: '',
+    compareB: ''
+  };
+
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function ensureVault() {
+    const st = getAppState();
+    if (!st) return null;
+    if (!st.settings || typeof st.settings !== 'object') st.settings = {};
+    if (!st.settings.charVault || typeof st.settings.charVault !== 'object') {
+      st.settings.charVault = { masters: [], evolutions: [], arsenal: [] };
+    }
+    const v = st.settings.charVault;
+    if (!Array.isArray(v.masters)) v.masters = [];
+    if (!Array.isArray(v.arsenal)) v.arsenal = [];
+    if (!Array.isArray(v.organizations)) v.organizations = [];
+    if (!v.powerScale || typeof v.powerScale !== 'object') {
+      v.powerScale = {
+        tiers: DEFAULT_POWER_TIERS.map(t => ({ ...t })),
+        entries: []
+      };
+    }
+    if (!Array.isArray(v.powerScale.tiers) || v.powerScale.tiers.length === 0) {
+      v.powerScale.tiers = DEFAULT_POWER_TIERS.map(t => ({ ...t }));
+    }
+    if (!Array.isArray(v.powerScale.entries)) v.powerScale.entries = [];
+    return v;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getMasters() {
+    return ensureVault()?.masters || [];
+  }
+
+  function getMasterById(id) {
+    return id ? (getMasters().find(m => m.id === id) || null) : null;
+  }
+
+  function getVersions(master) {
+    return (master && Array.isArray(master.versions)) ? master.versions : [];
+  }
+
+  function getDefinitiveVersion(master) {
+    const vers = getVersions(master);
+    if (!vers.length) return null;
+    return vers.find(v => v.id === master.definitiveVersionId) || vers[0];
+  }
+
+  function resolveEntity(masterId, versionId) {
+    const master = getMasterById(masterId);
+    if (!master) return null;
+    const versions = getVersions(master);
+    const version = (versionId ? versions.find(v => v.id === versionId) : null) || getDefinitiveVersion(master) || versions[0] || null;
+    const photos = Array.isArray(version?.photos) ? version.photos : [];
+    const avIdx = (version && version.avatarIdx >= 0 && version.avatarIdx < photos.length) ? version.avatarIdx : 0;
+    const avatar = photos[avIdx] || photos[0] || (window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(master) : '');
+    return {
+      master,
+      version,
+      avatar,
+      isBestiary: master.entityType === 'bestiary',
+      label: version?.label || 'Versión Base'
+    };
+  }
+
+  function compressImage(file, maxSide = 512, quality = 0.84) {
+    if (window.MVVault && typeof window.MVVault.compressImageFile === 'function') {
+      return window.MVVault.compressImageFile(file, maxSide, quality);
+    }
+    return new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/webp', quality));
+        };
+        img.onerror = () => resolve(e.target.result);
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function getEntityOrganizations(masterId, versionId = null) {
+    const vault = ensureVault();
+    if (!vault) return [];
+    return vault.organizations.filter(org =>
+      Array.isArray(org.members) && org.members.some(mem =>
+        mem.masterId === masterId && (!versionId || !mem.versionId || mem.versionId === versionId)
+      )
+    );
+  }
+
+  function getEntityPowerEntry(masterId, versionId = null) {
+    const vault = ensureVault();
+    if (!vault) return null;
+    const entries = vault.powerScale.entries;
+    let entry = versionId
+      ? entries.find(e => e.masterId === masterId && e.versionId === versionId)
+      : null;
+    if (!entry) entry = entries.find(e => e.masterId === masterId);
+    if (!entry) return null;
+    const tier = vault.powerScale.tiers.find(t => t.id === entry.tierId) || null;
+    const tierIdx = tier ? vault.powerScale.tiers.findIndex(t => t.id === tier.id) : -1;
+    const sameTier = entries.filter(e => e.tierId === entry.tierId);
+    const rankInTier = sameTier.findIndex(e => e.id === entry.id) + 1;
+    return { entry, tier, tierIdx, rankInTier, totalInTier: sameTier.length };
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. FIX SCROLL Y BARRA DE PESTAÑAS EN #mv-vault-modal + ESTILOS 2.2
+   * ------------------------------------------------------------------------ */
+  function injectM22Styles() {
+    if (document.getElementById('mv-m22-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-m22-styles';
+    style.textContent = `
+      /* FIX DEFINITIVO MODAL PERSONAJE (2.1):
+         Un solo scroll fluido y barra de Ficha/Arsenal/Galería pegajosa sin solaparse */
+      #mv-vault-modal {
+        align-items: center !important;
+      }
+      #mv-vault-modal > div {
+        display: block !important;
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+        -webkit-overflow-scrolling: touch !important;
+        max-height: 92vh !important;
+        position: relative !important;
+      }
+      #mv-vault-modal > div > .mv-hero-banner {
+        position: relative !important;
+        z-index: 2 !important;
+        overflow: hidden !important;
+      }
+      /* Carrusel de versiones: scroll horizontal limpio sin aplastarse */
+      #mv-vault-modal > div > div:has(.mv-ver-pill-card) {
+        position: relative !important;
+        z-index: 5 !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        -webkit-overflow-scrolling: touch !important;
+      }
+      /* Barra de pestañas (Ficha y Nota / Arsenal / Galería): fija arriba al scrollear */
+      #mv-vault-modal > div > div:has(.mv-dossier-tab) {
+        position: sticky !important;
+        top: 0 !important;
+        z-index: 30 !important;
+        background: #151a20 !important;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48) !important;
+        display: flex !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 0.5rem !important;
+      }
+      #mv-vault-modal > div > div:has(.mv-dossier-tab) > .inline-flex {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        max-width: 100% !important;
+        scrollbar-width: none !important;
+      }
+      #mv-vault-modal > div > div:has(.mv-dossier-tab) > .inline-flex::-webkit-scrollbar {
+        display: none !important;
+      }
+      #mv-vault-modal .mv-dossier-tab {
+        flex-shrink: 0 !important;
+        white-space: nowrap !important;
+      }
+      /* Cuerpo scrollable pasa a fluir natural dentro del scroll único del modal */
+      #mv-vault-modal > div > div:last-child:not(.mv-hero-banner) {
+        overflow: visible !important;
+        flex: none !important;
+        position: relative !important;
+        z-index: 1 !important;
+        padding-bottom: 1.75rem !important;
+      }
+
+      /* Estilos de Organizaciones y Niveles de Poder */
+      .mv-org-card {
+        background: #151a20;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px;
+        overflow: hidden;
+        transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      }
+      .mv-org-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 12px 26px rgba(0, 0, 0, 0.45);
+      }
+      .mv-pwr-band {
+        background: #151a20;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .mv-pwr-chip {
+        background: #101419;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 12px;
+        transition: border-color 0.15s ease, transform 0.15s ease;
+      }
+      .mv-pwr-chip:hover {
+        border-color: rgba(255, 255, 255, 0.25);
+        transform: translateY(-1px);
+      }
+      #mv-org-modal, #mv-org-picker-modal, #mv-pwr-modal, #mv-pwr-compare-modal {
+        backdrop-filter: blur(8px);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* Inyecta badges de Organización y Nivel de Poder + botón cerrar en barra sticky del modal personaje */
+  function enhanceOpenCharacterModal() {
+    const modal = document.getElementById('mv-vault-modal');
+    if (!modal) return;
+
+    // 1. Botón cerrar compacto en la barra sticky para comodidad al scrollear abajo
+    const tabBar = modal.querySelector('div:has(> .inline-flex .mv-dossier-tab)');
+    if (tabBar && !tabBar.querySelector('#mv-m22-sticky-close')) {
+      const closeBtn = document.createElement('button');
+      closeBtn.id = 'mv-m22-sticky-close';
+      closeBtn.type = 'button';
+      closeBtn.title = 'Cerrar ficha';
+      closeBtn.className = 'w-7 h-7 rounded-lg bg-white/[0.06] hover:bg-white/[0.16] text-[#9ab] hover:text-white flex items-center justify-center text-xs ml-auto sm:ml-0 flex-shrink-0';
+      closeBtn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+      closeBtn.onclick = () => window.MVArsenal?.closeMasterModal();
+      tabBar.appendChild(closeBtn);
+    }
+
+    // 2. Identificar personaje/versión activos e inyectar badges de Facciones y Escala de Poder
+    if (modal.querySelector('#mv-m22-dossier-badges')) return;
+    const delBtn = modal.querySelector('button[onclick*="MVArsenal.deleteMaster("]');
+    const mMatch = (delBtn?.getAttribute('onclick') || '').match(/deleteMaster\(['"]([^'"]+)['"]\)/);
+    if (!mMatch) return;
+    const masterId = mMatch[1];
+
+    const activeVerBtn = modal.querySelector('.mv-ver-pill-card.is-active');
+    const vMatch = (activeVerBtn?.getAttribute('onclick') || '').match(/selectVersion\(['"]([^'"]+)['"]\)/);
+    const versionId = vMatch ? vMatch[1] : null;
+
+    const orgs = getEntityOrganizations(masterId, versionId);
+    const pwr = getEntityPowerEntry(masterId, versionId);
+    if (!orgs.length && !pwr) return;
+
+    const hero = modal.querySelector('.mv-hero-banner');
+    if (!hero) return;
+
+    const strip = document.createElement('div');
+    strip.id = 'mv-m22-dossier-badges';
+    strip.className = 'relative z-10 px-4 sm:px-6 pb-3 -mt-1 flex flex-wrap items-center gap-1.5';
+    strip.innerHTML = `
+      ${pwr && pwr.tier ? `
+        <button type="button" onclick="window.MVFactionsPower.jumpToPowerTab()"
+                class="px-2 py-0.5 rounded-lg bg-black/65 border text-[10px] font-extrabold inline-flex items-center gap-1 hover:brightness-110"
+                style="color:${pwr.tier.color}; border-color:${pwr.tier.color}55;">
+          <i class="fa-solid fa-ranking-star text-[8.5px]"></i>
+          <span>Poder: ${esc(pwr.tier.name)} (#${pwr.rankInTier})</span>
+        </button>
+      ` : ''}
+      ${orgs.map(o => `
+        <button type="button" onclick="window.MVFactionsPower.jumpToOrg('${o.id}')"
+                class="px-2 py-0.5 rounded-lg bg-black/65 border text-[10px] font-extrabold inline-flex items-center gap-1 hover:brightness-110"
+                style="color:${o.color || '#40bcf4'}; border-color:${(o.color || '#40bcf4')}55;">
+          <i class="fa-solid fa-people-group text-[8.5px]"></i>
+          <span>${esc(o.name)}</span>
+        </button>
+      `).join('')}
+    `;
+    hero.appendChild(strip);
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. SUB-PESTAÑA 1: ORGANIZACIONES / FACCIONES
+   * ------------------------------------------------------------------------ */
+  function renderOrganizationsSubTab(host) {
+    const vault = ensureVault();
+    if (!host || !vault) return;
+
+    const all = vault.organizations;
+    const q = m22State.orgSearch.trim().toLowerCase();
+    const filtered = all.filter(o => {
+      if (!q) return true;
+      const memberNames = (o.members || []).map(mem => getMasterById(mem.masterId)?.name || '').join(' ');
+      return `${o.name} ${o.motto || ''} ${memberNames}`.toLowerCase().includes(q);
+    });
+
+    host.innerHTML = `
+      <div class="space-y-4 pt-2">
+        <!-- Cabecera -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-people-group text-[#40bcf4]"></i>
+                <span>Organizaciones y Facciones</span>
+              </h1>
+              <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${all.length}</span>
+            </div>
+            <p class="text-xs text-[#8c9baa] mt-1">
+              Arma facciones canon o gremios crossover con líder, emblema y roles — listos para combatir en Escuadrones en la Arena VS.
+            </p>
+          </div>
+
+          <button type="button" onclick="window.MVFactionsPower.openCreateOrgModal()"
+                  class="h-10 px-4 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg flex-shrink-0">
+            <i class="fa-solid fa-plus"></i>
+            <span>Nueva Organización</span>
+          </button>
+        </div>
+
+        <!-- Buscador -->
+        <div class="relative">
+          <i class="fa-solid fa-magnifying-glass text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input id="mv-org-search-inp" type="text" value="${esc(m22State.orgSearch)}"
+                 placeholder="Buscar organización, lema o integrante..."
+                 oninput="window.MVFactionsPower.setOrgSearch(this.value)"
+                 class="w-full h-9 pl-9 pr-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#40bcf4]" />
+        </div>
+
+        <!-- Lista de Organizaciones -->
+        ${filtered.length === 0 ? `
+          <div class="py-14 px-4 text-center rounded-2xl bg-[#181d23]/70 border border-dashed border-white/15 space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-[#40bcf4]/12 border border-[#40bcf4]/30 text-[#40bcf4] mx-auto flex items-center justify-center text-lg">
+              <i class="fa-solid fa-people-group"></i>
+            </div>
+            <div class="space-y-1">
+              <h3 class="text-sm font-extrabold text-white">
+                ${all.length === 0 ? 'Aún no has creado ninguna organización' : 'Sin coincidencias con esa búsqueda'}
+              </h3>
+              <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+                Crea escuadrones propios, ligas de villanos o facciones de tus sagas favoritas mezclando Personajes y Bestiario.
+              </p>
+            </div>
+            <button type="button" onclick="window.MVFactionsPower.openCreateOrgModal()"
+                    class="px-4 py-2 rounded-xl bg-[#40bcf4] text-black font-extrabold text-xs">
+              <i class="fa-solid fa-plus mr-1"></i>Crear primera organización
+            </button>
+          </div>
+        ` : `
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            ${filtered.map(org => renderOrgCardHTML(org)).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderOrgCardHTML(org) {
+    const col = org.color || '#40bcf4';
+    const members = (org.members || []).map(mem => ({
+      ...mem,
+      ent: resolveEntity(mem.masterId, mem.versionId)
+    })).filter(m => m.ent);
+
+    const leader = members.find(m => m.id === org.leaderMemberId) || null;
+
+    return `
+      <div onclick="window.MVFactionsPower.openOrgDetail('${org.id}')"
+           class="mv-org-card cursor-pointer flex flex-col"
+           style="border-top: 3px solid ${col};">
+        <div class="p-4 flex items-start gap-3.5">
+          <!-- Emblema -->
+          <div class="w-14 h-14 rounded-xl overflow-hidden bg-[#0e1217] border flex items-center justify-center flex-shrink-0"
+               style="border-color:${col}55;">
+            ${org.emblem
+              ? `<img src="${org.emblem}" class="w-full h-full object-cover" />`
+              : `<i class="fa-solid fa-shield-halved text-xl" style="color:${col}"></i>`}
+          </div>
+
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-black text-white truncate">${esc(org.name)}</h3>
+              <span class="px-2 py-0.5 rounded-full bg-white/[0.06] text-[10px] font-extrabold text-[#dce4ec] flex-shrink-0">
+                ${members.length} ${members.length === 1 ? 'miembro' : 'miembros'}
+              </span>
+            </div>
+            ${org.motto ? `<p class="text-[11px] text-[#8c9baa] line-clamp-2 mt-0.5">${esc(org.motto)}</p>` : ''}
+            ${leader ? `
+              <div class="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#feca57]/12 border border-[#feca57]/35 text-[#feca57] text-[10px] font-extrabold">
+                <i class="fa-solid fa-crown text-[8.5px]"></i>
+                <span class="truncate max-w-[165px]">Líder: ${esc(leader.ent.master.name)}</span>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+
+        <!-- Tira de retratos de miembros -->
+        <div class="px-4 py-2.5 bg-[#101419] border-t border-white/[0.06] flex items-center justify-between gap-2">
+          ${members.length === 0 ? `
+            <span class="text-[10.5px] text-[#6e7d8c]">Sin miembros asignados todavía</span>
+          ` : `
+            <div class="flex items-center -space-x-2 overflow-hidden">
+              ${members.slice(0, 7).map(m => `
+                <div title="${esc(m.ent.master.name)} (${esc(m.ent.label)})"
+                     class="w-8 h-8 rounded-full overflow-hidden border-2 border-[#101419] bg-[#1b222c] flex items-center justify-center flex-shrink-0">
+                  ${m.ent.avatar
+                    ? `<img src="${m.ent.avatar}" class="w-full h-full object-cover" />`
+                    : `<i class="fa-solid ${m.ent.isBestiary ? 'fa-dragon' : 'fa-user'} text-[10px] text-[#6e7d8c]"></i>`}
+                </div>
+              `).join('')}
+              ${members.length > 7 ? `<span class="pl-3 text-[10.5px] font-extrabold text-[#9ab]">+${members.length - 7}</span>` : ''}
+            </div>
+          `}
+          <span class="text-[10.5px] font-bold flex-shrink-0" style="color:${col}">Abrir →</span>
+        </div>
+      </div>
+    `;
+  }
+
+  /* Modal crear organización rápido */
+  function openCreateOrgModal() {
+    document.getElementById('mv-org-modal')?.remove();
+    m22State.orgDraftEmblem = '';
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-org-modal';
+    modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/12 shadow-2xl overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-people-group text-[#40bcf4]"></i>
+            <span>Nueva Organización / Facción</span>
+          </h3>
+          <button type="button" onclick="document.getElementById('mv-org-modal')?.remove()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#9ab] flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <form onsubmit="window.MVFactionsPower.submitCreateOrg(event)" class="p-5 space-y-3.5">
+          <div class="flex items-center gap-3">
+            <div id="mv-org-emb-prev" class="w-16 h-16 rounded-xl bg-[#101418] border border-white/15 overflow-hidden flex items-center justify-center flex-shrink-0">
+              <i class="fa-solid fa-shield-halved text-xl text-[#40bcf4]"></i>
+            </div>
+            <div class="flex-1 space-y-1.5">
+              <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] text-black text-[11px] font-extrabold inline-flex items-center gap-1.5">
+                <i class="fa-solid fa-image"></i><span>Subir emblema</span>
+                <input type="file" accept="image/*" onchange="window.MVFactionsPower.uploadOrgDraftEmblem(event)" class="hidden" />
+              </label>
+              <input type="url" placeholder="O pega enlace del emblema..."
+                     onchange="window.MVFactionsPower.setOrgDraftEmblemUrl(this.value)"
+                     class="w-full h-8 px-2.5 rounded-lg bg-[#12161a] border border-white/10 text-white text-[11px] focus:outline-none" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre *</label>
+            <input id="mv-co-name" type="text" required placeholder="Ej: Akatsuki, Escuadrón Cazadores, Liga Oscura..."
+                   class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Lema / Descripción</label>
+            <input id="mv-co-motto" type="text" placeholder="Ej: Grupo táctico multiversal de élite..."
+                   class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1.5">Color temático</label>
+            <div class="flex items-center gap-2">
+              <input id="mv-co-color" type="hidden" value="#40bcf4" />
+              ${ORG_COLORS.map((c, i) => `
+                <button type="button" onclick="document.getElementById('mv-co-color').value='${c}'; this.parentElement.querySelectorAll('button').forEach(b=>b.style.outline='none'); this.style.outline='2px solid #fff';"
+                        class="w-6 h-6 rounded-full" style="background:${c}; ${i === 0 ? 'outline:2px solid #fff;' : ''}"></button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="document.getElementById('mv-org-modal')?.remove()"
+                    class="h-9 px-3.5 rounded-xl bg-white/[0.06] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="submit"
+                    class="h-9 px-4 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black text-xs font-extrabold">Crear y añadir miembros</button>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    setTimeout(() => document.getElementById('mv-co-name')?.focus(), 40);
+  }
+
+  /* Modal detalle y gestión de miembros de la Organización */
+  function openOrgDetail(orgId) {
+    m22State.activeOrgId = orgId;
+    renderOrgDetailModal();
+  }
+
+  function closeOrgDetail() {
+    m22State.activeOrgId = null;
+    document.getElementById('mv-org-modal')?.remove();
+  }
+
+  function renderOrgDetailModal() {
+    const vault = ensureVault();
+    const org = vault?.organizations?.find(o => o.id === m22State.activeOrgId);
+    if (!org) { closeOrgDetail(); return; }
+
+    const col = org.color || '#40bcf4';
+    const members = (org.members || []).map(mem => ({
+      ...mem,
+      ent: resolveEntity(mem.masterId, mem.versionId)
+    })).filter(m => m.ent);
+
+    let modal = document.getElementById('mv-org-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-org-modal';
+      modal.className = 'fixed inset-0 z-[70] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeOrgDetail(); };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-3xl max-h-[92vh] bg-[#151a20] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-y-auto">
+        <!-- Cabecera -->
+        <div class="p-4 sm:p-5 bg-[#101419] border-b border-white/[0.08]" style="border-top: 3px solid ${col};">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3.5 min-w-0 flex-1">
+              <label title="Cambiar emblema" class="relative w-16 h-16 rounded-xl overflow-hidden bg-[#181e26] border flex items-center justify-center flex-shrink-0 cursor-pointer group"
+                     style="border-color:${col}66;">
+                ${org.emblem ? `<img src="${org.emblem}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-shield-halved text-2xl" style="color:${col}"></i>`}
+                <span class="absolute inset-0 bg-black/65 text-white text-[9px] font-bold flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">Cambiar</span>
+                <input type="file" accept="image/*" onchange="window.MVFactionsPower.uploadOrgEmblem(event, '${org.id}')" class="hidden" />
+              </label>
+
+              <div class="flex-1 min-w-0 space-y-1">
+                <input type="text" value="${esc(org.name)}"
+                       onchange="window.MVFactionsPower.updateOrgField('${org.id}', 'name', this.value)"
+                       class="w-full bg-transparent hover:bg-white/[0.05] focus:bg-[#181e26] text-lg sm:text-xl font-black text-white rounded-lg px-1.5 -ml-1.5 focus:outline-none" />
+                <input type="text" value="${esc(org.motto || '')}" placeholder="Agregar lema o descripción de la facción..."
+                       onchange="window.MVFactionsPower.updateOrgField('${org.id}', 'motto', this.value)"
+                       class="w-full bg-transparent hover:bg-white/[0.05] focus:bg-[#181e26] text-xs text-[#9ab] placeholder:text-[#5d6b79] rounded-lg px-1.5 -ml-1.5 focus:outline-none" />
+                <div class="flex items-center gap-1.5 pt-1">
+                  ${ORG_COLORS.map(c => `
+                    <button type="button" onclick="window.MVFactionsPower.updateOrgField('${org.id}', 'color', '${c}')"
+                            class="w-4 h-4 rounded-full" style="background:${c}; ${c === col ? 'outline:2px solid #fff; outline-offset:1px;' : ''}"></button>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 flex-shrink-0">
+              <button type="button" onclick="window.MVFactionsPower.deleteOrg('${org.id}')" title="Eliminar organización"
+                      class="w-8 h-8 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 flex items-center justify-center">
+                <i class="fa-solid fa-trash-can text-xs"></i>
+              </button>
+              <button type="button" onclick="window.MVFactionsPower.closeOrgDetail()"
+                      class="w-8 h-8 rounded-lg bg-white/[0.07] hover:bg-white/[0.16] text-white flex items-center justify-center">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Miembros -->
+        <div class="p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab]">
+                Integrantes del Escuadrón / Facción (${members.length})
+              </h4>
+              <p class="text-[11px] text-[#7c8a99]">Puedes elegir la versión exacta de cada miembro, asignarle rol y coronar un Líder.</p>
+            </div>
+            <button type="button" onclick="window.MVFactionsPower.openOrgMemberPicker('${org.id}')"
+                    class="h-9 px-3.5 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black text-xs font-extrabold flex items-center gap-1.5">
+              <i class="fa-solid fa-user-plus"></i><span>Añadir miembros</span>
+            </button>
+          </div>
+
+          ${members.length === 0 ? `
+            <div class="py-10 text-center rounded-2xl bg-[#101419] border border-dashed border-white/12 space-y-2">
+              <p class="text-xs text-[#8c9baa]">Todavía no hay miembros en <strong>${esc(org.name)}</strong>.</p>
+              <button type="button" onclick="window.MVFactionsPower.openOrgMemberPicker('${org.id}')"
+                      class="px-3.5 py-1.5 rounded-lg bg-[#40bcf4] text-black text-xs font-extrabold">
+                + Reclutar desde Bóveda
+              </button>
+            </div>
+          ` : `
+            <div class="space-y-2">
+              ${members.map(m => {
+                const isLeader = org.leaderMemberId === m.id;
+                const vers = getVersions(m.ent.master);
+                return `
+                  <div class="p-2.5 rounded-xl bg-[#101419] border ${isLeader ? 'border-[#feca57]/50' : 'border-white/[0.08]'} flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <div class="flex items-center gap-2.5 flex-1 min-w-0">
+                      <div onclick="window.MVArsenal?.openMasterModal('${m.masterId}', '${m.versionId || ''}')"
+                           class="w-11 h-14 rounded-lg overflow-hidden bg-[#181e26] border border-white/10 flex items-center justify-center flex-shrink-0 cursor-pointer">
+                        ${m.ent.avatar ? `<img src="${m.ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${m.ent.isBestiary ? 'fa-dragon' : 'fa-user'} text-[#53606e]"></i>`}
+                      </div>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="flex items-center gap-1.5">
+                          ${isLeader ? `<i class="fa-solid fa-crown text-[#feca57] text-[10px]"></i>` : ''}
+                          <span class="text-xs font-extrabold text-white truncate">${esc(m.ent.master.name)}</span>
+                          ${m.ent.isBestiary ? `<span class="px-1.5 py-0.2 rounded bg-[#ff8000]/20 text-[#ff8000] text-[9px] font-bold">Bestiario</span>` : ''}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          ${vers.length > 1 ? `
+                            <select onchange="window.MVFactionsPower.updateOrgMember('${org.id}', '${m.id}', 'versionId', this.value)"
+                                    class="h-7 px-2 rounded-lg bg-[#181e26] border border-white/10 text-[#cbd5e1] text-[10.5px] font-semibold focus:outline-none max-w-[165px]">
+                              ${vers.map(v => `<option value="${esc(v.id)}" ${m.versionId === v.id ? 'selected' : ''}>${esc(v.label || 'Base')}</option>`).join('')}
+                            </select>
+                          ` : `<span class="text-[10.5px] text-[#8c9baa]">${esc(m.ent.label)}</span>`}
+                          <input type="text" value="${esc(m.role || '')}" placeholder="Rol (Estratega, Tanque, Apoyo...)"
+                                 onchange="window.MVFactionsPower.updateOrgMember('${org.id}', '${m.id}', 'role', this.value)"
+                                 class="h-7 px-2 rounded-lg bg-[#181e26] border border-white/10 text-white text-[10.5px] focus:outline-none focus:border-[#40bcf4] flex-1 min-w-[130px]" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="flex items-center justify-end gap-1.5 flex-shrink-0">
+                      <button type="button" onclick="window.MVFactionsPower.setOrgLeader('${org.id}', '${m.id}')"
+                              title="${isLeader ? 'Quitar como líder' : 'Nombrar líder'}"
+                              class="h-7 px-2 rounded-lg text-[10px] font-extrabold border transition-colors ${
+                                isLeader
+                                  ? 'bg-[#feca57] text-black border-[#feca57]'
+                                  : 'bg-white/[0.05] hover:bg-[#feca57]/20 text-[#feca57] border-[#feca57]/30'
+                              }">
+                        <i class="fa-solid fa-crown mr-0.5"></i>${isLeader ? 'Líder' : 'Hacer líder'}
+                      </button>
+                      <button type="button" onclick="window.MVFactionsPower.removeOrgMember('${org.id}', '${m.id}')"
+                              class="w-7 h-7 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs flex items-center justify-center">
+                        <i class="fa-solid fa-xmark"></i>
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  /* Selector para reclutar miembros a la Organización */
+  function openOrgMemberPicker(orgId) {
+    m22State.memberPickerSearch = '';
+    m22State.memberPickerType = 'all';
+    renderOrgMemberPickerModal(orgId);
+  }
+
+  function renderOrgMemberPickerModal(orgId) {
+    const vault = ensureVault();
+    const org = vault?.organizations?.find(o => o.id === orgId);
+    if (!org) return;
+
+    const q = m22State.memberPickerSearch.trim().toLowerCase();
+    const existingIds = new Set((org.members || []).map(m => m.masterId));
+    const list = getMasters().filter(m => {
+      const isB = m.entityType === 'bestiary';
+      if (m22State.memberPickerType === 'character' && isB) return false;
+      if (m22State.memberPickerType === 'bestiary' && !isB) return false;
+      if (q && !`${m.name} ${m.alias || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    }).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+    let modal = document.getElementById('mv-org-picker-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-org-picker-modal';
+      modal.className = 'fixed inset-0 z-[75] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-2xl max-h-[86vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between flex-shrink-0">
+          <h3 class="text-sm font-black text-white">Reclutar para "${esc(org.name)}"</h3>
+          <button type="button" onclick="document.getElementById('mv-org-picker-modal')?.remove()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c]/70 border-b border-white/[0.06] flex flex-wrap items-center gap-2 flex-shrink-0">
+          <input id="mv-org-pick-inp" type="text" value="${esc(m22State.memberPickerSearch)}" placeholder="Buscar personaje o bestiario..."
+                 oninput="window.MVFactionsPower.setOrgPickerSearch('${org.id}', this.value)"
+                 class="flex-1 min-w-[160px] h-9 px-3 rounded-xl bg-[#101418] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+          <div class="inline-flex bg-[#101418] p-1 rounded-xl border border-white/[0.08]">
+            ${[
+              { id: 'all', label: 'Todos' },
+              { id: 'character', label: 'Personajes' },
+              { id: 'bestiary', label: 'Bestiario' }
+            ].map(t => `
+              <button type="button" onclick="window.MVFactionsPower.setOrgPickerType('${org.id}', '${t.id}')"
+                      class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${m22State.memberPickerType === t.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa]'}">${t.label}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4">
+          ${list.length === 0 ? `
+            <div class="py-10 text-center text-xs text-[#8c9baa]">No hay personajes o bestiario disponibles con ese filtro.</div>
+          ` : `
+            <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+              ${list.map(m => {
+                const ent = resolveEntity(m.id, null);
+                const added = existingIds.has(m.id);
+                return `
+                  <div onclick="window.MVFactionsPower.toggleOrgMember('${org.id}', '${m.id}')"
+                       class="relative rounded-xl overflow-hidden border-2 cursor-pointer transition-all bg-[#12161a] ${
+                         added ? 'border-[#00e054] ring-2 ring-[#00e054]/25' : 'border-white/10 hover:border-white/30'
+                       }">
+                    <div class="aspect-[4/5] bg-[#0e1115] flex items-center justify-center overflow-hidden">
+                      ${ent?.avatar ? `<img src="${ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${ent?.isBestiary ? 'fa-dragon' : 'fa-user'} text-xl text-[#465362]"></i>`}
+                    </div>
+                    <span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black border ${
+                      added ? 'bg-[#00e054] text-black border-[#00e054]' : 'bg-black/70 text-transparent border-white/30'
+                    }">✓</span>
+                    <div class="p-1.5">
+                      <div class="text-[10.5px] font-extrabold text-white truncate">${esc(m.name)}</div>
+                      <div class="text-[9px] text-[#8c9baa] truncate">${ent?.isBestiary ? 'Bestiario' : esc(ent?.label || '')}</div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex justify-end flex-shrink-0">
+          <button type="button" onclick="document.getElementById('mv-org-picker-modal')?.remove()"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. SUB-PESTAÑA 2: NIVELES DE PODER COMPARATIVOS (REGISTRO PERMANENTE)
+   * ------------------------------------------------------------------------ */
+  function renderPowerScaleSubTab(host) {
+    const vault = ensureVault();
+    if (!host || !vault) return;
+
+    const { tiers, entries } = vault.powerScale;
+    const q = m22State.powerSearch.trim().toLowerCase();
+
+    // Filtrar entradas válidas (maestro aún existe)
+    const validEntries = entries.filter(e => !!getMasterById(e.masterId));
+
+    host.innerHTML = `
+      <div class="space-y-4 pt-2">
+        <!-- Cabecera -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-ranking-star text-[#ff5252]"></i>
+                <span>Niveles de Poder Comparativos</span>
+              </h1>
+              <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${validEntries.length} registrados</span>
+            </div>
+            <p class="text-xs text-[#8c9baa] mt-1">
+              Registro permanente para clasificar y ordenar personajes, versiones y monstruos de mayor a menor poder con notas de hazañas.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+            <button type="button" onclick="window.MVFactionsPower.openPowerComparator()"
+                    class="h-9 px-3.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/12 text-white font-extrabold text-xs flex items-center gap-1.5">
+              <i class="fa-solid fa-scale-balanced text-[#feca57]"></i><span>Comparar 1 a 1</span>
+            </button>
+            <button type="button" onclick="window.MVFactionsPower.openTierModal()"
+                    class="h-9 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-[#dce4ec] font-bold text-xs flex items-center gap-1.5">
+              <i class="fa-solid fa-layer-group text-[#40bcf4]"></i><span>+ Escalón</span>
+            </button>
+            <button type="button" onclick="window.MVFactionsPower.openPowerEntryModal()"
+                    class="h-9 px-4 rounded-xl bg-[#ff5252] hover:brightness-105 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-lg">
+              <i class="fa-solid fa-plus"></i><span>Registrar Personaje</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Filtros rápidos -->
+        <div class="flex flex-col sm:flex-row gap-2">
+          <div class="relative flex-1">
+            <i class="fa-solid fa-magnifying-glass text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input id="mv-pwr-search-inp" type="text" value="${esc(m22State.powerSearch)}"
+                   placeholder="Buscar personaje, versión o nota de hazaña..."
+                   oninput="window.MVFactionsPower.setPowerSearch(this.value)"
+                   class="w-full h-9 pl-9 pr-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#ff5252]" />
+          </div>
+          <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08] self-start sm:self-auto">
+            ${[
+              { id: 'all', label: 'Todos' },
+              { id: 'character', label: 'Personajes' },
+              { id: 'bestiary', label: 'Bestiario' }
+            ].map(f => `
+              <button type="button" onclick="window.MVFactionsPower.setPowerTypeFilter('${f.id}')"
+                      class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${m22State.powerTypeFilter === f.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">${f.label}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- Escalones de poder (de mayor a menor) -->
+        <div class="space-y-3">
+          ${tiers.map((tier, tIdx) => {
+            const tierAll = validEntries.filter(e => e.tierId === tier.id);
+            const tierVisible = tierAll.filter(e => {
+              const ent = resolveEntity(e.masterId, e.versionId);
+              if (!ent) return false;
+              if (m22State.powerTypeFilter === 'character' && ent.isBestiary) return false;
+              if (m22State.powerTypeFilter === 'bestiary' && !ent.isBestiary) return false;
+              if (q && !`${ent.master.name} ${ent.label} ${e.note || ''}`.toLowerCase().includes(q)) return false;
+              return true;
+            });
+
+            return `
+              <div class="mv-pwr-band" style="border-left: 4px solid ${tier.color};">
+                <!-- Barra superior del escalón -->
+                <div class="px-3.5 py-2.5 bg-[#101419] border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-black text-black flex-shrink-0" style="background:${tier.color};">
+                      N${tiers.length - tIdx}
+                    </span>
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2">
+                        <h3 class="text-xs sm:text-sm font-black text-white truncate">${esc(tier.name)}</h3>
+                        <span class="text-[10.5px] font-bold text-[#8c9baa]">(${tierAll.length})</span>
+                      </div>
+                      ${tier.desc ? `<p class="text-[10.5px] text-[#7c8a99] truncate">${esc(tier.desc)}</p>` : ''}
+                    </div>
+                  </div>
+
+                  <div class="flex items-center gap-1 flex-shrink-0">
+                    <button type="button" onclick="window.MVFactionsPower.openPowerEntryModal(null, '${tier.id}')"
+                            class="h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.15] text-white text-[10.5px] font-bold">
+                      + Añadir
+                    </button>
+                    <button type="button" onclick="window.MVFactionsPower.moveTier('${tier.id}', -1)" ${tIdx === 0 ? 'disabled' : ''} title="Subir escalón"
+                            class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.12] disabled:opacity-30 text-[#9ab] text-[10px]">
+                      <i class="fa-solid fa-chevron-up"></i>
+                    </button>
+                    <button type="button" onclick="window.MVFactionsPower.moveTier('${tier.id}', 1)" ${tIdx === tiers.length - 1 ? 'disabled' : ''} title="Bajar escalón"
+                            class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.12] disabled:opacity-30 text-[#9ab] text-[10px]">
+                      <i class="fa-solid fa-chevron-down"></i>
+                    </button>
+                    <button type="button" onclick="window.MVFactionsPower.openTierModal('${tier.id}')" title="Editar escalón"
+                            class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.12] text-[#9ab] text-[10px]">
+                      <i class="fa-solid fa-pen"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Personajes registrados en este escalón (ordenados #1 = más fuerte del escalón) -->
+                <div class="p-3">
+                  ${tierVisible.length === 0 ? `
+                    <div class="py-3 text-center text-[11px] text-[#5e6c7b]">
+                      ${tierAll.length === 0 ? 'Sin personajes en este escalón todavía.' : 'Ninguno coincide con el filtro actual.'}
+                    </div>
+                  ` : `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                      ${tierVisible.map(entry => {
+                        const ent = resolveEntity(entry.masterId, entry.versionId);
+                        const rankPos = tierAll.findIndex(x => x.id === entry.id);
+                        return `
+                          <div class="mv-pwr-chip p-2 flex items-center gap-2.5">
+                            <div onclick="window.MVArsenal?.openMasterModal('${entry.masterId}', '${entry.versionId || ''}')"
+                                 class="relative w-12 h-14 rounded-lg overflow-hidden bg-[#181e26] border border-white/10 flex items-center justify-center flex-shrink-0 cursor-pointer">
+                              ${ent.avatar ? `<img src="${ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${ent.isBestiary ? 'fa-dragon' : 'fa-user'} text-[#465362]"></i>`}
+                              <span class="absolute top-0.5 left-0.5 px-1 rounded bg-black/85 text-[9px] font-black" style="color:${tier.color};">#${rankPos + 1}</span>
+                            </div>
+
+                            <div class="flex-1 min-w-0">
+                              <div class="text-xs font-extrabold text-white truncate">${esc(ent.master.name)}</div>
+                              <div class="text-[10px] text-[#9ab] truncate">${esc(ent.label)}</div>
+                              ${entry.note ? `<p class="text-[9.5px] text-[#7c8a99] truncate mt-0.5" title="${esc(entry.note)}">${esc(entry.note)}</p>` : ''}
+
+                              <!-- Controles rápidos de orden relativo -->
+                              <div class="flex items-center gap-1 mt-1.5">
+                                <button type="button" onclick="window.MVFactionsPower.shiftEntryInTier('${entry.id}', -1)" ${rankPos === 0 ? 'disabled' : ''} title="Más fuerte (subir puesto)"
+                                        class="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.15] disabled:opacity-25 text-[#cbd5e1] text-[9px]">◀</button>
+                                <button type="button" onclick="window.MVFactionsPower.shiftEntryInTier('${entry.id}', 1)" ${rankPos === tierAll.length - 1 ? 'disabled' : ''} title="Bajar puesto en este escalón"
+                                        class="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.15] disabled:opacity-25 text-[#cbd5e1] text-[9px]">▶</button>
+                                <button type="button" onclick="window.MVFactionsPower.moveEntryTier('${entry.id}', -1)" ${tIdx === 0 ? 'disabled' : ''} title="Subir al escalón superior"
+                                        class="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-[#00e054]/25 disabled:opacity-25 text-[#00e054] text-[9px]">▲</button>
+                                <button type="button" onclick="window.MVFactionsPower.moveEntryTier('${entry.id}', 1)" ${tIdx === tiers.length - 1 ? 'disabled' : ''} title="Bajar al escalón inferior"
+                                        class="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-[#ff5252]/25 disabled:opacity-25 text-[#ff5252] text-[9px]">▼</button>
+                                <button type="button" onclick="window.MVFactionsPower.openPowerEntryModal('${entry.id}')" title="Editar nota o versión"
+                                        class="ml-auto px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.15] text-[#9ab] hover:text-white text-[9px]">
+                                  <i class="fa-solid fa-pen"></i>
+                                </button>
+                                <button type="button" onclick="window.MVFactionsPower.deletePowerEntry('${entry.id}')" title="Quitar del registro"
+                                        class="px-1.5 py-0.5 rounded bg-red-500/12 hover:bg-red-500/30 text-red-300 text-[9px]">✕</button>
+                              </div>
+                            </div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  /* Modal Crear / Editar Escalón de Poder */
+  function openTierModal(tierId = null) {
+    document.getElementById('mv-pwr-modal')?.remove();
+    const vault = ensureVault();
+    const tier = tierId ? vault?.powerScale?.tiers?.find(t => t.id === tierId) : null;
+    const isEdit = !!tier;
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-pwr-modal';
+    modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/12 shadow-2xl overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">${isEdit ? 'Editar Escalón de Poder' : 'Nuevo Escalón de Poder'}</h3>
+          <button type="button" onclick="document.getElementById('mv-pwr-modal')?.remove()" class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <form onsubmit="window.MVFactionsPower.submitTierForm(event, '${tier ? tier.id : ''}')" class="p-5 space-y-3.5">
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre del escalón *</label>
+            <input id="mv-pt-name" type="text" required value="${esc(tier?.name || '')}" placeholder="Ej: Multiversal, Nivel Montaña, Rango S..."
+                   class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#ff5252]" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Descripción / Criterio (opcional)</label>
+            <input id="mv-pt-desc" type="text" value="${esc(tier?.desc || '')}" placeholder="Qué hazañas definen este nivel..."
+                   class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1.5">Color</label>
+            <div class="flex items-center gap-2">
+              <input id="mv-pt-color" type="hidden" value="${esc(tier?.color || '#40bcf4')}" />
+              ${ORG_COLORS.map(c => `
+                <button type="button" onclick="document.getElementById('mv-pt-color').value='${c}'; this.parentElement.querySelectorAll('button').forEach(b=>b.style.outline='none'); this.style.outline='2px solid #fff';"
+                        class="w-6 h-6 rounded-full" style="background:${c}; ${(tier?.color || '#40bcf4') === c ? 'outline:2px solid #fff;' : ''}"></button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="pt-2 flex items-center justify-between gap-2">
+            ${isEdit && vault.powerScale.tiers.length > 1 ? `
+              <button type="button" onclick="window.MVFactionsPower.deleteTier('${tier.id}')"
+                      class="h-9 px-3 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs font-bold">Eliminar</button>
+            ` : '<span></span>'}
+            <div class="flex gap-2">
+              <button type="button" onclick="document.getElementById('mv-pwr-modal')?.remove()" class="h-9 px-3 rounded-xl bg-white/[0.06] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+              <button type="submit" class="h-9 px-4 rounded-xl bg-[#ff5252] text-white text-xs font-extrabold">Guardar</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    setTimeout(() => document.getElementById('mv-pt-name')?.focus(), 40);
+  }
+
+  /* Modal Registrar / Editar Personaje en Niveles de Poder */
+  function openPowerEntryModal(entryId = null, presetTierId = null) {
+    document.getElementById('mv-pwr-modal')?.remove();
+    const vault = ensureVault();
+    if (!vault) return;
+    const masters = getMasters().slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    if (!masters.length) {
+      toast('Primero crea algún Personaje o entrada de Bestiario en tu Bóveda', 'info');
+      return;
+    }
+
+    const entry = entryId ? vault.powerScale.entries.find(e => e.id === entryId) : null;
+    const selMasterId = entry ? entry.masterId : masters[0].id;
+    const selMaster = getMasterById(selMasterId) || masters[0];
+    const vers = getVersions(selMaster);
+    const selVerId = entry ? entry.versionId : (getDefinitiveVersion(selMaster)?.id || vers[0]?.id || '');
+    const selTierId = entry ? entry.tierId : (presetTierId || vault.powerScale.tiers[0]?.id || '');
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-pwr-modal';
+    modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/12 shadow-2xl overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-ranking-star text-[#ff5252]"></i>
+            <span>${entry ? 'Editar Registro de Poder' : 'Registrar Nivel de Poder'}</span>
+          </h3>
+          <button type="button" onclick="document.getElementById('mv-pwr-modal')?.remove()" class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <form onsubmit="window.MVFactionsPower.submitPowerEntry(event, '${entry ? entry.id : ''}')" class="p-5 space-y-3.5">
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Personaje o Bestiario *</label>
+            <select id="mv-pe-master" onchange="window.MVFactionsPower.refreshPowerEntryVersions(this.value)"
+                    class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#ff5252]">
+              ${masters.map(m => `
+                <option value="${esc(m.id)}" ${m.id === selMasterId ? 'selected' : ''}>
+                  ${m.entityType === 'bestiary' ? '🐉' : '👤'} ${esc(m.name)}
+                </option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Versión / Fase específica</label>
+            <select id="mv-pe-ver" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-semibold focus:outline-none">
+              ${vers.map(v => `<option value="${esc(v.id)}" ${v.id === selVerId ? 'selected' : ''}>${esc(v.label || 'Versión Base')} ${v.year ? `(${esc(v.year)})` : ''}</option>`).join('')}
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Escalón de Poder</label>
+            <select id="mv-pe-tier" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#ff5252]">
+              ${vault.powerScale.tiers.map(t => `<option value="${esc(t.id)}" ${t.id === selTierId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nota comparativa / Hazaña de referencia</label>
+            <textarea id="mv-pe-note" rows="2" placeholder="Ej: Supera a X por velocidad y hax; destruyó tal ciudad en el arco final..."
+                      class="w-full p-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none resize-none">${esc(entry?.note || '')}</textarea>
+          </div>
+
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="document.getElementById('mv-pwr-modal')?.remove()" class="h-9 px-3.5 rounded-xl bg-white/[0.06] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="submit" class="h-9 px-4 rounded-xl bg-[#ff5252] text-white text-xs font-extrabold">Guardar registro</button>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+
+  /* Modal Comparador Rápido 1 a 1 (Consulta directa del registro) */
+  function openPowerComparator() {
+    const vault = ensureVault();
+    const valid = (vault?.powerScale?.entries || []).filter(e => !!getMasterById(e.masterId));
+    if (valid.length < 2) {
+      toast('Registra al menos 2 personajes en Niveles de Poder para compararlos', 'info');
+      return;
+    }
+    if (!valid.some(e => e.id === m22State.compareA)) m22State.compareA = valid[0].id;
+    if (!valid.some(e => e.id === m22State.compareB) || m22State.compareB === m22State.compareA) {
+      m22State.compareB = valid[1].id;
+    }
+    renderPowerComparatorModal();
+  }
+
+  function renderPowerComparatorModal() {
+    const vault = ensureVault();
+    if (!vault) return;
+    const { tiers, entries } = vault.powerScale;
+    const valid = entries.filter(e => !!getMasterById(e.masterId));
+
+    const entryA = valid.find(e => e.id === m22State.compareA) || valid[0];
+    const entryB = valid.find(e => e.id === m22State.compareB) || valid[1] || valid[0];
+    const infoA = entryA ? getEntityPowerEntry(entryA.masterId, entryA.versionId) : null;
+    const infoB = entryB ? getEntityPowerEntry(entryB.masterId, entryB.versionId) : null;
+    const entA = entryA ? resolveEntity(entryA.masterId, entryA.versionId) : null;
+    const entB = entryB ? resolveEntity(entryB.masterId, entryB.versionId) : null;
+
+    let verdictHTML = '';
+    if (infoA && infoB && entA && entB) {
+      if (entryA.id === entryB.id) {
+        verdictHTML = `<span class="text-[#9ab]">Elige dos registros distintos para comparar.</span>`;
+      } else if (infoA.tierIdx < infoB.tierIdx) {
+        const diff = infoB.tierIdx - infoA.tierIdx;
+        verdictHTML = `<strong class="text-[#00e054]">${esc(entA.master.name)} (${esc(entA.label)})</strong> figura <strong>${diff} ${diff === 1 ? 'escalón' : 'escalones'} por encima</strong> de ${esc(entB.master.name)}.`;
+      } else if (infoB.tierIdx < infoA.tierIdx) {
+        const diff = infoA.tierIdx - infoB.tierIdx;
+        verdictHTML = `<strong class="text-[#00e054]">${esc(entB.master.name)} (${esc(entB.label)})</strong> figura <strong>${diff} ${diff === 1 ? 'escalón' : 'escalones'} por encima</strong> de ${esc(entA.master.name)}.`;
+      } else if (infoA.rankInTier < infoB.rankInTier) {
+        verdictHTML = `Mismo escalón (<strong>${esc(infoA.tier.name)}</strong>): <strong class="text-[#feca57]">${esc(entA.master.name)} (#${infoA.rankInTier})</strong> está por encima de ${esc(entB.master.name)} (#${infoB.rankInTier}).`;
+      } else {
+        verdictHTML = `Mismo escalón (<strong>${esc(infoB.tier.name)}</strong>): <strong class="text-[#feca57]">${esc(entB.master.name)} (#${infoB.rankInTier})</strong> está por encima de ${esc(entA.master.name)} (#${infoA.rankInTier}).`;
+      }
+    }
+
+    function renderSideCard(ent, info, entry) {
+      if (!ent || !info) return '';
+      const ars = window.MVArsenal?.getVersionArsenal ? window.MVArsenal.getVersionArsenal(ent.version) : [];
+      return `
+        <div class="rounded-2xl bg-[#101419] border border-white/10 p-3.5 space-y-2.5 flex flex-col">
+          <div class="flex items-center gap-3">
+            <div class="w-16 h-20 rounded-xl overflow-hidden bg-[#181e26] border border-white/15 flex items-center justify-center flex-shrink-0">
+              ${ent.avatar ? `<img src="${ent.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-xl text-[#465362]"></i>`}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="text-sm font-black text-white truncate">${esc(ent.master.name)}</div>
+              <div class="text-[11px] text-[#9ab] truncate">${esc(ent.label)}</div>
+              ${info.tier ? `
+                <span class="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black text-black" style="background:${info.tier.color};">
+                  ${esc(info.tier.name)} · #${info.rankInTier}
+                </span>
+              ` : ''}
+            </div>
+          </div>
+
+          <div class="p-2.5 rounded-xl bg-[#151a20] border border-white/[0.06] text-[11px] text-[#cbd5e1] min-h-[54px]">
+            ${entry.note ? esc(entry.note) : '<span class="text-[#6e7d8c]">Sin nota comparativa registrada.</span>'}
+          </div>
+
+          ${ars.length > 0 ? `
+            <div class="flex flex-wrap gap-1 pt-0.5">
+              ${ars.slice(0, 4).map(a => `<span class="px-1.5 py-0.5 rounded bg-[#c084fc]/15 border border-[#c084fc]/30 text-[#d8b4fe] text-[9.5px] font-bold">${esc(a.name)}</span>`).join('')}
+              ${ars.length > 4 ? `<span class="text-[9.5px] text-[#8c9baa] self-center">+${ars.length - 4}</span>` : ''}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    let modal = document.getElementById('mv-pwr-compare-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-pwr-compare-modal';
+      modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-center justify-center p-4';
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-3xl max-h-[90vh] bg-[#181d23] border border-white/12 rounded-2xl shadow-2xl overflow-y-auto">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between sticky top-0 z-10">
+          <h3 class="text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-scale-balanced text-[#feca57]"></i>
+            <span>Comparador de Escala de Poder</span>
+          </h3>
+          <button type="button" onclick="document.getElementById('mv-pwr-compare-modal')?.remove()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="p-4 sm:p-5 space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <select onchange="window.MVFactionsPower.setCompareSide('A', this.value)"
+                    class="h-9 px-3 rounded-xl bg-[#101418] border border-white/15 text-white text-xs font-bold focus:outline-none">
+              ${valid.map(e => {
+                const ent = resolveEntity(e.masterId, e.versionId);
+                return `<option value="${esc(e.id)}" ${e.id === entryA?.id ? 'selected' : ''}>${esc(ent?.master.name)} (${esc(ent?.label)})</option>`;
+              }).join('')}
+            </select>
+            <select onchange="window.MVFactionsPower.setCompareSide('B', this.value)"
+                    class="h-9 px-3 rounded-xl bg-[#101418] border border-white/15 text-white text-xs font-bold focus:outline-none">
+              ${valid.map(e => {
+                const ent = resolveEntity(e.masterId, e.versionId);
+                return `<option value="${esc(e.id)}" ${e.id === entryB?.id ? 'selected' : ''}>${esc(ent?.master.name)} (${esc(ent?.label)})</option>`;
+              }).join('')}
+            </select>
+          </div>
+
+          <div class="p-3 rounded-xl bg-[#12161c] border border-white/10 text-center text-xs text-white">
+            ${verdictHTML}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            ${renderSideCard(entA, infoA, entryA)}
+            ${renderSideCard(entB, infoB, entryB)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. CONTROLADORES Y API PÚBLICA (window.MVFactionsPower — lista para 2.3)
+   * ------------------------------------------------------------------------ */
+  window.MVFactionsPower = {
+    // Helpers públicos para Arena VS (Módulo 2.3)
+    getOrganizations: () => ensureVault()?.organizations || [],
+    getPowerScale: () => ensureVault()?.powerScale || { tiers: [], entries: [] },
+    getEntityOrganizations,
+    getEntityPowerEntry,
+    resolveEntity,
+
+    // Saltos desde el modal de personaje
+    jumpToOrg(orgId) {
+      window.MVArsenal?.closeMasterModal();
+      window.MVVault?.setSubTab('organizations');
+      setTimeout(() => openOrgDetail(orgId), 60);
+    },
+    jumpToPowerTab() {
+      window.MVArsenal?.closeMasterModal();
+      window.MVVault?.setSubTab('power');
+    },
+
+    // Organizaciones
+    setOrgSearch(val) {
+      m22State.orgSearch = val || '';
+      const pos = document.getElementById('mv-org-search-inp')?.selectionStart || m22State.orgSearch.length;
+      window.MVVault?.render();
+      const inp = document.getElementById('mv-org-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    openCreateOrgModal,
+    async uploadOrgDraftEmblem(event) {
+      const f = event.target.files?.[0];
+      if (!f) return;
+      m22State.orgDraftEmblem = await compressImage(f, 480, 0.84);
+      const prev = document.getElementById('mv-org-emb-prev');
+      if (prev) prev.innerHTML = `<img src="${m22State.orgDraftEmblem}" class="w-full h-full object-cover" />`;
+    },
+    async setOrgDraftEmblemUrl(url) {
+      const clean = String(url || '').trim();
+      if (!clean) return;
+      let src = clean;
+      if (typeof window.convertUrlToOfflineBase64 === 'function') src = await window.convertUrlToOfflineBase64(clean);
+      m22State.orgDraftEmblem = src;
+      const prev = document.getElementById('mv-org-emb-prev');
+      if (prev) prev.innerHTML = `<img src="${src}" class="w-full h-full object-cover" />`;
+    },
+    async submitCreateOrg(e) {
+      e.preventDefault();
+      const vault = ensureVault();
+      const name = (document.getElementById('mv-co-name')?.value || '').trim();
+      if (!vault || !name) return;
+      const org = {
+        id: uid('org'),
+        name,
+        motto: (document.getElementById('mv-co-motto')?.value || '').trim(),
+        color: document.getElementById('mv-co-color')?.value || '#40bcf4',
+        emblem: m22State.orgDraftEmblem || '',
+        leaderMemberId: '',
+        members: [],
+        createdAt: Date.now()
+      };
+      vault.organizations.unshift(org);
+      await persist();
+      document.getElementById('mv-org-modal')?.remove();
+      window.MVVault?.render();
+      openOrgDetail(org.id);
+      toast(`Organización "${name}" creada`);
+    },
+    openOrgDetail,
+    closeOrgDetail,
+    async updateOrgField(orgId, field, value) {
+      const org = ensureVault()?.organizations?.find(o => o.id === orgId);
+      if (!org) return;
+      const clean = String(value || '').trim();
+      if (field === 'name' && !clean) return;
+      org[field] = clean;
+      await persist();
+      renderOrgDetailModal();
+      window.MVVault?.render();
+    },
+    async uploadOrgEmblem(event, orgId) {
+      const f = event.target.files?.[0];
+      if (!f) return;
+      const b64 = await compressImage(f, 480, 0.84);
+      await window.MVFactionsPower.updateOrgField(orgId, 'emblem', b64);
+      toast('Emblema actualizado');
+    },
+    async deleteOrg(orgId) {
+      const vault = ensureVault();
+      const target = vault?.organizations?.find(o => o.id === orgId);
+      if (!vault || !target || !window.confirm(`¿Eliminar la organización "${target.name}"?`)) return;
+      vault.organizations = vault.organizations.filter(o => o.id !== orgId);
+      await persist();
+      closeOrgDetail();
+      window.MVVault?.render();
+      toast('Organización eliminada', 'info');
+    },
+    openOrgMemberPicker,
+    setOrgPickerSearch(orgId, val) {
+      m22State.memberPickerSearch = val || '';
+      const pos = document.getElementById('mv-org-pick-inp')?.selectionStart || m22State.memberPickerSearch.length;
+      renderOrgMemberPickerModal(orgId);
+      const inp = document.getElementById('mv-org-pick-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    setOrgPickerType(orgId, t) { m22State.memberPickerType = t; renderOrgMemberPickerModal(orgId); },
+    async toggleOrgMember(orgId, masterId) {
+      const org = ensureVault()?.organizations?.find(o => o.id === orgId);
+      const master = getMasterById(masterId);
+      if (!org || !master) return;
+      if (!Array.isArray(org.members)) org.members = [];
+      const idx = org.members.findIndex(m => m.masterId === masterId);
+      if (idx > -1) {
+        const rem = org.members[idx];
+        org.members.splice(idx, 1);
+        if (org.leaderMemberId === rem.id) org.leaderMemberId = '';
+      } else {
+        const defVer = getDefinitiveVersion(master);
+        org.members.push({
+          id: uid('mem'),
+          masterId: master.id,
+          versionId: defVer?.id || '',
+          role: ''
+        });
+      }
+      await persist();
+      renderOrgMemberPickerModal(orgId);
+      renderOrgDetailModal();
+      window.MVVault?.render();
+    },
+    async updateOrgMember(orgId, memId, field, value) {
+      const org = ensureVault()?.organizations?.find(o => o.id === orgId);
+      const mem = org?.members?.find(m => m.id === memId);
+      if (!mem) return;
+      mem[field] = String(value || '').trim();
+      await persist();
+      renderOrgDetailModal();
+      window.MVVault?.render();
+    },
+    async setOrgLeader(orgId, memId) {
+      const org = ensureVault()?.organizations?.find(o => o.id === orgId);
+      if (!org) return;
+      org.leaderMemberId = org.leaderMemberId === memId ? '' : memId;
+      await persist();
+      renderOrgDetailModal();
+      window.MVVault?.render();
+    },
+    async removeOrgMember(orgId, memId) {
+      const org = ensureVault()?.organizations?.find(o => o.id === orgId);
+      if (!org) return;
+      org.members = (org.members || []).filter(m => m.id !== memId);
+      if (org.leaderMemberId === memId) org.leaderMemberId = '';
+      await persist();
+      renderOrgDetailModal();
+      window.MVVault?.render();
+    },
+
+    // Niveles de Poder
+    setPowerSearch(val) {
+      m22State.powerSearch = val || '';
+      const pos = document.getElementById('mv-pwr-search-inp')?.selectionStart || m22State.powerSearch.length;
+      window.MVVault?.render();
+      const inp = document.getElementById('mv-pwr-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    setPowerTypeFilter(t) { m22State.powerTypeFilter = t; window.MVVault?.render(); },
+    openTierModal,
+    async submitTierForm(e, tierId) {
+      e.preventDefault();
+      const vault = ensureVault();
+      const name = (document.getElementById('mv-pt-name')?.value || '').trim();
+      if (!vault || !name) return;
+      const desc = (document.getElementById('mv-pt-desc')?.value || '').trim();
+      const color = document.getElementById('mv-pt-color')?.value || '#40bcf4';
+      if (tierId) {
+        const t = vault.powerScale.tiers.find(x => x.id === tierId);
+        if (t) { t.name = name; t.desc = desc; t.color = color; }
+      } else {
+        vault.powerScale.tiers.unshift({ id: uid('pt'), name, desc, color });
+      }
+      await persist();
+      document.getElementById('mv-pwr-modal')?.remove();
+      window.MVVault?.render();
+      toast('Escalón guardado');
+    },
+    async moveTier(tierId, delta) {
+      const tiers = ensureVault()?.powerScale?.tiers;
+      if (!tiers) return;
+      const idx = tiers.findIndex(t => t.id === tierId);
+      const to = idx + delta;
+      if (idx < 0 || to < 0 || to >= tiers.length) return;
+      const [moved] = tiers.splice(idx, 1);
+      tiers.splice(to, 0, moved);
+      await persist();
+      window.MVVault?.render();
+    },
+    async deleteTier(tierId) {
+      const vault = ensureVault();
+      if (!vault || vault.powerScale.tiers.length <= 1) return;
+      if (!window.confirm('¿Eliminar este escalón? Sus personajes pasarán al escalón más cercano.')) return;
+      const idx = vault.powerScale.tiers.findIndex(t => t.id === tierId);
+      vault.powerScale.tiers = vault.powerScale.tiers.filter(t => t.id !== tierId);
+      const fallback = vault.powerScale.tiers[Math.min(idx, vault.powerScale.tiers.length - 1)];
+      vault.powerScale.entries.forEach(e => { if (e.tierId === tierId && fallback) e.tierId = fallback.id; });
+      await persist();
+      document.getElementById('mv-pwr-modal')?.remove();
+      window.MVVault?.render();
+    },
+
+    openPowerEntryModal,
+    refreshPowerEntryVersions(masterId) {
+      const sel = document.getElementById('mv-pe-ver');
+      const m = getMasterById(masterId);
+      if (!sel || !m) return;
+      const vers = getVersions(m);
+      const def = getDefinitiveVersion(m);
+      sel.innerHTML = vers.map(v => `
+        <option value="${esc(v.id)}" ${def && def.id === v.id ? 'selected' : ''}>${esc(v.label || 'Versión Base')} ${v.year ? `(${esc(v.year)})` : ''}</option>
+      `).join('');
+    },
+    async submitPowerEntry(e, entryId) {
+      e.preventDefault();
+      const vault = ensureVault();
+      if (!vault) return;
+      const masterId = document.getElementById('mv-pe-master')?.value;
+      const versionId = document.getElementById('mv-pe-ver')?.value || '';
+      const tierId = document.getElementById('mv-pe-tier')?.value;
+      const note = (document.getElementById('mv-pe-note')?.value || '').trim();
+      if (!masterId || !tierId) return;
+
+      if (entryId) {
+        const existing = vault.powerScale.entries.find(x => x.id === entryId);
+        if (existing) {
+          existing.masterId = masterId;
+          existing.versionId = versionId;
+          existing.tierId = tierId;
+          existing.note = note;
+        }
+      } else {
+        // Si esa misma versión ya existe, actualizarla en lugar de duplicar
+        const dup = vault.powerScale.entries.find(x => x.masterId === masterId && x.versionId === versionId);
+        if (dup) {
+          dup.tierId = tierId;
+          dup.note = note;
+        } else {
+          vault.powerScale.entries.push({ id: uid('pwr'), masterId, versionId, tierId, note });
+        }
+      }
+      await persist();
+      document.getElementById('mv-pwr-modal')?.remove();
+      window.MVVault?.render();
+      toast('Nivel de poder guardado');
+    },
+    async shiftEntryInTier(entryId, delta) {
+      const entries = ensureVault()?.powerScale?.entries;
+      if (!entries) return;
+      const target = entries.find(e => e.id === entryId);
+      if (!target) return;
+      const sameTierIdxs = [];
+      entries.forEach((e, i) => { if (e.tierId === target.tierId) sameTierIdxs.push(i); });
+      const posInTier = sameTierIdxs.findIndex(i => entries[i].id === entryId);
+      const swapPos = posInTier + delta;
+      if (posInTier < 0 || swapPos < 0 || swapPos >= sameTierIdxs.length) return;
+      const a = sameTierIdxs[posInTier], b = sameTierIdxs[swapPos];
+      const tmp = entries[a]; entries[a] = entries[b]; entries[b] = tmp;
+      await persist();
+      window.MVVault?.render();
+    },
+    async moveEntryTier(entryId, delta) {
+      const ps = ensureVault()?.powerScale;
+      if (!ps) return;
+      const entry = ps.entries.find(e => e.id === entryId);
+      if (!entry) return;
+      const tIdx = ps.tiers.findIndex(t => t.id === entry.tierId);
+      const toIdx = tIdx + delta;
+      if (tIdx < 0 || toIdx < 0 || toIdx >= ps.tiers.length) return;
+      entry.tierId = ps.tiers[toIdx].id;
+      await persist();
+      window.MVVault?.render();
+    },
+    async deletePowerEntry(entryId) {
+      const ps = ensureVault()?.powerScale;
+      if (!ps) return;
+      ps.entries = ps.entries.filter(e => e.id !== entryId);
+      await persist();
+      window.MVVault?.render();
+    },
+
+    openPowerComparator,
+    setCompareSide(side, val) {
+      if (side === 'A') m22State.compareA = val;
+      else m22State.compareB = val;
+      renderPowerComparatorModal();
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 6. REGISTRO EN MVVault Y OBSERVADOR DEL MODAL PERSONAJE
+   * ------------------------------------------------------------------------ */
+  function initM22() {
+    injectM22Styles();
+
+    if (window.MVVault && typeof window.MVVault.registerSubTab === 'function') {
+      window.MVVault.registerSubTab({
+        id: 'organizations',
+        label: 'Organizaciones',
+        icon: 'fa-solid fa-people-group text-[#40bcf4]',
+        render: renderOrganizationsSubTab
+      });
+      window.MVVault.registerSubTab({
+        id: 'power',
+        label: 'Niveles de Poder',
+        icon: 'fa-solid fa-ranking-star text-[#ff5252]',
+        render: renderPowerScaleSubTab
+      });
+    }
+
+    // Observar #mv-vault-modal cuando se abre o cambia de versión para aplicar los badges
+    if (!document.body.dataset.mvM22BodyObs) {
+      document.body.dataset.mvM22BodyObs = '1';
+      const obs = new MutationObserver(() => {
+        if (document.getElementById('mv-vault-modal')) {
+          enhanceOpenCharacterModal();
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (document.getElementById('mv-org-picker-modal')) { document.getElementById('mv-org-picker-modal').remove(); return; }
+    if (document.getElementById('mv-pwr-compare-modal')) { document.getElementById('mv-pwr-compare-modal').remove(); return; }
+    if (document.getElementById('mv-pwr-modal')) { document.getElementById('mv-pwr-modal').remove(); return; }
+    if (document.getElementById('mv-org-modal')) { closeOrgDetail(); return; }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM22, 750));
+  } else {
+    setTimeout(initM22, 750);
+  }
+  window.addEventListener('load', () => setTimeout(initM22, 1100));
+})();
+</script>
 
 
 
