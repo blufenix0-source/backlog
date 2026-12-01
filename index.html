@@ -14212,6 +14212,1837 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 2.1: INVENTARIO MODULAR (ARSENAL Y HABILIDADES) +             -->
+<!--              REWORK VISUAL DE FICHA DE PERSONAJE / BESTIARIO          -->
+<!--              (CON APARTADO DE ARSENAL INDEPENDIENTE POR VERSIÓN)      -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 1.4   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. CONSTANTES, UTILIDADES Y ACCESO SEGURO A appState
+   * ------------------------------------------------------------------------ */
+  const ARSENAL_CATEGORIES = [
+    { id: 'weapon',         label: 'Arma / Equipo',         short: 'Arma',     icon: 'fa-shield-halved', color: '#ff8000' },
+    { id: 'stand',          label: 'Stand / Invocación',    short: 'Stand',    icon: 'fa-ghost',         color: '#c084fc' },
+    { id: 'ability',        label: 'Habilidad / Técnica',   short: 'Técnica',  icon: 'fa-bolt',          color: '#40bcf4' },
+    { id: 'transformation', label: 'Transformación / Fase', short: 'Fase',     icon: 'fa-fire',          color: '#ff5252' },
+    { id: 'artifact',       label: 'Artefacto / Reliquia',  short: 'Reliquia', icon: 'fa-gem',           color: '#feca57' },
+    { id: 'other',          label: 'Otro',                  short: 'Otro',     icon: 'fa-cube',          color: '#00e054' }
+  ];
+
+  const BESTIARY_KINDS = [
+    { id: 'boss',     label: 'Jefe',             icon: 'fa-skull',         color: '#ff5252' },
+    { id: 'monster',  label: 'Monstruo / Kaiju', icon: 'fa-dragon',        color: '#ff8000' },
+    { id: 'mecha',    label: 'Mecha / Vehículo', icon: 'fa-robot',         color: '#40bcf4' },
+    { id: 'weapon',   label: 'Arma / Artefacto', icon: 'fa-wand-sparkles', color: '#feca57' },
+    { id: 'location', label: 'Escenario',        icon: 'fa-mountain-sun',  color: '#00e054' },
+    { id: 'other',    label: 'Ícono / Otro',     icon: 'fa-gem',           color: '#c084fc' }
+  ];
+
+  const m21State = {
+    // Filtros de la sub-pestaña global Arsenal
+    search: '',
+    category: 'all',
+    ownerFilter: 'all',
+    workFilter: 'all',
+
+    // Estado del modal reworkeado de Personaje / Bestiario
+    masterId: null,
+    versionId: null,
+    activeTab: 'info', // 'info' | 'arsenal' | 'gallery'
+
+    // Estado del selector de equipar arsenal en una versión
+    pickerSearch: '',
+    pickerCat: 'all',
+    pickerTarget: null, // { masterId, versionId }
+
+    // Estado del editor/creador de ítem de Arsenal
+    editingItemId: null,
+    draftImage: '',
+    autoEquipTarget: null // { masterId, versionId }
+  };
+
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function ensureVault() {
+    const st = getAppState();
+    if (!st) return null;
+    if (!st.settings || typeof st.settings !== 'object') st.settings = {};
+    if (!st.settings.charVault || typeof st.settings.charVault !== 'object') {
+      st.settings.charVault = { masters: [], evolutions: [], arsenal: [], cardDensity: 'compact' };
+    }
+    const v = st.settings.charVault;
+    if (!Array.isArray(v.masters)) v.masters = [];
+    if (!Array.isArray(v.evolutions)) v.evolutions = [];
+    if (!Array.isArray(v.arsenal)) v.arsenal = [];
+    return v;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  async function syncShelf() {
+    if (window.MVCardBridge && typeof window.MVCardBridge.syncNow === 'function') {
+      try { await window.MVCardBridge.syncNow(); } catch (e) {}
+    }
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getTrafficColor(val) {
+    const n = Number(val || 0);
+    if (n <= 0) return '#8c9baa';
+    if (n < 4.0) return '#ff5252';
+    if (n < 7.0) return '#feca57';
+    return '#00e054';
+  }
+
+  function getCatMeta(catId) {
+    return ARSENAL_CATEGORIES.find(c => c.id === catId) || ARSENAL_CATEGORIES[ARSENAL_CATEGORIES.length - 1];
+  }
+
+  function getKindMeta(kindId) {
+    return BESTIARY_KINDS.find(k => k.id === kindId) || BESTIARY_KINDS[BESTIARY_KINDS.length - 1];
+  }
+
+  function getShelfItems() {
+    const st = getAppState();
+    return (st && Array.isArray(st.items)) ? st.items : [];
+  }
+
+  function getWorkById(id) {
+    if (!id) return null;
+    return getShelfItems().find(i => i.id === id) || null;
+  }
+
+  function getMasterById(id) {
+    const v = ensureVault();
+    return (v && id) ? (v.masters.find(m => m.id === id) || null) : null;
+  }
+
+  function getArsenalById(id) {
+    const v = ensureVault();
+    return (v && id) ? (v.arsenal.find(a => a.id === id) || null) : null;
+  }
+
+  function getVersionAvatar(ver) {
+    if (!ver || !Array.isArray(ver.photos) || !ver.photos.length) return '';
+    const idx = (ver.avatarIdx >= 0 && ver.avatarIdx < ver.photos.length) ? ver.avatarIdx : 0;
+    return ver.photos[idx] || ver.photos[0] || '';
+  }
+
+  function getMasterVersions(master) {
+    if (!master) return [];
+    if (!Array.isArray(master.versions)) master.versions = [];
+    return master.versions;
+  }
+
+  function getDefinitiveVersion(master) {
+    const vers = getMasterVersions(master);
+    if (!vers.length) return null;
+    return vers.find(v => v.id === master.definitiveVersionId) || vers[0];
+  }
+
+  function getVersionArsenalItems(ver) {
+    if (!ver || !Array.isArray(ver.arsenalIds)) return [];
+    const vault = ensureVault();
+    if (!vault) return [];
+    const map = new Map(vault.arsenal.map(a => [a.id, a]));
+    return ver.arsenalIds.map(id => map.get(id)).filter(Boolean);
+  }
+
+  function getOwnerDisplayName(item) {
+    if (!item) return '';
+    if (item.originMasterId) {
+      const m = getMasterById(item.originMasterId);
+      if (m) return m.name;
+    }
+    return item.originOwnerName || '';
+  }
+
+  function getEquippersOfArsenal(arsenalId) {
+    const vault = ensureVault();
+    if (!vault) return [];
+    const res = [];
+    vault.masters.forEach(m => {
+      getMasterVersions(m).forEach(v => {
+        if (Array.isArray(v.arsenalIds) && v.arsenalIds.includes(arsenalId)) {
+          res.push({ master: m, version: v });
+        }
+      });
+    });
+    return res;
+  }
+
+  function compressImage(file, maxSide = 720, quality = 0.82) {
+    if (window.MVVault && typeof window.MVVault.compressImageFile === 'function') {
+      return window.MVVault.compressImageFile(file, maxSide, quality);
+    }
+    return new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/webp', quality));
+        };
+        img.onerror = () => resolve(e.target.result);
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. ESTILOS DEL REWORK VISUAL Y ARSENAL MODULAR
+   * ------------------------------------------------------------------------ */
+  function injectM21Styles() {
+    if (document.getElementById('mv-m21-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-m21-styles';
+    style.textContent = `
+      /* Backdrop y contenedor principal del modal reworkeado */
+      #mv-vault-modal, #mv-arsenal-modal, #mv-arsenal-picker-modal {
+        backdrop-filter: blur(8px);
+      }
+      .mv-hero-banner {
+        position: relative;
+        overflow: hidden;
+        background: #101419;
+      }
+      .mv-hero-blur-bg {
+        position: absolute;
+        inset: -24px;
+        background-size: cover;
+        background-position: center 22%;
+        filter: blur(22px) saturate(1.25) brightness(0.45);
+        transform: scale(1.1);
+        pointer-events: none;
+      }
+      .mv-hero-gradient {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(180deg, rgba(16,20,25,0.45) 0%, rgba(16,20,25,0.82) 65%, #151a20 100%);
+        pointer-events: none;
+      }
+
+      /* Carrusel de versiones / encarnaciones */
+      .mv-ver-pill-card {
+        background: #12161b;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        transition: all 0.16s ease;
+        flex-shrink: 0;
+      }
+      .mv-ver-pill-card:hover {
+        border-color: rgba(255, 255, 255, 0.25);
+        background: #192028;
+      }
+      .mv-ver-pill-card.is-active {
+        background: #1d2630;
+        border-color: #40bcf4;
+        box-shadow: 0 0 0 1px rgba(64, 188, 244, 0.35), 0 8px 20px rgba(0, 0, 0, 0.35);
+      }
+      .mv-ver-pill-card.is-definitive {
+        border-color: rgba(254, 202, 87, 0.45);
+      }
+      .mv-ver-pill-card.is-active.is-definitive {
+        border-color: #feca57;
+        box-shadow: 0 0 0 1px rgba(254, 202, 87, 0.45), 0 8px 20px rgba(0, 0, 0, 0.4);
+      }
+
+      /* Pestañas internas de la versión */
+      .mv-dossier-tab {
+        position: relative;
+        transition: color 0.15s ease, background-color 0.15s ease;
+      }
+      .mv-dossier-tab.is-active {
+        background: #222b36;
+        color: #ffffff;
+        border-color: rgba(255, 255, 255, 0.16);
+      }
+
+      /* Tarjetas de Arsenal (catálogo y ficha de versión) */
+      .mv-arsenal-card {
+        background: #151a20;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        overflow: hidden;
+        transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      }
+      .mv-arsenal-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(192, 132, 252, 0.48);
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+      }
+      .mv-arsenal-grid-compact {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.55rem;
+      }
+      @media (min-width: 640px) {
+        .mv-arsenal-grid-compact { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      }
+      @media (min-width: 768px) {
+        .mv-arsenal-grid-compact { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+      }
+      @media (min-width: 1024px) {
+        .mv-arsenal-grid-compact { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+      }
+      @media (min-width: 1280px) {
+        .mv-arsenal-grid-compact { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. REWORK VISUAL COMPLETO DEL MODAL DE PERSONAJE / BESTIARIO
+   * ------------------------------------------------------------------------ */
+  function openReworkedMasterModal(masterId, versionId = null, initialTab = null) {
+    const master = getMasterById(masterId);
+    if (!master) return;
+
+    m21State.masterId = master.id;
+    const versions = getMasterVersions(master);
+    const picked = versions.find(v => v.id === versionId) || getDefinitiveVersion(master) || versions[0] || null;
+    m21State.versionId = picked ? picked.id : null;
+    m21State.activeTab = initialTab || 'info';
+
+    renderReworkedMasterModal();
+  }
+
+  function closeReworkedMasterModal() {
+    m21State.masterId = null;
+    m21State.versionId = null;
+    document.getElementById('mv-vault-modal')?.remove();
+  }
+
+  function renderReworkedMasterModal() {
+    const master = getMasterById(m21State.masterId);
+    if (!master) { closeReworkedMasterModal(); return; }
+
+    const versions = getMasterVersions(master);
+    let activeVer = versions.find(v => v.id === m21State.versionId) || getDefinitiveVersion(master) || versions[0] || null;
+    if (activeVer) m21State.versionId = activeVer.id;
+
+    const isBestiary = master.entityType === 'bestiary';
+    const bKind = isBestiary ? getKindMeta(master.bestiaryKind) : null;
+    const defVer = getDefinitiveVersion(master);
+
+    const activeAvatar = getVersionAvatar(activeVer) || (window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(master) : '');
+    const vRating = Number(activeVer?.rating || 0);
+    const vCol = getTrafficColor(vRating);
+    const vPhotos = Array.isArray(activeVer?.photos) ? activeVer.photos : [];
+    const vAvIdx = (activeVer && activeVer.avatarIdx >= 0 && activeVer.avatarIdx < vPhotos.length) ? activeVer.avatarIdx : 0;
+    const vArsenal = getVersionArsenalItems(activeVer);
+    const isDefActive = activeVer && master.definitiveVersionId === activeVer.id;
+    const activeWorkTitle = activeVer?.sourceItemId
+      ? (getWorkById(activeVer.sourceItemId)?.title || activeVer.sourceTitle || '')
+      : (activeVer?.sourceTitle || '');
+
+    let modal = document.getElementById('mv-vault-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-vault-modal';
+      modal.className = 'fixed inset-0 z-[60] bg-black/82 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeReworkedMasterModal(); };
+      document.body.appendChild(modal);
+    }
+
+    const totalArsenalAcrossVersions = new Set(
+      versions.flatMap(v => Array.isArray(v.arsenalIds) ? v.arsenalIds : [])
+    ).size;
+
+    modal.innerHTML = `
+      <div class="w-full max-w-5xl max-h-[94vh] sm:max-h-[90vh] bg-[#151a20] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+
+        <!-- HERO BANNER CON FONDO DESENFOCADO DE LA VERSIÓN ACTIVA -->
+        <div class="mv-hero-banner flex-shrink-0 border-b border-white/[0.08]">
+          ${activeAvatar ? `<div class="mv-hero-blur-bg" style="background-image:url('${activeAvatar.replace(/'/g, "\\'")}')"></div>` : ''}
+          <div class="mv-hero-gradient"></div>
+
+          <!-- Barra superior de acciones rápidas -->
+          <div class="relative z-10 px-4 sm:px-6 pt-3 flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${isBestiary ? `
+                <span class="px-2 py-0.5 rounded-full bg-black/65 border text-[10px] font-extrabold inline-flex items-center gap-1"
+                      style="color:${bKind.color}; border-color:${bKind.color}55;">
+                  <i class="fa-solid ${bKind.icon} text-[9px]"></i>
+                  <span>${esc(bKind.label)}</span>
+                </span>
+              ` : `
+                <span class="px-2 py-0.5 rounded-full bg-black/65 border border-[#feca57]/35 text-[#feca57] text-[10px] font-extrabold inline-flex items-center gap-1">
+                  <i class="fa-solid fa-user-astronaut text-[9px]"></i>
+                  <span>Perfil Maestro</span>
+                </span>
+              `}
+
+              <span class="px-2 py-0.5 rounded-full bg-black/60 border border-white/10 text-[#dce4ec] text-[10px] font-bold">
+                ${versions.length} ${versions.length === 1 ? 'versión' : 'versiones'}
+              </span>
+
+              ${totalArsenalAcrossVersions > 0 ? `
+                <span class="px-2 py-0.5 rounded-full bg-black/60 border border-[#c084fc]/35 text-[#d8b4fe] text-[10px] font-bold">
+                  <i class="fa-solid fa-bolt text-[8.5px] mr-0.5"></i>${totalArsenalAcrossVersions} en arsenal
+                </span>
+              ` : ''}
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="window.MVArsenal.deleteMaster('${master.id}')" title="Eliminar ficha completa"
+                      class="w-8 h-8 rounded-xl bg-black/55 hover:bg-red-500/35 text-red-300 border border-red-500/25 flex items-center justify-center transition-colors">
+                <i class="fa-solid fa-trash-can text-xs"></i>
+              </button>
+              <button type="button" onclick="window.MVArsenal.closeMasterModal()" title="Cerrar"
+                      class="w-8 h-8 rounded-xl bg-black/55 hover:bg-white/20 text-white border border-white/15 flex items-center justify-center transition-colors">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Bloque central del Hero: Retrato + Identidad + Medallas -->
+          <div class="relative z-10 px-4 sm:px-6 pt-3 pb-4 flex flex-col sm:flex-row items-start sm:items-end gap-3.5 sm:gap-5">
+            <!-- Retrato vertical interactivo -->
+            <div onclick="${vPhotos.length > 0 ? `window.MVArsenal.openVersionLightbox('${activeVer?.id}', ${vAvIdx})` : `window.MVArsenal.setDossierTab('gallery')`}"
+                 title="${vPhotos.length > 0 ? 'Ver a pantalla completa' : 'Ir a Galería para subir imagen'}"
+                 class="relative w-24 sm:w-28 aspect-[3/4] rounded-xl overflow-hidden bg-[#101418] border-2 shadow-2xl flex items-center justify-center flex-shrink-0 cursor-pointer group"
+                 style="border-color:${isDefActive ? '#feca57' : (vRating > 0 ? vCol : 'rgba(255,255,255,0.18)')}">
+              ${activeAvatar
+                ? `<img src="${activeAvatar}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />`
+                : `<i class="fa-solid ${isBestiary ? bKind.icon : 'fa-user-astronaut'} text-3xl text-[#465362]"></i>`}
+              ${isDefActive ? `
+                <span class="absolute top-1.5 left-1.5 w-6 h-6 rounded-full bg-black/80 text-[#feca57] border border-[#feca57]/50 flex items-center justify-center text-[10px]">
+                  <i class="fa-solid fa-crown"></i>
+                </span>
+              ` : ''}
+              <span class="absolute inset-x-0 bottom-0 py-1 bg-black/75 text-center text-[9px] font-bold text-white opacity-0 group-hover:opacity-100 transition-opacity">
+                ${vPhotos.length > 0 ? 'Ampliar' : '+ Foto'}
+              </span>
+            </div>
+
+            <!-- Nombre, Alias y contexto de la versión activa -->
+            <div class="flex-1 min-w-0 w-full space-y-2">
+              <div class="space-y-0.5">
+                <input type="text" value="${esc(master.name)}"
+                       onchange="window.MVArsenal.updateMasterField('name', this.value)"
+                       class="w-full bg-transparent hover:bg-white/[0.05] focus:bg-[#101418]/90 text-xl sm:text-2xl font-black text-white tracking-tight rounded-lg px-1.5 -ml-1.5 py-0.5 focus:outline-none border border-transparent focus:border-[#40bcf4]/60" />
+                <input type="text" value="${esc(master.alias || '')}" placeholder="Agregar título, apodo o descripción breve..."
+                       onchange="window.MVArsenal.updateMasterField('alias', this.value)"
+                       class="w-full bg-transparent hover:bg-white/[0.05] focus:bg-[#101418]/90 text-xs text-[#b7c5d3] placeholder:text-[#6b7a8a] rounded-lg px-1.5 -ml-1.5 py-0.5 focus:outline-none border border-transparent focus:border-[#40bcf4]/50" />
+              </div>
+
+              <!-- Meta de Bestiario integrada limpiamente si aplica -->
+              ${isBestiary ? `
+                <div id="mv-bestiary-meta-bar" class="flex flex-wrap items-center gap-2 pt-0.5">
+                  <select onchange="window.MVArsenal.updateMasterField('bestiaryKind', this.value)"
+                          class="h-7 px-2 rounded-lg bg-black/55 border border-white/15 text-white text-[11px] font-bold focus:outline-none">
+                    ${BESTIARY_KINDS.map(k => `<option value="${k.id}" ${(master.bestiaryKind || 'other') === k.id ? 'selected' : ''}>${k.label}</option>`).join('')}
+                  </select>
+                  <input type="text" value="${esc(master.threatTag || '')}" placeholder="Etiqueta (Jefe Final, Kaiju, S...)"
+                         onchange="window.MVArsenal.updateMasterField('threatTag', this.value)"
+                         class="h-7 px-2.5 rounded-lg bg-black/55 border border-white/15 text-white text-[11px] focus:outline-none w-44" />
+                </div>
+              ` : ''}
+
+              <!-- Píldoras resumen de la versión actualmente seleccionada -->
+              ${activeVer ? `
+                <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span class="px-2.5 py-1 rounded-lg bg-white/[0.08] border border-white/12 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5">
+                    <i class="fa-solid fa-layer-group text-[#40bcf4] text-[10px]"></i>
+                    <span>${esc(activeVer.label || 'Versión base')}</span>
+                    ${activeVer.year ? `<span class="text-[#9ab] font-semibold">· ${esc(activeVer.year)}</span>` : ''}
+                  </span>
+
+                  ${activeWorkTitle ? `
+                    <span class="px-2.5 py-1 rounded-lg bg-black/50 border border-white/10 text-[#cbd5e1] text-[11px] font-semibold truncate max-w-[230px]">
+                      <i class="fa-solid fa-book-open text-[#9ab] text-[9.5px] mr-1"></i>${esc(activeWorkTitle)}
+                    </span>
+                  ` : ''}
+
+                  <span class="px-2.5 py-1 rounded-lg bg-black/65 border text-[11px] font-black"
+                        style="color:${vCol}; border-color:${vRating > 0 ? vCol + '55' : 'rgba(255,255,255,0.12)'}">
+                    ${vRating > 0 ? `★ ${vRating.toFixed(1)} / 10` : 'Sin nota'}
+                  </span>
+
+                  ${isDefActive ? `
+                    <span class="px-2.5 py-1 rounded-lg bg-[#feca57]/18 border border-[#feca57]/45 text-[#feca57] text-[10.5px] font-extrabold inline-flex items-center gap-1">
+                      <i class="fa-solid fa-crown text-[9px]"></i>Versión Definitiva
+                    </span>
+                  ` : `
+                    <button type="button" onclick="window.MVArsenal.setDefinitiveVersion('${activeVer.id}')"
+                            class="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-[#feca57] text-[#feca57] hover:text-black border border-[#feca57]/35 text-[10.5px] font-extrabold transition-colors">
+                      <i class="fa-solid fa-crown mr-1 text-[9px]"></i>Coronar Definitiva
+                    </button>
+                  `}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- CARRUSEL COMPACTO DE VERSIONES / ENCARNACIONES -->
+        <div class="px-4 sm:px-6 py-2.5 bg-[#101419] border-b border-white/[0.08] flex items-center gap-2 overflow-x-auto flex-shrink-0">
+          <span class="text-[10px] font-extrabold uppercase tracking-wider text-[#6e7d8c] flex-shrink-0 mr-1 hidden sm:inline">
+            Versiones:
+          </span>
+
+          ${versions.map(v => {
+            const isSel = activeVer && v.id === activeVer.id;
+            const isDef = master.definitiveVersionId === v.id;
+            const av = getVersionAvatar(v);
+            const r = Number(v.rating || 0);
+            const rc = getTrafficColor(r);
+            const arsCount = getVersionArsenalItems(v).length;
+
+            return `
+              <button type="button" onclick="window.MVArsenal.selectVersion('${v.id}')"
+                      class="mv-ver-pill-card ${isSel ? 'is-active' : ''} ${isDef ? 'is-definitive' : ''} px-2 py-1.5 flex items-center gap-2 text-left max-w-[205px]">
+                <div class="w-8 h-10 rounded-lg overflow-hidden bg-[#1a2028] flex-shrink-0 flex items-center justify-center border border-white/10">
+                  ${av ? `<img src="${av}" class="w-full h-full object-cover" />` : `<i class="fa-regular fa-image text-[10px] text-[#53606e]"></i>`}
+                </div>
+                <div class="min-w-0 pr-1">
+                  <div class="flex items-center gap-1">
+                    ${isDef ? `<i class="fa-solid fa-crown text-[#feca57] text-[9px] flex-shrink-0"></i>` : ''}
+                    <span class="text-[11px] font-extrabold text-white truncate">${esc(v.label || 'Versión')}</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 text-[9.5px] text-[#8c9baa] mt-0.5">
+                    ${v.year ? `<span>${esc(v.year)}</span>` : ''}
+                    ${r > 0 ? `<span class="font-black" style="color:${rc}">★${r.toFixed(1)}</span>` : ''}
+                    ${arsCount > 0 ? `<span class="text-[#d8b4fe] font-bold"><i class="fa-solid fa-bolt text-[8px] mr-0.5"></i>${arsCount}</span>` : ''}
+                  </div>
+                </div>
+              </button>
+            `;
+          }).join('')}
+
+          <button type="button" onclick="window.MVArsenal.addVersion()"
+                  class="flex-shrink-0 h-12 px-3 rounded-xl bg-white/[0.05] hover:bg-[#40bcf4] text-[#40bcf4] hover:text-black border border-dashed border-[#40bcf4]/45 text-[11px] font-extrabold flex items-center gap-1.5 transition-colors">
+            <i class="fa-solid fa-plus"></i><span>Nueva versión</span>
+          </button>
+        </div>
+
+        <!-- PESTAÑAS INTERNAS DE LA VERSIÓN ACTIVA -->
+        ${activeVer ? `
+          <div class="px-4 sm:px-6 py-2.5 bg-[#151a20] border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+            <div class="inline-flex items-center gap-1.5 bg-[#101419] p-1 rounded-xl border border-white/[0.07]">
+              <button type="button" onclick="window.MVArsenal.setDossierTab('info')"
+                      class="mv-dossier-tab ${m21State.activeTab === 'info' ? 'is-active' : 'text-[#8c9baa] hover:text-white border-transparent'} px-3 py-1.5 rounded-lg text-xs font-extrabold border flex items-center gap-1.5">
+                <i class="fa-solid fa-sliders text-[#40bcf4] text-[11px]"></i>
+                <span>Ficha y Nota</span>
+              </button>
+              <button type="button" onclick="window.MVArsenal.setDossierTab('arsenal')"
+                      class="mv-dossier-tab ${m21State.activeTab === 'arsenal' ? 'is-active' : 'text-[#8c9baa] hover:text-white border-transparent'} px-3 py-1.5 rounded-lg text-xs font-extrabold border flex items-center gap-1.5">
+                <i class="fa-solid fa-bolt text-[#c084fc] text-[11px]"></i>
+                <span>Arsenal</span>
+                <span class="px-1.5 py-0.2 rounded-full text-[10px] font-black ${vArsenal.length > 0 ? 'bg-[#c084fc]/20 text-[#d8b4fe]' : 'bg-white/[0.06] text-[#8c9baa]'}">${vArsenal.length}</span>
+              </button>
+              <button type="button" onclick="window.MVArsenal.setDossierTab('gallery')"
+                      class="mv-dossier-tab ${m21State.activeTab === 'gallery' ? 'is-active' : 'text-[#8c9baa] hover:text-white border-transparent'} px-3 py-1.5 rounded-lg text-xs font-extrabold border flex items-center gap-1.5">
+                <i class="fa-regular fa-images text-[#feca57] text-[11px]"></i>
+                <span>Galería</span>
+                <span class="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-white/[0.06] text-[#cbd5e1]">${vPhotos.length}</span>
+              </button>
+            </div>
+
+            ${versions.length > 1 ? `
+              <button type="button" onclick="window.MVArsenal.deleteVersion('${activeVer.id}')"
+                      class="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/25 text-red-300 text-[11px] font-bold transition-colors">
+                <i class="fa-solid fa-trash-can mr-1"></i>Borrar esta versión
+              </button>
+            ` : ''}
+          </div>
+
+          <!-- CONTENIDO SCROLLABLE DE LA PESTAÑA ACTIVA -->
+          <div class="flex-1 overflow-y-auto p-4 sm:p-6">
+            ${m21State.activeTab === 'info' ? renderDossierInfoTabHTML(master, activeVer, vArsenal) : ''}
+            ${m21State.activeTab === 'arsenal' ? renderDossierArsenalTabHTML(master, activeVer, vArsenal) : ''}
+            ${m21State.activeTab === 'gallery' ? renderDossierGalleryTabHTML(master, activeVer, vPhotos, vAvIdx) : ''}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  function renderDossierInfoTabHTML(master, ver, vArsenal) {
+    const items = getShelfItems().slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    const r = Number(ver.rating || 0);
+    const col = getTrafficColor(r);
+
+    return `
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Columna izquierda: Datos y Notas -->
+        <div class="lg:col-span-7 space-y-4">
+          <div class="rounded-2xl bg-[#101419] border border-white/[0.07] p-4 space-y-3.5">
+            <h4 class="text-[11px] font-extrabold uppercase tracking-wider text-[#8c9baa] flex items-center gap-1.5">
+              <i class="fa-solid fa-id-card text-[#40bcf4]"></i><span>Datos de esta encarnación</span>
+            </h4>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="sm:col-span-2">
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de versión / fase</label>
+                <input type="text" value="${esc(ver.label || '')}"
+                       onchange="window.MVArsenal.updateVersionField('${ver.id}', 'label', this.value)"
+                       placeholder="Ej: Parte 5, Arkham City, Gear 5..."
+                       class="w-full h-9 px-3 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Año</label>
+                <input type="text" maxlength="4" value="${esc(ver.year || '')}"
+                       onchange="window.MVArsenal.updateVersionField('${ver.id}', 'year', this.value)"
+                       placeholder="Ej: 2001"
+                       class="w-full h-9 px-3 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs text-center font-bold focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Obra en tu Estantería</label>
+                <select onchange="window.MVArsenal.updateVersionWork('${ver.id}', this.value)"
+                        class="w-full h-9 px-2.5 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]">
+                  <option value="">— Obra libre / sin vincular —</option>
+                  ${items.map(it => `
+                    <option value="${esc(it.id)}" ${ver.sourceItemId === it.id ? 'selected' : ''}>
+                      ${esc(it.title)} ${it.gotyYear ? `(${esc(it.gotyYear)})` : ''}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Origen / Referencia (texto libre)</label>
+                <input type="text" value="${esc(ver.sourceTitle || '')}"
+                       onchange="window.MVArsenal.updateVersionField('${ver.id}', 'sourceTitle', this.value)"
+                       placeholder="Ej: Manga Tomo 63, Película..."
+                       class="w-full h-9 px-3 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Notas / Rasgos clave de esta versión</label>
+              <textarea rows="3" placeholder="Personalidad, arco narrativo, diferencias visuales o hazañas destacadas..."
+                        onchange="window.MVArsenal.updateVersionField('${ver.id}', 'notes', this.value)"
+                        class="w-full p-3 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4] resize-none">${esc(ver.notes || '')}</textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Columna derecha: Calificación Semáforo + Resumen rápido del Arsenal de esta versión -->
+        <div class="lg:col-span-5 space-y-4">
+          <!-- Bloque Nota Semáforo -->
+          <div class="rounded-2xl bg-[#101419] border border-white/[0.07] p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#8c9baa]">Calificación (0 - 10)</span>
+              <span id="mv-m21-rate-lbl" class="text-sm font-black" style="color:${col}">
+                ${r > 0 ? `★ ${r.toFixed(1)} / 10` : 'Sin nota'}
+              </span>
+            </div>
+            <div class="flex items-center gap-3">
+              <input type="range" min="0" max="10" step="0.1" value="${r}" style="accent-color:${col}"
+                     oninput="window.MVArsenal.previewRating(this)"
+                     onchange="window.MVArsenal.updateVersionField('${ver.id}', 'rating', parseFloat(this.value))"
+                     class="flex-1 h-2 cursor-pointer" />
+              <input type="number" min="0" max="10" step="0.1" value="${r > 0 ? r.toFixed(1) : ''}" placeholder="0.0"
+                     onchange="window.MVArsenal.updateVersionField('${ver.id}', 'rating', Math.max(0, Math.min(10, parseFloat(this.value) || 0)))"
+                     class="w-16 h-9 px-2 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs font-black text-center focus:outline-none" />
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-bold px-0.5">
+              <span class="text-[#ff5252]">0 - 3.9 Rojo</span>
+              <span class="text-[#feca57]">4 - 6.9 Amarillo</span>
+              <span class="text-[#00e054]">7 - 10 Verde</span>
+            </div>
+          </div>
+
+          <!-- Vista previa rápida del Arsenal equipado en ESTA versión -->
+          <div class="rounded-2xl bg-[#101419] border border-white/[0.07] p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#d8b4fe] flex items-center gap-1.5">
+                <i class="fa-solid fa-bolt text-[#c084fc]"></i>
+                <span>Arsenal de esta versión (${vArsenal.length})</span>
+              </span>
+              <button type="button" onclick="window.MVArsenal.setDossierTab('arsenal')"
+                      class="text-[11px] font-bold text-[#40bcf4] hover:underline">
+                Gestionar →
+              </button>
+            </div>
+
+            ${vArsenal.length === 0 ? `
+              <div class="p-3 rounded-xl bg-[#161b22] border border-dashed border-white/10 text-center space-y-2">
+                <p class="text-[11px] text-[#8c9baa]">Esta versión aún no tiene armas, Stands ni habilidades asignadas.</p>
+                <div class="flex items-center justify-center gap-1.5">
+                  <button type="button" onclick="window.MVArsenal.openCreateArsenalModal('${master.id}', '${ver.id}')"
+                          class="px-2.5 py-1.5 rounded-lg bg-[#c084fc] hover:brightness-105 text-black text-[10.5px] font-extrabold">
+                    + Crear y equipar
+                  </button>
+                  <button type="button" onclick="window.MVArsenal.openEquipPicker('${master.id}', '${ver.id}')"
+                          class="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] text-white text-[10.5px] font-bold">
+                    Del catálogo
+                  </button>
+                </div>
+              </div>
+            ` : `
+              <div class="flex flex-wrap gap-2">
+                ${vArsenal.map(item => {
+                  const cat = getCatMeta(item.category);
+                  const isBorrowed = item.originMasterId && item.originMasterId !== master.id;
+                  return `
+                    <div onclick="window.MVArsenal.openArsenalEditor('${item.id}')"
+                         class="flex items-center gap-2 p-1.5 pr-2.5 rounded-xl bg-[#181e26] border border-white/10 hover:border-[#c084fc]/60 cursor-pointer transition-colors max-w-full">
+                      <div class="w-8 h-8 rounded-lg overflow-hidden bg-[#101418] flex items-center justify-center flex-shrink-0 border border-white/10">
+                        ${item.image ? `<img src="${item.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${cat.icon} text-xs" style="color:${cat.color}"></i>`}
+                      </div>
+                      <div class="min-w-0">
+                        <div class="text-[11px] font-extrabold text-white truncate max-w-[140px]">${esc(item.name)}</div>
+                        <div class="text-[9px] font-bold truncate" style="color:${isBorrowed ? '#40bcf4' : cat.color}">
+                          ${isBorrowed ? `De: ${esc(getOwnerDisplayName(item))}` : esc(cat.short)}
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDossierArsenalTabHTML(master, ver, vArsenal) {
+    return `
+      <div class="space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#101419] border border-white/[0.07]">
+          <div>
+            <h4 class="text-sm font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-bolt text-[#c084fc]"></i>
+              <span>Arsenal de ${esc(master.name)} — ${esc(ver.label || 'Versión')}</span>
+            </h4>
+            <p class="text-[11px] text-[#8c9baa] mt-0.5">
+              Todo lo que crees aquí queda guardado en el catálogo modular de Arsenal para poder reutilizarlo o intercambiarlo con otros personajes.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+            <button type="button" onclick="window.MVArsenal.openEquipPicker('${master.id}', '${ver.id}')"
+                    class="h-9 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 text-white text-xs font-bold flex items-center gap-1.5">
+              <i class="fa-solid fa-box-open text-[#40bcf4]"></i><span>Equipar del catálogo</span>
+            </button>
+            <button type="button" onclick="window.MVArsenal.openCreateArsenalModal('${master.id}', '${ver.id}')"
+                    class="h-9 px-3.5 rounded-xl bg-[#c084fc] hover:brightness-105 text-black text-xs font-extrabold flex items-center gap-1.5">
+              <i class="fa-solid fa-plus"></i><span>Crear y equipar</span>
+            </button>
+          </div>
+        </div>
+
+        ${vArsenal.length === 0 ? `
+          <div class="py-12 px-4 text-center rounded-2xl bg-[#101419]/80 border border-dashed border-white/15 space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-[#c084fc]/12 border border-[#c084fc]/30 text-[#c084fc] mx-auto flex items-center justify-center text-lg">
+              <i class="fa-solid fa-bolt"></i>
+            </div>
+            <div class="space-y-1">
+              <h5 class="text-sm font-extrabold text-white">Sin armas ni habilidades en esta versión</h5>
+              <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+                Registra un Stand, arma, transformación o técnica para <strong>${esc(ver.label || 'esta versión')}</strong>, o equípale una pieza ya creada en tu bóveda.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center justify-center gap-2">
+              <button type="button" onclick="window.MVArsenal.openCreateArsenalModal('${master.id}', '${ver.id}')"
+                      class="h-9 px-4 rounded-xl bg-[#c084fc] text-black text-xs font-extrabold">
+                + Crear primera habilidad / arma
+              </button>
+              <button type="button" onclick="window.MVArsenal.openEquipPicker('${master.id}', '${ver.id}')"
+                      class="h-9 px-4 rounded-xl bg-white/[0.07] text-white text-xs font-bold">
+                Elegir del catálogo
+              </button>
+            </div>
+          </div>
+        ` : `
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            ${vArsenal.map(item => {
+              const cat = getCatMeta(item.category);
+              const ownerName = getOwnerDisplayName(item);
+              const isBorrowed = item.originMasterId && item.originMasterId !== master.id;
+
+              return `
+                <div class="mv-arsenal-card flex flex-col group">
+                  <div onclick="window.MVArsenal.openArsenalEditor('${item.id}')"
+                       class="relative aspect-square bg-[#0e1217] overflow-hidden flex items-center justify-center cursor-pointer">
+                    ${item.image
+                      ? `<img src="${item.image}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />`
+                      : `<i class="fa-solid ${cat.icon} text-3xl opacity-35" style="color:${cat.color}"></i>`}
+                    <div class="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/90 via-black/40 to-transparent pointer-events-none"></div>
+
+                    <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/80 border text-[9px] font-extrabold inline-flex items-center gap-1"
+                          style="color:${cat.color}; border-color:${cat.color}55;">
+                      <i class="fa-solid ${cat.icon} text-[8px]"></i><span>${esc(cat.short)}</span>
+                    </span>
+
+                    ${item.powerTag ? `
+                      <span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/80 border border-white/15 text-[9px] font-extrabold text-white">
+                        ${esc(item.powerTag)}
+                      </span>
+                    ` : ''}
+
+                    ${isBorrowed ? `
+                      <span class="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-[#40bcf4]/20 border border-[#40bcf4]/50 text-[#40bcf4] text-[9px] font-extrabold backdrop-blur-sm truncate max-w-[90%]">
+                        <i class="fa-solid fa-shuffle text-[8px] mr-0.5"></i>De: ${esc(ownerName)}
+                      </span>
+                    ` : ''}
+                  </div>
+
+                  <div class="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                    <div class="min-w-0">
+                      <h5 onclick="window.MVArsenal.openArsenalEditor('${item.id}')"
+                          class="text-xs font-extrabold text-white truncate cursor-pointer hover:text-[#d8b4fe]">${esc(item.name)}</h5>
+                      ${item.description ? `<p class="text-[10.5px] text-[#8c9baa] line-clamp-2 mt-0.5">${esc(item.description)}</p>` : ''}
+                    </div>
+
+                    <div class="flex items-center justify-between gap-1 pt-1.5 border-t border-white/[0.06]">
+                      <button type="button" onclick="window.MVArsenal.openArsenalEditor('${item.id}')"
+                              class="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#dce4ec] text-[10px] font-bold">
+                        <i class="fa-solid fa-pen mr-1"></i>Editar
+                      </button>
+                      <button type="button" onclick="window.MVArsenal.unequipFromVersion('${master.id}', '${ver.id}', '${item.id}')"
+                              title="Quitar de esta versión (no se borra del catálogo)"
+                              class="px-2 py-1 rounded-lg bg-red-500/12 hover:bg-red-500/30 text-red-300 text-[10px] font-bold">
+                        Quitar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderDossierGalleryTabHTML(master, ver, photos, avIdx) {
+    return `
+      <div class="space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-2xl bg-[#101419] border border-white/[0.07]">
+          <div class="text-xs font-extrabold text-white">
+            <i class="fa-regular fa-images text-[#feca57] mr-1.5"></i>
+            Galería de ${esc(ver.label || 'esta versión')} (${photos.length})
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="cursor-pointer h-8 px-3 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+              <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir fotos</span>
+              <input type="file" accept="image/*" multiple onchange="window.MVArsenal.uploadVersionPhotos(event, '${ver.id}')" class="hidden" />
+            </label>
+            <input type="url" placeholder="O pega enlace y Enter..."
+                   onkeydown="if(event.key==='Enter'){ event.preventDefault(); window.MVArsenal.addVersionPhotoUrl('${ver.id}', this.value); this.value=''; }"
+                   class="h-8 w-48 sm:w-56 px-2.5 rounded-xl bg-[#181e26] border border-white/10 text-white text-[11px] focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+        </div>
+
+        ${photos.length === 0 ? `
+          <div class="py-12 text-center rounded-2xl bg-[#101419]/75 border border-dashed border-white/12 text-xs text-[#8c9baa]">
+            Sube ilustraciones, renders o capturas para esta encarnación de ${esc(master.name)}.
+          </div>
+        ` : `
+          <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+            ${photos.map((src, idx) => `
+              <div onclick="window.MVArsenal.openVersionLightbox('${ver.id}', ${idx})"
+                   class="group relative aspect-[4/5] rounded-xl overflow-hidden border-2 ${idx === avIdx ? 'border-[#feca57]' : 'border-white/12'} bg-[#101418] cursor-pointer">
+                <img src="${src}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                ${idx === avIdx ? `
+                  <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[#feca57] text-[9px] font-extrabold border border-[#feca57]/40">
+                    Avatar
+                  </span>
+                ` : ''}
+                <div onclick="event.stopPropagation()"
+                     class="absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/90 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-between">
+                  <button type="button" onclick="window.MVArsenal.setVersionAvatar('${ver.id}', ${idx})" title="Usar como avatar"
+                          class="px-2 py-0.5 rounded bg-black/75 hover:bg-[#feca57] hover:text-black text-white text-[10px] font-extrabold">★</button>
+                  <button type="button" onclick="window.MVArsenal.deleteVersionPhoto('${ver.id}', ${idx})" title="Eliminar foto"
+                          class="px-2 py-0.5 rounded bg-black/75 hover:bg-red-500 text-white text-[10px] font-extrabold">✕</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. SUB-PESTAÑA GLOBAL: CATÁLOGO DE ARSENAL (EN PERSONAJES)
+   * ------------------------------------------------------------------------ */
+  function renderArsenalSubTab(host) {
+    const vault = ensureVault();
+    if (!host || !vault) return;
+
+    const all = vault.arsenal;
+    const q = m21State.search.trim().toLowerCase();
+
+    // Opciones de dueños y obras presentes
+    const ownersMap = new Map();
+    const worksMap = new Map();
+    all.forEach(a => {
+      if (a.originMasterId) {
+        const m = getMasterById(a.originMasterId);
+        if (m) ownersMap.set(m.id, m.name);
+      }
+      if (a.sourceItemId) {
+        const w = getWorkById(a.sourceItemId);
+        if (w) worksMap.set(w.id, w.title);
+      }
+    });
+    const ownerOpts = Array.from(ownersMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+    const workOpts = Array.from(worksMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+
+    const filtered = all.filter(a => {
+      if (m21State.category !== 'all' && a.category !== m21State.category) return false;
+      if (m21State.ownerFilter !== 'all' && a.originMasterId !== m21State.ownerFilter) return false;
+      if (m21State.workFilter !== 'all' && a.sourceItemId !== m21State.workFilter) return false;
+      if (!q) return true;
+      const hay = `${a.name} ${a.description || ''} ${a.powerTag || ''} ${getOwnerDisplayName(a)} ${a.sourceTitle || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    host.innerHTML = `
+      <div class="space-y-4 pt-2">
+        <!-- Cabecera Arsenal -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-bolt text-[#c084fc]"></i>
+                <span>Arsenal y Habilidades</span>
+              </h1>
+              <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${all.length}</span>
+            </div>
+            <p class="text-xs text-[#8c9baa] mt-1">
+              Inventario modular de armas, Stands, técnicas, transformaciones y artefactos reutilizables entre cualquier personaje.
+            </p>
+          </div>
+
+          <button type="button" onclick="window.MVArsenal.openCreateArsenalModal()"
+                  class="h-10 px-4 rounded-xl bg-[#c084fc] hover:brightness-105 text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg flex-shrink-0">
+            <i class="fa-solid fa-plus"></i>
+            <span>Nuevo Ítem de Arsenal</span>
+          </button>
+        </div>
+
+        <!-- Filtros por categoría -->
+        <div class="space-y-2.5">
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <button type="button" onclick="window.MVArsenal.setCategoryFilter('all')"
+                    class="px-3 py-1.5 rounded-xl text-[11px] font-bold border flex-shrink-0 transition-colors ${
+                      m21State.category === 'all' ? 'bg-[#262f3a] text-white border-white/25' : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                    }">Todos (${all.length})</button>
+            ${ARSENAL_CATEGORIES.map(c => {
+              const cnt = all.filter(x => x.category === c.id).length;
+              const act = m21State.category === c.id;
+              return `
+                <button type="button" onclick="window.MVArsenal.setCategoryFilter('${c.id}')"
+                        class="px-3 py-1.5 rounded-xl text-[11px] font-bold border flex-shrink-0 transition-colors flex items-center gap-1.5 ${
+                          act ? 'bg-[#262f3a] text-white' : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                        }" style="${act ? `border-color:${c.color};` : ''}">
+                  <i class="fa-solid ${c.icon} text-[10px]" style="color:${c.color}"></i>
+                  <span>${c.short}</span>
+                  ${cnt > 0 ? `<span class="opacity-70">(${cnt})</span>` : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="flex flex-col md:flex-row gap-2">
+            <div class="relative flex-1">
+              <i class="fa-solid fa-magnifying-glass text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+              <input id="mv-ars-search-inp" type="text" value="${esc(m21State.search)}"
+                     placeholder="Buscar arma, Stand, habilidad, portador u obra..."
+                     oninput="window.MVArsenal.setSearch(this.value)"
+                     class="w-full h-9 pl-9 pr-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#c084fc]" />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              ${ownerOpts.length > 0 ? `
+                <select onchange="window.MVArsenal.setOwnerFilter(this.value)"
+                        class="h-9 px-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs font-semibold focus:outline-none max-w-[190px]">
+                  <option value="all" ${m21State.ownerFilter === 'all' ? 'selected' : ''}>Todos los portadores</option>
+                  ${ownerOpts.map(([id, name]) => `<option value="${esc(id)}" ${m21State.ownerFilter === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+                </select>
+              ` : ''}
+              ${workOpts.length > 0 ? `
+                <select onchange="window.MVArsenal.setWorkFilter(this.value)"
+                        class="h-9 px-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs font-semibold focus:outline-none max-w-[190px]">
+                  <option value="all" ${m21State.workFilter === 'all' ? 'selected' : ''}>Todas las obras</option>
+                  ${workOpts.map(([id, title]) => `<option value="${esc(id)}" ${m21State.workFilter === id ? 'selected' : ''}>${esc(title)}</option>`).join('')}
+                </select>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- Cuadrícula compacta de Arsenal -->
+        ${filtered.length === 0 ? `
+          <div class="py-14 px-4 text-center rounded-2xl bg-[#181d23]/70 border border-dashed border-white/15 space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-[#c084fc]/12 border border-[#c084fc]/30 text-[#c084fc] mx-auto flex items-center justify-center text-lg">
+              <i class="fa-solid fa-bolt"></i>
+            </div>
+            <div class="space-y-1">
+              <h3 class="text-sm font-extrabold text-white">
+                ${all.length === 0 ? 'Tu Arsenal Modular está listo' : 'Sin coincidencias con esos filtros'}
+              </h3>
+              <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+                Guarda Stands, armas legendarias, jutsus, transformaciones o artefactos con imagen y su portador original para equiparlos por versión o mezclarlos en la Arena VS.
+              </p>
+            </div>
+            <button type="button" onclick="window.MVArsenal.openCreateArsenalModal()"
+                    class="px-4 py-2 rounded-xl bg-[#c084fc] text-black font-extrabold text-xs">
+              <i class="fa-solid fa-plus mr-1"></i>Crear primer ítem
+            </button>
+          </div>
+        ` : `
+          <div class="mv-arsenal-grid-compact">
+            ${filtered.map(item => renderGlobalArsenalCardHTML(item)).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderGlobalArsenalCardHTML(item) {
+    const cat = getCatMeta(item.category);
+    const ownerName = getOwnerDisplayName(item);
+    const eqCount = getEquippersOfArsenal(item.id).length;
+
+    return `
+      <div onclick="window.MVArsenal.openArsenalEditor('${item.id}')"
+           class="mv-arsenal-card cursor-pointer flex flex-col group">
+        <div class="relative aspect-square bg-[#0e1217] overflow-hidden flex items-center justify-center">
+          ${item.image
+            ? `<img src="${item.image}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />`
+            : `<i class="fa-solid ${cat.icon} text-2xl opacity-35" style="color:${cat.color}"></i>`}
+          <div class="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 to-transparent pointer-events-none"></div>
+
+          <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/80 border text-[8.5px] font-extrabold inline-flex items-center gap-1"
+                style="color:${cat.color}; border-color:${cat.color}55;">
+            <i class="fa-solid ${cat.icon} text-[7.5px]"></i><span>${esc(cat.short)}</span>
+          </span>
+
+          ${eqCount > 0 ? `
+            <span title="Equipado en ${eqCount} versión(es)"
+                  class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/80 border border-white/15 text-[8.5px] font-extrabold text-[#dce4ec]">
+              <i class="fa-solid fa-user-check text-[#00e054] text-[7.5px] mr-0.5"></i>${eqCount}
+            </span>
+          ` : ''}
+
+          ${item.powerTag ? `
+            <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[8.5px] font-bold text-[#feca57] border border-[#feca57]/30">
+              ${esc(item.powerTag)}
+            </span>
+          ` : ''}
+        </div>
+
+        <div class="p-2 flex-1 flex flex-col justify-between gap-0.5">
+          <div class="text-[11px] font-extrabold text-white truncate leading-tight">${esc(item.name)}</div>
+          <div class="text-[9.5px] text-[#8c9baa] truncate">
+            ${ownerName ? `De: ${esc(ownerName)}` : esc(item.sourceTitle || cat.label)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. MODAL CREAR / EDITAR ÍTEM DE ARSENAL
+   * ------------------------------------------------------------------------ */
+  function openCreateArsenalModal(presetMasterId = null, presetVersionId = null) {
+    m21State.editingItemId = null;
+    m21State.draftImage = '';
+    m21State.autoEquipTarget = (presetMasterId && presetVersionId)
+      ? { masterId: presetMasterId, versionId: presetVersionId }
+      : null;
+    renderArsenalEditorModal(null, presetMasterId, presetVersionId);
+  }
+
+  function openArsenalEditor(arsenalId) {
+    const item = getArsenalById(arsenalId);
+    if (!item) return;
+    m21State.editingItemId = item.id;
+    m21State.draftImage = item.image || '';
+    m21State.autoEquipTarget = null;
+    renderArsenalEditorModal(item, item.originMasterId || null, item.originVersionId || null);
+  }
+
+  function closeArsenalEditor() {
+    document.getElementById('mv-arsenal-modal')?.remove();
+    m21State.editingItemId = null;
+    m21State.draftImage = '';
+    m21State.autoEquipTarget = null;
+  }
+
+  function renderArsenalEditorModal(item, presetMasterId, presetVersionId) {
+    document.getElementById('mv-arsenal-modal')?.remove();
+    const vault = ensureVault();
+    if (!vault) return;
+
+    const isEdit = !!item;
+    const masters = vault.masters.slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    const works = getShelfItems().slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    const presetMaster = presetMasterId ? getMasterById(presetMasterId) : null;
+    const presetVer = (presetMaster && presetVersionId)
+      ? getMasterVersions(presetMaster).find(v => v.id === presetVersionId)
+      : null;
+    const presetWorkId = item ? (item.sourceItemId || '') : (presetVer?.sourceItemId || '');
+    const equippers = isEdit ? getEquippersOfArsenal(item.id) : [];
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-arsenal-modal';
+    modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+    modal.onclick = (e) => { if (e.target === modal) closeArsenalEditor(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-lg max-h-[92vh] rounded-t-2xl sm:rounded-2xl bg-[#181d23] border border-white/12 shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between flex-shrink-0">
+          <h3 class="text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-bolt text-[#c084fc]"></i>
+            <span>${isEdit ? 'Editar Ítem de Arsenal' : 'Nuevo Ítem de Arsenal'}</span>
+          </h3>
+          <button type="button" onclick="window.MVArsenal.closeArsenalEditor()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <form onsubmit="window.MVArsenal.submitArsenalForm(event)" class="flex-1 overflow-y-auto p-5 space-y-3.5">
+          <!-- Vista previa e imagen -->
+          <div class="flex items-center gap-3.5">
+            <div id="mv-ars-img-preview"
+                 class="w-20 h-20 rounded-xl overflow-hidden bg-[#101418] border border-white/15 flex items-center justify-center flex-shrink-0">
+              ${m21State.draftImage
+                ? `<img src="${m21State.draftImage}" class="w-full h-full object-cover" />`
+                : `<i class="fa-solid fa-bolt text-2xl text-[#465362]"></i>`}
+            </div>
+            <div class="flex-1 space-y-2 min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#c084fc] hover:brightness-105 text-black font-extrabold text-[11px] inline-flex items-center gap-1.5">
+                  <i class="fa-solid fa-image"></i><span>Subir imagen</span>
+                  <input type="file" accept="image/*" onchange="window.MVArsenal.uploadDraftImage(event)" class="hidden" />
+                </label>
+                ${m21State.draftImage ? `
+                  <button type="button" onclick="window.MVArsenal.clearDraftImage()"
+                          class="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#9ab] text-[11px] font-bold">
+                    Quitar
+                  </button>
+                ` : ''}
+              </div>
+              <input id="mv-ars-img-url" type="url" placeholder="O pega enlace de imagen y sal del campo..."
+                     onchange="window.MVArsenal.setDraftImageUrl(this.value)"
+                     class="w-full h-8 px-2.5 rounded-lg bg-[#12161a] border border-white/10 text-white text-[11px] focus:outline-none focus:border-[#c084fc]" />
+            </div>
+          </div>
+
+          <!-- Nombre y Categoría -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre *</label>
+              <input id="mv-ars-name" type="text" required value="${esc(item?.name || '')}"
+                     placeholder="Ej: Gold Experience Requiem, Susanoo..."
+                     class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#c084fc]" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Tipo</label>
+              <select id="mv-ars-cat" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-semibold focus:outline-none focus:border-[#c084fc]">
+                ${ARSENAL_CATEGORIES.map(c => `<option value="${c.id}" ${(item?.category || 'ability') === c.id ? 'selected' : ''}>${c.label}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <!-- Portador original (Canon) y Etiqueta corta -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Portador original (Canon)</label>
+              <select id="mv-ars-owner" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#c084fc]">
+                <option value="">— Ninguno / Genérico —</option>
+                ${masters.map(m => `
+                  <option value="${esc(m.id)}" ${(presetMasterId || '') === m.id ? 'selected' : ''}>
+                    ${m.entityType === 'bestiary' ? '🐉' : '👤'} ${esc(m.name)}
+                  </option>
+                `).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Etiqueta táctica (opcional)</label>
+              <input id="mv-ars-tag" type="text" value="${esc(item?.powerTag || '')}"
+                     placeholder="Ej: Hax, Cuerpo a cuerpo, Pasiva..."
+                     class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#c084fc]" />
+            </div>
+          </div>
+
+          <!-- Obra de origen -->
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Obra de origen (opcional)</label>
+            <select id="mv-ars-work" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none">
+              <option value="">— Sin vincular —</option>
+              ${works.map(w => `<option value="${esc(w.id)}" ${presetWorkId === w.id ? 'selected' : ''}>${esc(w.title)}</option>`).join('')}
+            </select>
+          </div>
+
+          <!-- Descripción -->
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Descripción / Qué hace</label>
+            <textarea id="mv-ars-desc" rows="2" placeholder="Efectos, alcance, debilidades o reglas especiales..."
+                      class="w-full p-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#c084fc] resize-none">${esc(item?.description || '')}</textarea>
+          </div>
+
+          ${!isEdit && !m21State.autoEquipTarget ? `
+            <label class="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer select-none pt-1">
+              <input id="mv-ars-autoequip" type="checkbox" checked class="rounded accent-[#c084fc]" />
+              <span>Equipar automáticamente en la Versión Definitiva del portador original</span>
+            </label>
+          ` : ''}
+
+          ${isEdit && equippers.length > 0 ? `
+            <div class="p-3 rounded-xl bg-[#12161a] border border-white/[0.07] space-y-1.5">
+              <div class="text-[10px] font-extrabold uppercase text-[#8c9baa]">Equipado actualmente en (${equippers.length}):</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${equippers.map(eq => `
+                  <button type="button" onclick="window.MVArsenal.jumpToEquipper('${eq.master.id}', '${eq.version.id}')"
+                          class="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-[#40bcf4] hover:text-black text-[10.5px] font-bold text-[#dce4ec] transition-colors">
+                    ${esc(eq.master.name)} · ${esc(eq.version.label || 'Base')}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- Botones -->
+          <div class="pt-2 flex items-center justify-between gap-2 border-t border-white/[0.07]">
+            ${isEdit ? `
+              <button type="button" onclick="window.MVArsenal.deleteArsenalItem('${item.id}')"
+                      class="h-9 px-3 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs font-bold">
+                <i class="fa-solid fa-trash-can mr-1"></i>Eliminar
+              </button>
+            ` : '<span></span>'}
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="window.MVArsenal.closeArsenalEditor()"
+                      class="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+              <button type="submit"
+                      class="h-9 px-4 rounded-xl bg-[#c084fc] hover:brightness-105 text-black text-xs font-extrabold">
+                ${isEdit ? 'Guardar cambios' : (m21State.autoEquipTarget ? 'Crear y equipar' : 'Guardar en Arsenal')}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    setTimeout(() => document.getElementById('mv-ars-name')?.focus(), 40);
+  }
+
+  async function submitArsenalForm(e) {
+    e.preventDefault();
+    const vault = ensureVault();
+    if (!vault) return;
+
+    const name = (document.getElementById('mv-ars-name')?.value || '').trim();
+    if (!name) return;
+    const category = document.getElementById('mv-ars-cat')?.value || 'ability';
+    const originMasterId = document.getElementById('mv-ars-owner')?.value || '';
+    const ownerObj = originMasterId ? getMasterById(originMasterId) : null;
+    const powerTag = (document.getElementById('mv-ars-tag')?.value || '').trim();
+    const sourceItemId = document.getElementById('mv-ars-work')?.value || '';
+    const workObj = sourceItemId ? getWorkById(sourceItemId) : null;
+    const description = (document.getElementById('mv-ars-desc')?.value || '').trim();
+
+    if (m21State.editingItemId) {
+      const existing = getArsenalById(m21State.editingItemId);
+      if (existing) {
+        existing.name = name;
+        existing.category = category;
+        existing.image = m21State.draftImage || '';
+        existing.originMasterId = originMasterId;
+        existing.originOwnerName = ownerObj ? ownerObj.name : '';
+        existing.powerTag = powerTag;
+        existing.sourceItemId = sourceItemId;
+        existing.sourceTitle = workObj ? workObj.title : '';
+        existing.description = description;
+      }
+      await persist();
+      closeArsenalEditor();
+      if (m21State.masterId) renderReworkedMasterModal();
+      window.MVVault?.render();
+      toast(`"${name}" actualizado`);
+    } else {
+      const newItem = {
+        id: uid('ars'),
+        name,
+        category,
+        image: m21State.draftImage || '',
+        originMasterId,
+        originVersionId: m21State.autoEquipTarget?.versionId || '',
+        originOwnerName: ownerObj ? ownerObj.name : '',
+        powerTag,
+        sourceItemId,
+        sourceTitle: workObj ? workObj.title : '',
+        description,
+        createdAt: Date.now()
+      };
+      vault.arsenal.unshift(newItem);
+
+      // Equipar en la versión destino si se creó desde la ficha de una versión
+      if (m21State.autoEquipTarget) {
+        const m = getMasterById(m21State.autoEquipTarget.masterId);
+        const v = getMasterVersions(m).find(x => x.id === m21State.autoEquipTarget.versionId);
+        if (v) {
+          if (!Array.isArray(v.arsenalIds)) v.arsenalIds = [];
+          if (!v.arsenalIds.includes(newItem.id)) v.arsenalIds.push(newItem.id);
+        }
+      } else if (ownerObj && document.getElementById('mv-ars-autoequip')?.checked) {
+        const defV = getDefinitiveVersion(ownerObj);
+        if (defV) {
+          if (!Array.isArray(defV.arsenalIds)) defV.arsenalIds = [];
+          if (!defV.arsenalIds.includes(newItem.id)) defV.arsenalIds.push(newItem.id);
+        }
+      }
+
+      await persist();
+      closeArsenalEditor();
+      if (m21State.masterId) renderReworkedMasterModal();
+      window.MVVault?.render();
+      toast(`"${name}" añadido al Arsenal`);
+    }
+  }
+
+  async function deleteArsenalItem(arsenalId) {
+    const vault = ensureVault();
+    const target = getArsenalById(arsenalId);
+    if (!vault || !target) return;
+    if (!window.confirm(`¿Eliminar "${target.name}" del Arsenal? Se desequipará de todas las versiones.`)) return;
+
+    vault.arsenal = vault.arsenal.filter(a => a.id !== arsenalId);
+    vault.masters.forEach(m => {
+      getMasterVersions(m).forEach(v => {
+        if (Array.isArray(v.arsenalIds)) {
+          v.arsenalIds = v.arsenalIds.filter(id => id !== arsenalId);
+        }
+      });
+    });
+
+    await persist();
+    closeArsenalEditor();
+    if (m21State.masterId) renderReworkedMasterModal();
+    window.MVVault?.render();
+    toast('Ítem eliminado del Arsenal', 'info');
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. MODAL SELECTOR PARA EQUIPAR ÍTEMS DEL CATÁLOGO EN UNA VERSIÓN
+   * ------------------------------------------------------------------------ */
+  function openEquipPicker(masterId, versionId) {
+    m21State.pickerTarget = { masterId, versionId };
+    m21State.pickerSearch = '';
+    m21State.pickerCat = 'all';
+    renderEquipPickerModal();
+  }
+
+  function closeEquipPicker() {
+    m21State.pickerTarget = null;
+    document.getElementById('mv-arsenal-picker-modal')?.remove();
+  }
+
+  function renderEquipPickerModal() {
+    const vault = ensureVault();
+    if (!vault || !m21State.pickerTarget) return;
+    const master = getMasterById(m21State.pickerTarget.masterId);
+    const ver = getMasterVersions(master).find(v => v.id === m21State.pickerTarget.versionId);
+    if (!master || !ver) return;
+
+    const equippedSet = new Set(Array.isArray(ver.arsenalIds) ? ver.arsenalIds : []);
+    const q = m21State.pickerSearch.trim().toLowerCase();
+
+    const visible = vault.arsenal.filter(a => {
+      if (m21State.pickerCat !== 'all' && a.category !== m21State.pickerCat) return false;
+      if (!q) return true;
+      return `${a.name} ${a.description || ''} ${getOwnerDisplayName(a)}`.toLowerCase().includes(q);
+    });
+
+    let modal = document.getElementById('mv-arsenal-picker-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-arsenal-picker-modal';
+      modal.className = 'fixed inset-0 z-[72] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeEquipPicker(); };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-2xl max-h-[88vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between gap-2 flex-shrink-0">
+          <div>
+            <h3 class="text-sm font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-box-open text-[#40bcf4]"></i>
+              <span>Equipar a ${esc(master.name)} (${esc(ver.label || 'Versión')})</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">Toca cualquier arma o habilidad para equiparla o quitarla (puedes prestarle ítems de otros personajes).</p>
+          </div>
+          <button type="button" onclick="window.MVArsenal.closeEquipPicker()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c]/70 border-b border-white/[0.06] space-y-2 flex-shrink-0">
+          <div class="flex items-center gap-2">
+            <input id="mv-ars-pick-search" type="text" value="${esc(m21State.pickerSearch)}"
+                   placeholder="Buscar en catálogo de Arsenal..."
+                   oninput="window.MVArsenal.setPickerSearch(this.value)"
+                   class="flex-1 h-9 px-3 rounded-xl bg-[#101418] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+            <button type="button" onclick="window.MVArsenal.closeEquipPicker(); window.MVArsenal.openCreateArsenalModal('${master.id}', '${ver.id}')"
+                    class="h-9 px-3 rounded-xl bg-[#c084fc] text-black text-xs font-extrabold flex-shrink-0">
+              + Nuevo
+            </button>
+          </div>
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <button type="button" onclick="window.MVArsenal.setPickerCat('all')"
+                    class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold flex-shrink-0 ${m21State.pickerCat === 'all' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+              Todos
+            </button>
+            ${ARSENAL_CATEGORIES.map(c => `
+              <button type="button" onclick="window.MVArsenal.setPickerCat('${c.id}')"
+                      class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold flex-shrink-0 ${m21State.pickerCat === c.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                <i class="fa-solid ${c.icon} mr-1 text-[9.5px]" style="color:${c.color}"></i>${c.short}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4">
+          ${visible.length === 0 ? `
+            <div class="py-10 text-center text-xs text-[#8c9baa]">
+              ${vault.arsenal.length === 0
+                ? 'Aún no hay ítems en tu catálogo de Arsenal. Pulsa "+ Nuevo" para crear el primero.'
+                : 'No hay resultados con ese filtro.'}
+            </div>
+          ` : `
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+              ${visible.map(a => {
+                const cat = getCatMeta(a.category);
+                const isEq = equippedSet.has(a.id);
+                const ownerName = getOwnerDisplayName(a);
+                return `
+                  <div onclick="window.MVArsenal.toggleEquipItem('${a.id}')"
+                       class="relative rounded-xl overflow-hidden border-2 cursor-pointer transition-all bg-[#14181c] ${
+                         isEq ? 'border-[#00e054] ring-2 ring-[#00e054]/25' : 'border-white/10 hover:border-white/30'
+                       }">
+                    <div class="aspect-square bg-[#0e1217] flex items-center justify-center overflow-hidden">
+                      ${a.image ? `<img src="${a.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid ${cat.icon} text-2xl opacity-35" style="color:${cat.color}"></i>`}
+                    </div>
+                    <span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black border ${
+                      isEq ? 'bg-[#00e054] text-black border-[#00e054]' : 'bg-black/70 text-transparent border-white/30'
+                    }">✓</span>
+                    <div class="p-2">
+                      <div class="text-[11px] font-extrabold text-white truncate">${esc(a.name)}</div>
+                      <div class="text-[9.5px] truncate mt-0.5" style="color:${cat.color}">
+                        ${ownerName ? `De: ${esc(ownerName)}` : esc(cat.short)}
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex items-center justify-between flex-shrink-0">
+          <span class="text-xs text-[#9ab]">Equipados en esta versión: <strong class="text-white">${equippedSet.size}</strong></span>
+          <button type="button" onclick="window.MVArsenal.closeEquipPicker()"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. CONTROLADORES Y API PÚBLICA (window.MVArsenal)
+   * ------------------------------------------------------------------------ */
+  function getActiveMaster() {
+    return getMasterById(m21State.masterId);
+  }
+
+  window.MVArsenal = {
+    CATEGORIES: ARSENAL_CATEGORIES,
+    getArsenalList: () => ensureVault()?.arsenal || [],
+    getItemById: getArsenalById,
+    getVersionArsenal: getVersionArsenalItems,
+    getOwnerDisplayName,
+
+    // Modal reworkeado de Personaje / Bestiario
+    openMasterModal: openReworkedMasterModal,
+    closeMasterModal: closeReworkedMasterModal,
+    setDossierTab(tab) {
+      m21State.activeTab = tab;
+      renderReworkedMasterModal();
+    },
+    selectVersion(verId) {
+      m21State.versionId = verId;
+      renderReworkedMasterModal();
+    },
+
+    async updateMasterField(field, value) {
+      const m = getActiveMaster();
+      if (!m) return;
+      const clean = String(value || '').trim();
+      if (field === 'name' && !clean) return;
+      m[field] = clean;
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    async deleteMaster(masterId) {
+      const vault = ensureVault();
+      const target = getMasterById(masterId);
+      if (!vault || !target) return;
+      if (!window.confirm(`¿Eliminar "${target.name}" y todas sus versiones?`)) return;
+      vault.masters = vault.masters.filter(m => m.id !== masterId);
+      await persist();
+      await syncShelf();
+      closeReworkedMasterModal();
+      window.MVVault?.render();
+      toast('Ficha eliminada', 'info');
+    },
+
+    async addVersion() {
+      const m = getActiveMaster();
+      if (!m) return;
+      const vers = getMasterVersions(m);
+      const vId = uid('ver');
+      vers.push({
+        id: vId,
+        label: `Versión ${vers.length + 1}`,
+        sourceItemId: '',
+        sourceTitle: '',
+        year: '',
+        rating: 0,
+        notes: '',
+        avatarIdx: 0,
+        photos: [],
+        arsenalIds: [],
+        linkedItemCharRef: null
+      });
+      if (!m.definitiveVersionId) m.definitiveVersionId = vId;
+      m21State.versionId = vId;
+      await persist();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    async setDefinitiveVersion(verId) {
+      const m = getActiveMaster();
+      if (!m) return;
+      m.definitiveVersionId = verId;
+      await persist();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+      toast('Versión Definitiva actualizada');
+    },
+
+    async deleteVersion(verId) {
+      const m = getActiveMaster();
+      if (!m) return;
+      const vers = getMasterVersions(m);
+      if (vers.length <= 1) return;
+      m.versions = vers.filter(v => v.id !== verId);
+      if (m.definitiveVersionId === verId) m.definitiveVersionId = m.versions[0]?.id || null;
+      m21State.versionId = m.versions[0]?.id || null;
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    previewRating(rangeEl) {
+      const val = parseFloat(rangeEl.value || '0');
+      const col = getTrafficColor(val);
+      rangeEl.style.accentColor = col;
+      const lbl = document.getElementById('mv-m21-rate-lbl');
+      if (lbl) {
+        lbl.style.color = col;
+        lbl.textContent = val > 0 ? `★ ${val.toFixed(1)} / 10` : 'Sin nota';
+      }
+    },
+
+    async updateVersionField(verId, field, value) {
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v) return;
+      if (field === 'rating') {
+        v.rating = Math.round((Number(value) || 0) * 10) / 10;
+      } else if (field === 'year') {
+        const s = String(value || '').trim();
+        v.year = /^\d{4}$/.test(s) ? s : '';
+      } else {
+        v[field] = String(value || '').trim();
+      }
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    async updateVersionWork(verId, itemId) {
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v) return;
+      v.sourceItemId = itemId || '';
+      const it = getWorkById(itemId);
+      if (it) {
+        v.sourceTitle = it.title || '';
+        if (!v.year && it.gotyYear) v.year = it.gotyYear;
+      }
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    async uploadVersionPhotos(event, verId) {
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v) return;
+      if (!Array.isArray(v.photos)) v.photos = [];
+      toast(`Comprimiendo ${files.length} foto(s)...`, 'info');
+      for (const f of files) {
+        const b64 = await compressImage(f, 720, 0.82);
+        v.photos.push(b64);
+      }
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+      toast(`${files.length} foto(s) añadidas`);
+    },
+
+    async addVersionPhotoUrl(verId, url) {
+      const clean = String(url || '').trim();
+      if (!clean) return;
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v) return;
+      let finalSrc = clean;
+      if (typeof window.convertUrlToOfflineBase64 === 'function') {
+        finalSrc = await window.convertUrlToOfflineBase64(clean);
+      }
+      if (!Array.isArray(v.photos)) v.photos = [];
+      v.photos.push(finalSrc);
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+      toast('Imagen añadida');
+    },
+
+    async setVersionAvatar(verId, idx) {
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v) return;
+      v.avatarIdx = idx;
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    async deleteVersionPhoto(verId, idx) {
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v || !Array.isArray(v.photos)) return;
+      v.photos.splice(idx, 1);
+      if (v.avatarIdx >= v.photos.length) v.avatarIdx = 0;
+      await persist();
+      await syncShelf();
+      renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+
+    openVersionLightbox(verId, idx) {
+      const m = getActiveMaster();
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!m || !v || !Array.isArray(v.photos) || !v.photos.length) return;
+      if (window.MVVault && typeof window.MVVault.openLightbox === 'function') {
+        window.MVVault.openLightbox(v.photos, idx, `${m.name} — ${v.label}`);
+      }
+    },
+
+    // Filtros catálogo Arsenal
+    setCategoryFilter(c) { m21State.category = c; window.MVVault?.render(); },
+    setOwnerFilter(o) { m21State.ownerFilter = o; window.MVVault?.render(); },
+    setWorkFilter(w) { m21State.workFilter = w; window.MVVault?.render(); },
+    setSearch(val) {
+      m21State.search = val || '';
+      const pos = document.getElementById('mv-ars-search-inp')?.selectionStart || m21State.search.length;
+      window.MVVault?.render();
+      const inp = document.getElementById('mv-ars-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+
+    // Editor de Arsenal
+    openCreateArsenalModal,
+    openArsenalEditor,
+    closeArsenalEditor,
+    submitArsenalForm,
+    deleteArsenalItem,
+    jumpToEquipper(masterId, verId) {
+      closeArsenalEditor();
+      openReworkedMasterModal(masterId, verId, 'arsenal');
+    },
+    async uploadDraftImage(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      m21State.draftImage = await compressImage(file, 640, 0.82);
+      const prev = document.getElementById('mv-ars-img-preview');
+      if (prev) prev.innerHTML = `<img src="${m21State.draftImage}" class="w-full h-full object-cover" />`;
+    },
+    async setDraftImageUrl(url) {
+      const clean = String(url || '').trim();
+      if (!clean) return;
+      let src = clean;
+      if (typeof window.convertUrlToOfflineBase64 === 'function') {
+        src = await window.convertUrlToOfflineBase64(clean);
+      }
+      m21State.draftImage = src;
+      const prev = document.getElementById('mv-ars-img-preview');
+      if (prev) prev.innerHTML = `<img src="${src}" class="w-full h-full object-cover" />`;
+    },
+    clearDraftImage() {
+      m21State.draftImage = '';
+      const prev = document.getElementById('mv-ars-img-preview');
+      if (prev) prev.innerHTML = `<i class="fa-solid fa-bolt text-2xl text-[#465362]"></i>`;
+    },
+
+    // Selector de equipar / desequipar por versión
+    openEquipPicker,
+    closeEquipPicker,
+    setPickerCat(c) { m21State.pickerCat = c; renderEquipPickerModal(); },
+    setPickerSearch(val) {
+      m21State.pickerSearch = val || '';
+      const pos = document.getElementById('mv-ars-pick-search')?.selectionStart || m21State.pickerSearch.length;
+      renderEquipPickerModal();
+      const inp = document.getElementById('mv-ars-pick-search');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    async toggleEquipItem(arsenalId) {
+      if (!m21State.pickerTarget) return;
+      const m = getMasterById(m21State.pickerTarget.masterId);
+      const v = getMasterVersions(m).find(x => x.id === m21State.pickerTarget.versionId);
+      if (!v) return;
+      if (!Array.isArray(v.arsenalIds)) v.arsenalIds = [];
+      const idx = v.arsenalIds.indexOf(arsenalId);
+      if (idx > -1) v.arsenalIds.splice(idx, 1);
+      else v.arsenalIds.push(arsenalId);
+      await persist();
+      renderEquipPickerModal();
+      if (m21State.masterId === m.id) renderReworkedMasterModal();
+      window.MVVault?.render();
+    },
+    async unequipFromVersion(masterId, verId, arsenalId) {
+      const m = getMasterById(masterId);
+      const v = getMasterVersions(m).find(x => x.id === verId);
+      if (!v || !Array.isArray(v.arsenalIds)) return;
+      v.arsenalIds = v.arsenalIds.filter(id => id !== arsenalId);
+      await persist();
+      if (m21State.masterId === masterId) renderReworkedMasterModal();
+      window.MVVault?.render();
+      toast('Desequipado de esta versión', 'info');
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 8. INTEGRACIÓN LIMPIA CON MVVault (1.1), Bestiario (1.2) Y TECLADO
+   * ------------------------------------------------------------------------ */
+  function hookIntoVault() {
+    injectM21Styles();
+
+    if (window.MVVault) {
+      // 1. Registrar sub-pestaña global "Arsenal"
+      if (typeof window.MVVault.registerSubTab === 'function') {
+        window.MVVault.registerSubTab({
+          id: 'arsenal',
+          label: 'Arsenal',
+          icon: 'fa-solid fa-bolt text-[#c084fc]',
+          render: renderArsenalSubTab
+        });
+      }
+
+      // 2. Reemplazar el modal antiguo por el modal reworkeado
+      if (!window.MVVault._m21ModalReworked) {
+        window.MVVault._m21ModalReworked = true;
+        window.MVVault.openMasterModal = function (masterId, versionId) {
+          openReworkedMasterModal(masterId, versionId);
+        };
+        window.MVVault.closeMasterModal = function () {
+          closeReworkedMasterModal();
+        };
+      }
+    }
+
+    // 3. Redirigir apertura de Bestiario hacia el mismo modal reworkeado (sin doble barra)
+    if (window.MVBestiaryEvo && !window.MVBestiaryEvo._m21Reworked) {
+      window.MVBestiaryEvo._m21Reworked = true;
+      window.MVBestiaryEvo.openBestiaryDetail = function (entryId, verId) {
+        openReworkedMasterModal(entryId, verId);
+      };
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (document.getElementById('mv-vault-lightbox')) return;
+    if (document.getElementById('mv-arsenal-modal')) { closeArsenalEditor(); return; }
+    if (document.getElementById('mv-arsenal-picker-modal')) { closeEquipPicker(); return; }
+    if (m21State.masterId) closeReworkedMasterModal();
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(hookIntoVault, 700));
+  } else {
+    setTimeout(hookIntoVault, 700);
+  }
+  window.addEventListener('load', () => setTimeout(hookIntoVault, 1050));
+})();
+</script>
+
+
 
 
 
