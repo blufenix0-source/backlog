@@ -10384,3 +10384,1239 @@
 
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 1.2: FIX BARRA DESLIZABLE + FIX CONEXIÓN 1.1 +                -->
+<!--              BESTIARIO / VITRINA DE ÍCONOS + CADENAS DE EVOLUCIÓN     -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 1.1   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. PUENTE EN VIVO PARA QUE 1.1 Y 1.2 LEAN SIEMPRE appState REAL
+   * ------------------------------------------------------------------------ */
+  function bridgeGlobals() {
+    try {
+      if (typeof appState !== 'undefined' && !('appState' in window)) {
+        Object.defineProperty(window, 'appState', {
+          get: function () { return appState; },
+          set: function (v) { appState = v; },
+          configurable: true
+        });
+      }
+    } catch (e) {}
+    try { if (typeof saveStateToDB === 'function' && !window.saveStateToDB) window.saveStateToDB = saveStateToDB; } catch (e) {}
+    try { if (typeof showToast === 'function' && !window.showToast) window.showToast = showToast; } catch (e) {}
+    try { if (typeof convertUrlToOfflineBase64 === 'function' && !window.convertUrlToOfflineBase64) window.convertUrlToOfflineBase64 = convertUrlToOfflineBase64; } catch (e) {}
+  }
+  bridgeGlobals();
+
+  function getAppState() {
+    bridgeGlobals();
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function ensureVault() {
+    const st = getAppState();
+    if (!st) return null;
+    if (!st.settings || typeof st.settings !== 'object') st.settings = {};
+    if (!st.settings.charVault || typeof st.settings.charVault !== 'object') {
+      st.settings.charVault = { masters: [], evolutions: [] };
+    }
+    const v = st.settings.charVault;
+    if (!Array.isArray(v.masters)) v.masters = [];
+    if (!Array.isArray(v.evolutions)) v.evolutions = [];
+    return v;
+  }
+
+  async function persist() {
+    bridgeGlobals();
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    bridgeGlobals();
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getTrafficColor(val) {
+    const n = Number(val || 0);
+    if (n <= 0) return '#8c9baa';
+    if (n < 4.0) return '#ff5252';
+    if (n < 7.0) return '#feca57';
+    return '#00e054';
+  }
+
+  function getShelfItems() {
+    const st = getAppState();
+    return (st && Array.isArray(st.items)) ? st.items : [];
+  }
+
+  function getItemById(id) {
+    if (!id) return null;
+    return getShelfItems().find(i => i.id === id) || null;
+  }
+
+  function compressImage(file, maxSide = 720, quality = 0.82) {
+    if (window.MVVault && typeof window.MVVault.compressImageFile === 'function') {
+      return window.MVVault.compressImageFile(file, maxSide, quality);
+    }
+    return new Promise(resolve => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/webp', quality));
+        };
+        img.onerror = () => resolve(e.target.result);
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. FIX BARRA SUPERIOR DESLIZABLE (MÓVIL + ARRASTRE MOUSE + RUEDA)
+   * ------------------------------------------------------------------------ */
+  function injectFixAndModuleStyles() {
+    if (document.getElementById('mv-m12-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-m12-styles';
+    style.textContent = `
+      /* Barra superior deslizable sin aplastar ni tapar botones */
+      .mv-nav-scroll-strip {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        gap: 0.35rem !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        -webkit-overflow-scrolling: touch !important;
+        scrollbar-width: none !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        padding: 2px 4px !important;
+        position: relative;
+        z-index: 25;
+        cursor: grab;
+      }
+      .mv-nav-scroll-strip::-webkit-scrollbar { display: none !important; }
+      .mv-nav-scroll-strip.is-dragging {
+        cursor: grabbing !important;
+        user-select: none !important;
+      }
+      .mv-nav-scroll-strip > * {
+        flex-shrink: 0 !important;
+        white-space: nowrap !important;
+      }
+      .mv-nav-header-flex {
+        min-width: 0 !important;
+      }
+
+      /* Tarjetas Bestiario y Cadenas de Evolución */
+      .mv-evo-node {
+        background: #14181c;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 14px;
+        transition: border-color 0.16s ease, transform 0.16s ease;
+      }
+      .mv-evo-node:hover {
+        border-color: rgba(64, 188, 244, 0.5);
+        transform: translateY(-2px);
+      }
+      .mv-evo-connector {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-width: 96px;
+        max-width: 136px;
+        flex-shrink: 0;
+        padding: 0 4px;
+      }
+      .mv-evo-track {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-color: rgba(255,255,255,0.18) transparent;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function attachDragAndWheelScroll(el) {
+    if (!el || el.dataset.mvDragScrollBound) return;
+    el.dataset.mvDragScrollBound = '1';
+
+    let isDown = false;
+    let startX = 0;
+    let startScrollLeft = 0;
+    let dragged = false;
+
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      isDown = true;
+      dragged = false;
+      startX = e.pageX;
+      startScrollLeft = el.scrollLeft;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isDown) return;
+      const dx = e.pageX - startX;
+      if (Math.abs(dx) > 6) {
+        dragged = true;
+        el.classList.add('is-dragging');
+        el.scrollLeft = startScrollLeft - dx;
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!isDown) return;
+      isDown = false;
+      el.classList.remove('is-dragging');
+      if (dragged) {
+        setTimeout(() => { dragged = false; }, 40);
+      }
+    });
+
+    // Si el usuario arrastró la barra, evitar disparar el click del botón bajo el cursor
+    el.addEventListener('click', (e) => {
+      if (dragged) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    // Rueda del mouse mueve la barra en horizontal cuando hay overflow
+    el.addEventListener('wheel', (e) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        el.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+  }
+
+  function fixTopNavBar() {
+    injectFixAndModuleStyles();
+    const charBtn = document.getElementById('mv-nav-characters-btn');
+    if (!charBtn) return;
+
+    const navGroup = charBtn.parentElement;
+    if (!navGroup) return;
+
+    // Ubicar el botón Personajes justo después de El GOTY (si existe en el mismo contenedor)
+    const siblings = Array.from(navGroup.children);
+    const gotyBtn = siblings.find(el =>
+      el !== charBtn &&
+      (/goty/i.test(el.id || '') || /goty/i.test(el.getAttribute('onclick') || '') || /el goty/i.test(el.textContent || ''))
+    );
+    if (gotyBtn && gotyBtn.nextElementSibling !== charBtn) {
+      gotyBtn.insertAdjacentElement('afterend', charBtn);
+    }
+
+    // Asegurar que al tocar El GOTY se cierre Personajes sin bloquear el clic de GOTY
+    if (gotyBtn && !gotyBtn.dataset.mvGotyUnblock) {
+      gotyBtn.dataset.mvGotyUnblock = '1';
+      gotyBtn.addEventListener('click', () => {
+        if (window.MVVault && typeof window.MVVault.close === 'function') {
+          window.MVVault.close();
+        }
+      }, true);
+    }
+
+    // Activar barra deslizable horizontal
+    navGroup.classList.add('mv-nav-scroll-strip');
+    if (navGroup.parentElement) {
+      navGroup.parentElement.classList.add('mv-nav-header-flex');
+    }
+    attachDragAndWheelScroll(navGroup);
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. BESTIARIO Y VITRINA DE ÍCONOS (SUB-PESTAÑA EN BÓVEDA DE PERSONAJES)
+   * ------------------------------------------------------------------------ */
+  const BESTIARY_KINDS = [
+    { id: 'boss',     label: 'Jefe',            icon: 'fa-skull',            color: '#ff5252' },
+    { id: 'monster',  label: 'Monstruo / Kaiju',icon: 'fa-dragon',           color: '#ff8000' },
+    { id: 'mecha',    label: 'Mecha / Vehículo',icon: 'fa-robot',            color: '#40bcf4' },
+    { id: 'weapon',   label: 'Arma / Artefacto',icon: 'fa-wand-sparkles',    color: '#feca57' },
+    { id: 'location', label: 'Escenario',       icon: 'fa-mountain-sun',     color: '#00e054' },
+    { id: 'other',    label: 'Ícono / Otro',    icon: 'fa-gem',              color: '#c084fc' }
+  ];
+
+  const m12State = {
+    bSearch: '',
+    bKind: 'all',
+    bWork: 'all',
+    activeEvoId: null,
+    editingStepId: null
+  };
+
+  function getKindMeta(kindId) {
+    return BESTIARY_KINDS.find(k => k.id === kindId) || BESTIARY_KINDS[BESTIARY_KINDS.length - 1];
+  }
+
+  function getBestiaryList() {
+    const vault = ensureVault();
+    if (!vault) return [];
+    return vault.masters.filter(m => m.entityType === 'bestiary');
+  }
+
+  function renderBestiarySubTab(host) {
+    const vault = ensureVault();
+    if (!host || !vault) return;
+
+    const all = getBestiaryList();
+    const worksMap = new Map();
+    all.forEach(m => {
+      (m.versions || []).forEach(v => {
+        if (v.sourceItemId) {
+          const it = getItemById(v.sourceItemId);
+          if (it) worksMap.set(it.id, it.title);
+        }
+      });
+    });
+    const workOpts = Array.from(worksMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+    const q = m12State.bSearch.trim().toLowerCase();
+
+    const filtered = all.filter(m => {
+      if (m12State.bKind !== 'all' && (m.bestiaryKind || 'other') !== m12State.bKind) return false;
+      if (m12State.bWork !== 'all') {
+        const hasW = (m.versions || []).some(v => v.sourceItemId === m12State.bWork);
+        if (!hasW) return false;
+      }
+      if (!q) return true;
+      const hay = [
+        m.name, m.alias, m.threatTag || '',
+        ...(m.versions || []).map(v => `${v.label || ''} ${v.sourceTitle || ''} ${v.year || ''}`)
+      ].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    host.innerHTML = `
+      <div class="space-y-4 pt-2">
+        <!-- Cabecera Bestiario -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-dragon text-[#ff8000]"></i>
+                <span>Bestiario y Vitrina de Íconos</span>
+              </h1>
+              <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${all.length}</span>
+            </div>
+            <p class="text-xs text-[#8c9baa] mt-1">
+              Jefes memorables, kaijus, mechas, armas y escenarios con galerías, variantes y calificación semáforo.
+            </p>
+          </div>
+
+          <button type="button" onclick="window.MVBestiaryEvo.openCreateBestiaryModal()"
+                  class="h-10 px-4 rounded-xl bg-[#ff8000] hover:brightness-105 text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg flex-shrink-0">
+            <i class="fa-solid fa-plus"></i>
+            <span>Nueva Entrada</span>
+          </button>
+        </div>
+
+        <!-- Filtros por tipo + búsqueda -->
+        <div class="space-y-2.5">
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <button type="button" onclick="window.MVBestiaryEvo.setBestiaryKind('all')"
+                    class="px-3 py-1.5 rounded-xl text-[11px] font-bold border flex-shrink-0 transition-colors ${
+                      m12State.bKind === 'all' ? 'bg-[#262f3a] text-white border-white/25' : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                    }">Todos (${all.length})</button>
+            ${BESTIARY_KINDS.map(k => {
+              const cnt = all.filter(x => (x.bestiaryKind || 'other') === k.id).length;
+              const act = m12State.bKind === k.id;
+              return `
+                <button type="button" onclick="window.MVBestiaryEvo.setBestiaryKind('${k.id}')"
+                        class="px-3 py-1.5 rounded-xl text-[11px] font-bold border flex-shrink-0 transition-colors flex items-center gap-1.5 ${
+                          act ? 'bg-[#262f3a] text-white' : 'bg-[#14181c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                        }" style="${act ? `border-color:${k.color};` : ''}">
+                  <i class="fa-solid ${k.icon} text-[10px]" style="color:${k.color}"></i>
+                  <span>${k.label}</span>
+                  ${cnt > 0 ? `<span class="opacity-70">(${cnt})</span>` : ''}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="flex flex-col sm:flex-row gap-2">
+            <div class="relative flex-1">
+              <i class="fa-solid fa-magnifying-glass text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+              <input id="mv-b-search-inp" type="text" value="${esc(m12State.bSearch)}"
+                     placeholder="Buscar jefe, monstruo, arma, escenario u obra..."
+                     oninput="window.MVBestiaryEvo.setBestiarySearch(this.value)"
+                     class="w-full h-10 pl-9 pr-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#ff8000]" />
+            </div>
+            <select onchange="window.MVBestiaryEvo.setBestiaryWork(this.value)"
+                    class="h-10 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs font-semibold focus:outline-none sm:max-w-[220px]">
+              <option value="all" ${m12State.bWork === 'all' ? 'selected' : ''}>Todas las obras</option>
+              ${workOpts.map(([id, title]) => `<option value="${esc(id)}" ${m12State.bWork === id ? 'selected' : ''}>${esc(title)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <!-- Cuadrícula del Bestiario -->
+        ${filtered.length === 0 ? `
+          <div class="py-14 px-4 text-center rounded-2xl bg-[#181d23]/70 border border-dashed border-white/15 space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-[#ff8000]/10 border border-[#ff8000]/25 text-[#ff8000] mx-auto flex items-center justify-center text-lg">
+              <i class="fa-solid fa-dragon"></i>
+            </div>
+            <div class="space-y-1">
+              <h3 class="text-sm font-extrabold text-white">
+                ${all.length === 0 ? 'Tu Bestiario aún está vacío' : 'Sin resultados con esos filtros'}
+              </h3>
+              <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+                Registra monstruos, jefes finales, mechas, armas legendarias o escenarios. Cada entrada soporta múltiples variantes, fases y galerías.
+              </p>
+            </div>
+            <button type="button" onclick="window.MVBestiaryEvo.openCreateBestiaryModal()"
+                    class="px-4 py-2 rounded-xl bg-[#ff8000] text-black font-extrabold text-xs">
+              <i class="fa-solid fa-plus mr-1"></i>Agregar al Bestiario
+            </button>
+          </div>
+        ` : `
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+            ${filtered.map(m => renderBestiaryCardHTML(m)).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderBestiaryCardHTML(entry) {
+    const kind = getKindMeta(entry.bestiaryKind);
+    const versions = Array.isArray(entry.versions) ? entry.versions : [];
+    const defVer = window.MVVault?.getDefinitiveVersion ? window.MVVault.getDefinitiveVersion(entry) : versions[0];
+    const avatar = window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(entry) : '';
+    const rating = Number(defVer?.rating || 0);
+    const col = getTrafficColor(rating);
+    const wTitle = defVer?.sourceItemId ? getItemById(defVer.sourceItemId)?.title : (defVer?.sourceTitle || '');
+
+    return `
+      <div onclick="window.MVBestiaryEvo.openBestiaryDetail('${entry.id}')"
+           class="mv-v-card cursor-pointer flex flex-col group">
+        <div class="relative aspect-[3/4] bg-[#12161a] overflow-hidden flex items-center justify-center">
+          ${avatar
+            ? `<img src="${avatar}" class="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300" />`
+            : `<i class="fa-solid ${kind.icon} text-3xl opacity-30" style="color:${kind.color}"></i>`}
+          <div class="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none"></div>
+
+          <span class="mv-v-pill absolute top-2 left-2 bg-black/80 border backdrop-blur-sm"
+                style="color:${kind.color}; border-color:${kind.color}55;">
+            <i class="fa-solid ${kind.icon} text-[8.5px]"></i>
+            <span>${esc(kind.label)}</span>
+          </span>
+
+          ${rating > 0 ? `
+            <span class="mv-v-pill absolute top-2 right-2 bg-black/80 border border-white/15" style="color:${col}">
+              ★ ${rating.toFixed(1)}
+            </span>
+          ` : ''}
+
+          <div class="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1 text-[10px]">
+            <span class="font-bold text-[#dce4ec] truncate">
+              ${versions.length > 1 ? `${versions.length} variantes` : esc(defVer?.label || '')}
+            </span>
+            ${entry.threatTag ? `<span class="px-1.5 py-0.5 rounded bg-white/10 text-white font-bold text-[9px] flex-shrink-0">${esc(entry.threatTag)}</span>` : ''}
+          </div>
+        </div>
+
+        <div class="p-2.5 flex-1 flex flex-col justify-between gap-1">
+          <h3 class="text-xs sm:text-sm font-extrabold text-white truncate">${esc(entry.name)}</h3>
+          <p class="text-[10.5px] text-[#8c9baa] truncate">${esc(wTitle || entry.alias || kind.label)}</p>
+        </div>
+      </div>
+    `;
+  }
+
+  function openCreateBestiaryModal() {
+    document.getElementById('mv-m12-modal')?.remove();
+    const items = getShelfItems().slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    const modal = document.createElement('div');
+    modal.id = 'mv-m12-modal';
+    modal.className = 'fixed inset-0 z-[66] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/10 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-extrabold text-white flex items-center gap-2">
+            <i class="fa-solid fa-dragon text-[#ff8000]"></i>
+            <span>Nueva Entrada en Bestiario</span>
+          </h3>
+          <button type="button" onclick="document.getElementById('mv-m12-modal')?.remove()" class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <form onsubmit="window.MVBestiaryEvo.submitCreateBestiary(event)" class="p-5 space-y-3.5">
+          <div>
+            <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Nombre *</label>
+            <input id="mv-cb-name" type="text" required placeholder="Ej: Godzilla, Rathalos, Nergigante, Castillo de Drácula..."
+                   class="w-full h-10 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#ff8000]" />
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Categoría</label>
+              <select id="mv-cb-kind" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-semibold focus:outline-none focus:border-[#ff8000]">
+                ${BESTIARY_KINDS.map(k => `<option value="${k.id}">${k.label}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Etiqueta / Rango (opcional)</label>
+              <input id="mv-cb-tag" type="text" placeholder="Ej: Kaiju, Jefe Final, S..."
+                     class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#ff8000]" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2">
+            <div class="col-span-2">
+              <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Primera versión / forma</label>
+              <input id="mv-cb-vlabel" type="text" placeholder="Ej: Forma Base, 1954, Fase 1..."
+                     class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+            </div>
+            <div>
+              <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Año</label>
+              <input id="mv-cb-vyear" type="text" maxlength="4" placeholder="1954"
+                     class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs text-center focus:outline-none focus:border-[#40bcf4]" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Vincular a obra (opcional)</label>
+            <select id="mv-cb-vwork" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none">
+              <option value="">— Sin vincular —</option>
+              ${items.map(it => `<option value="${esc(it.id)}">${esc(it.title)} ${it.gotyYear ? `(${esc(it.gotyYear)})` : ''}</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="document.getElementById('mv-m12-modal')?.remove()"
+                    class="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="submit"
+                    class="h-9 px-4 rounded-xl bg-[#ff8000] hover:brightness-105 text-black text-xs font-extrabold">Crear y abrir</button>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    setTimeout(() => document.getElementById('mv-cb-name')?.focus(), 40);
+  }
+
+  async function submitCreateBestiary(e) {
+    e.preventDefault();
+    const vault = ensureVault();
+    if (!vault) return;
+
+    const name = (document.getElementById('mv-cb-name')?.value || '').trim();
+    if (!name) return;
+    const bestiaryKind = document.getElementById('mv-cb-kind')?.value || 'boss';
+    const threatTag = (document.getElementById('mv-cb-tag')?.value || '').trim();
+    const vLabel = (document.getElementById('mv-cb-vlabel')?.value || '').trim() || 'Forma Base';
+    const vYear = (document.getElementById('mv-cb-vyear')?.value || '').trim();
+    const vWorkId = document.getElementById('mv-cb-vwork')?.value || '';
+    const linked = getItemById(vWorkId);
+
+    const firstVerId = uid('ver');
+    const entry = {
+      id: uid('bst'),
+      entityType: 'bestiary',
+      bestiaryKind,
+      threatTag,
+      name,
+      alias: getKindMeta(bestiaryKind).label,
+      notes: '',
+      definitiveVersionId: firstVerId,
+      createdAt: Date.now(),
+      versions: [{
+        id: firstVerId,
+        label: vLabel,
+        sourceItemId: vWorkId,
+        sourceTitle: linked ? linked.title : '',
+        year: /^\d{4}$/.test(vYear) ? vYear : (linked?.gotyYear || ''),
+        rating: 0,
+        notes: '',
+        avatarIdx: 0,
+        photos: [],
+        linkedItemCharRef: null
+      }]
+    };
+
+    vault.masters.unshift(entry);
+    await persist();
+    document.getElementById('mv-m12-modal')?.remove();
+    window.MVVault?.render();
+    openBestiaryDetail(entry.id, firstVerId);
+    toast(`"${name}" añadido al Bestiario`);
+  }
+
+  function openBestiaryDetail(entryId, verId = null) {
+    if (!window.MVVault || typeof window.MVVault.openMasterModal !== 'function') return;
+    window.MVVault.openMasterModal(entryId, verId);
+    injectBestiaryBarIntoModal(entryId);
+  }
+
+  function injectBestiaryBarIntoModal(entryId) {
+    const vault = ensureVault();
+    const entry = vault?.masters?.find(m => m.id === entryId);
+    const modal = document.getElementById('mv-vault-modal');
+    if (!entry || entry.entityType !== 'bestiary' || !modal) return;
+
+    const card = modal.firstElementChild;
+    const header = card?.firstElementChild;
+    if (!header || document.getElementById('mv-bestiary-meta-bar')) return;
+
+    const bar = document.createElement('div');
+    bar.id = 'mv-bestiary-meta-bar';
+    bar.className = 'px-4 sm:px-6 py-2 bg-[#101418] border-b border-white/[0.07] flex flex-wrap items-center gap-2 text-xs flex-shrink-0';
+    bar.innerHTML = `
+      <span class="text-[10.5px] font-bold uppercase text-[#8c9baa]">Bestiario:</span>
+      <select onchange="window.MVBestiaryEvo.updateBestiaryMeta('${entry.id}', 'bestiaryKind', this.value)"
+              class="h-7 px-2 rounded-lg bg-[#1b2128] border border-white/10 text-white text-[11px] font-bold focus:outline-none">
+        ${BESTIARY_KINDS.map(k => `<option value="${k.id}" ${(entry.bestiaryKind || 'other') === k.id ? 'selected' : ''}>${k.label}</option>`).join('')}
+      </select>
+      <input type="text" value="${esc(entry.threatTag || '')}" placeholder="Etiqueta (ej: Jefe Final, Kaiju, S)..."
+             onchange="window.MVBestiaryEvo.updateBestiaryMeta('${entry.id}', 'threatTag', this.value)"
+             class="h-7 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-[11px] focus:outline-none w-48" />
+    `;
+    header.insertAdjacentElement('afterend', bar);
+  }
+
+  async function updateBestiaryMeta(entryId, field, value) {
+    const vault = ensureVault();
+    const entry = vault?.masters?.find(m => m.id === entryId);
+    if (!entry) return;
+    entry[field] = String(value || '').trim();
+    await persist();
+    window.MVVault?.render();
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. CADENAS DE EVOLUCIÓN / LINAJE VISUAL (SUB-PESTAÑA EN BÓVEDA)
+   * ------------------------------------------------------------------------ */
+  function renderEvolutionSubTab(host) {
+    const vault = ensureVault();
+    if (!host || !vault) return;
+
+    const chains = vault.evolutions;
+    let active = chains.find(c => c.id === m12State.activeEvoId) || chains[0] || null;
+    if (active) m12State.activeEvoId = active.id;
+
+    host.innerHTML = `
+      <div class="space-y-4 pt-2">
+        <!-- Cabecera Cadenas de Evolución -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-diagram-next text-[#40bcf4]"></i>
+                <span>Cadenas de Evolución</span>
+              </h1>
+              <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${chains.length}</span>
+            </div>
+            <p class="text-xs text-[#8c9baa] mt-1">
+              Traza el linaje visual de transformaciones, diseños o encarnaciones con notas en cada salto.
+            </p>
+          </div>
+
+          <button type="button" onclick="window.MVBestiaryEvo.openCreateEvoModal()"
+                  class="h-10 px-4 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg flex-shrink-0">
+            <i class="fa-solid fa-plus"></i>
+            <span>Nueva Cadena</span>
+          </button>
+        </div>
+
+        ${chains.length === 0 ? `
+          <div class="py-14 px-4 text-center rounded-2xl bg-[#181d23]/70 border border-dashed border-white/15 space-y-3">
+            <div class="w-12 h-12 rounded-2xl bg-[#40bcf4]/10 border border-[#40bcf4]/25 text-[#40bcf4] mx-auto flex items-center justify-center text-lg">
+              <i class="fa-solid fa-diagram-next"></i>
+            </div>
+            <div class="space-y-1">
+              <h3 class="text-sm font-extrabold text-white">Crea tu primera Cadena de Evolución</h3>
+              <p class="text-xs text-[#8c9baa] max-w-md mx-auto">
+                Puedes generar una automáticamente desde las versiones de cualquier Personaje o entrada del Bestiario, o armarla paso a paso con tus propias imágenes.
+              </p>
+            </div>
+            <button type="button" onclick="window.MVBestiaryEvo.openCreateEvoModal()"
+                    class="px-4 py-2 rounded-xl bg-[#40bcf4] text-black font-extrabold text-xs">
+              <i class="fa-solid fa-plus mr-1"></i>Crear cadena
+            </button>
+          </div>
+        ` : `
+          <!-- Selector de cadenas existentes -->
+          <div class="flex items-center gap-2 overflow-x-auto pb-1">
+            ${chains.map(c => {
+              const isAct = active && c.id === active.id;
+              return `
+                <button type="button" onclick="window.MVBestiaryEvo.selectEvo('${c.id}')"
+                        class="flex-shrink-0 px-3.5 py-2 rounded-xl border text-left transition-all ${
+                          isAct ? 'bg-[#262f3a] border-[#40bcf4]/60 text-white shadow' : 'bg-[#14181c] border-white/[0.08] text-[#9ab] hover:text-white'
+                        }">
+                  <div class="text-xs font-extrabold">${esc(c.title)}</div>
+                  <div class="text-[10px] text-[#8c9baa]">${(c.steps || []).length} etapas</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${active ? renderActiveEvoWorkspaceHTML(active) : ''}
+        `}
+      </div>
+    `;
+  }
+
+  function renderActiveEvoWorkspaceHTML(chain) {
+    const steps = Array.isArray(chain.steps) ? chain.steps : [];
+    const editing = steps.find(s => s.id === m12State.editingStepId) || null;
+
+    return `
+      <div class="rounded-2xl bg-[#181d23] border border-white/[0.08] p-4 sm:p-5 space-y-4">
+        <!-- Cabecera de la cadena activa -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.07]">
+          <div class="flex-1 min-w-[200px] space-y-1">
+            <input type="text" value="${esc(chain.title)}"
+                   onchange="window.MVBestiaryEvo.updateEvoField('${chain.id}', 'title', this.value)"
+                   class="bg-transparent text-base sm:text-lg font-black text-white focus:outline-none focus:bg-[#12161a] rounded px-1 -ml-1 w-full max-w-md" />
+            <input type="text" value="${esc(chain.subtitle || '')}" placeholder="Agregar subtítulo o descripción de esta línea evolutiva..."
+                   onchange="window.MVBestiaryEvo.updateEvoField('${chain.id}', 'subtitle', this.value)"
+                   class="bg-transparent text-xs text-[#8c9baa] placeholder:text-[#5c6a79] focus:outline-none focus:bg-[#12161a] rounded px-1 -ml-1 w-full max-w-md" />
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="window.MVBestiaryEvo.addEvoStep('${chain.id}')"
+                    class="h-8 px-3 rounded-lg bg-[#00e054] hover:brightness-105 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+              <i class="fa-solid fa-plus"></i><span>Añadir etapa</span>
+            </button>
+            <button type="button" onclick="window.MVBestiaryEvo.openImportToEvoModal('${chain.id}')"
+                    class="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] font-bold text-[11px] flex items-center gap-1.5">
+              <i class="fa-solid fa-download text-[#40bcf4]"></i><span>Importar versiones</span>
+            </button>
+            <button type="button" onclick="window.MVBestiaryEvo.deleteEvo('${chain.id}')" title="Eliminar cadena"
+                    class="h-8 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 border border-red-500/25 text-xs">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Tira horizontal de evolución -->
+        ${steps.length === 0 ? `
+          <div class="py-8 text-center rounded-xl bg-[#14181c] border border-dashed border-white/10 text-xs text-[#8c9baa]">
+            Sin etapas todavía. Pulsa <strong>Añadir etapa</strong> o <strong>Importar versiones</strong> para empezar la cadena.
+          </div>
+        ` : `
+          <div class="mv-evo-track pb-3">
+            <div class="inline-flex items-center min-w-full py-2">
+              ${steps.map((step, idx) => {
+                const isEdit = editing && editing.id === step.id;
+                return `
+                  <!-- Tarjeta de etapa -->
+                  <div class="mv-evo-node ${isEdit ? 'ring-2 ring-[#40bcf4]' : ''} w-44 sm:w-48 flex-shrink-0 overflow-hidden flex flex-col">
+                    <div onclick="window.MVBestiaryEvo.openEvoLightbox('${chain.id}', ${idx})"
+                         class="relative aspect-[4/5] bg-[#101418] overflow-hidden flex items-center justify-center cursor-pointer group">
+                      ${step.image
+                        ? `<img src="${step.image}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />`
+                        : `<i class="fa-regular fa-image text-2xl text-[#3f4b58]"></i>`}
+                      <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/80 text-white text-[10px] font-black border border-white/15">
+                        #${idx + 1}
+                      </span>
+                      ${step.year ? `
+                        <span class="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[#feca57] text-[10px] font-extrabold border border-[#feca57]/30">
+                          ${esc(step.year)}
+                        </span>
+                      ` : ''}
+                    </div>
+
+                    <div class="p-2.5 space-y-2">
+                      <div>
+                        <div class="text-xs font-extrabold text-white truncate">${esc(step.label || 'Etapa')}</div>
+                        ${step.note ? `<p class="text-[10.5px] text-[#8c9baa] line-clamp-2 mt-0.5">${esc(step.note)}</p>` : ''}
+                      </div>
+
+                      <div class="flex items-center justify-between gap-1 pt-1 border-t border-white/[0.06]">
+                        <div class="flex items-center gap-1">
+                          <button type="button" onclick="window.MVBestiaryEvo.moveEvoStep('${chain.id}', '${step.id}', -1)" ${idx === 0 ? 'disabled' : ''}
+                                  class="w-6 h-6 rounded bg-white/[0.05] hover:bg-white/[0.12] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+                            <i class="fa-solid fa-chevron-left"></i>
+                          </button>
+                          <button type="button" onclick="window.MVBestiaryEvo.moveEvoStep('${chain.id}', '${step.id}', 1)" ${idx === steps.length - 1 ? 'disabled' : ''}
+                                  class="w-6 h-6 rounded bg-white/[0.05] hover:bg-white/[0.12] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px] flex items-center justify-center">
+                            <i class="fa-solid fa-chevron-right"></i>
+                          </button>
+                        </div>
+                        <button type="button" onclick="window.MVBestiaryEvo.toggleEditStep('${step.id}')"
+                                class="px-2 py-1 rounded text-[10px] font-bold ${isEdit ? 'bg-[#40bcf4] text-black' : 'bg-white/[0.06] hover:bg-white/[0.14] text-white'}">
+                          <i class="fa-solid fa-pen mr-1"></i>Editar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Flecha y nota de salto hacia la siguiente etapa -->
+                  ${idx < steps.length - 1 ? `
+                    <div class="mv-evo-connector">
+                      <input type="text" value="${esc(step.jumpNote || '')}" placeholder="Nota de salto..."
+                             onchange="window.MVBestiaryEvo.updateStepField('${chain.id}', '${step.id}', 'jumpNote', this.value)"
+                             class="w-full text-center text-[10px] font-bold text-[#40bcf4] placeholder:text-[#5b6978] bg-[#14181c] border border-white/[0.08] focus:border-[#40bcf4] rounded-lg px-1.5 py-1 mb-1.5 focus:outline-none" />
+                      <div class="flex items-center w-full">
+                        <div class="h-0.5 flex-1 bg-gradient-to-r from-[#40bcf4]/40 to-[#00e054]"></div>
+                        <i class="fa-solid fa-caret-right text-[#00e054] text-sm -ml-1"></i>
+                      </div>
+                    </div>
+                  ` : ''}
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `}
+
+        <!-- Editor desplegado de la etapa seleccionada -->
+        ${editing ? `
+          <div class="rounded-xl bg-[#14181c] border border-[#40bcf4]/45 p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-extrabold text-[#40bcf4] uppercase tracking-wider">Editando etapa: ${esc(editing.label)}</span>
+              <button type="button" onclick="window.MVBestiaryEvo.toggleEditStep('${editing.id}')" class="text-xs text-[#9ab] hover:text-white font-bold">Cerrar editor</button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div class="sm:col-span-2">
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de etapa / forma</label>
+                <input type="text" value="${esc(editing.label || '')}"
+                       onchange="window.MVBestiaryEvo.updateStepField('${chain.id}', '${editing.id}', 'label', this.value)"
+                       class="w-full h-9 px-3 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Año / Era</label>
+                <input type="text" value="${esc(editing.year || '')}" placeholder="Ej: 1995"
+                       onchange="window.MVBestiaryEvo.updateStepField('${chain.id}', '${editing.id}', 'year', this.value)"
+                       class="w-full h-9 px-3 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs text-center font-bold focus:outline-none focus:border-[#40bcf4]" />
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] hover:brightness-105 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+                <i class="fa-solid fa-image"></i><span>Subir imagen</span>
+                <input type="file" accept="image/*" onchange="window.MVBestiaryEvo.uploadStepImage(event, '${chain.id}', '${editing.id}')" class="hidden" />
+              </label>
+              <input type="url" placeholder="O pega enlace de imagen y Enter..."
+                     onkeydown="if(event.key==='Enter'){ event.preventDefault(); window.MVBestiaryEvo.setStepImageUrl('${chain.id}', '${editing.id}', this.value); this.value=''; }"
+                     class="flex-1 min-w-[180px] h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-[11px] focus:outline-none" />
+              ${editing.image ? `
+                <button type="button" onclick="window.MVBestiaryEvo.updateStepField('${chain.id}', '${editing.id}', 'image', '')"
+                        class="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#9ab] text-[11px]">Quitar imagen</button>
+              ` : ''}
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nota de esta etapa</label>
+              <textarea rows="2" placeholder="Cambios de diseño, habilidades o contexto..."
+                        onchange="window.MVBestiaryEvo.updateStepField('${chain.id}', '${editing.id}', 'note', this.value)"
+                        class="w-full p-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none resize-none">${esc(editing.note || '')}</textarea>
+            </div>
+
+            <div class="flex justify-end">
+              <button type="button" onclick="window.MVBestiaryEvo.deleteEvoStep('${chain.id}', '${editing.id}')"
+                      class="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs font-bold">
+                <i class="fa-solid fa-trash-can mr-1"></i>Eliminar etapa
+              </button>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  function openCreateEvoModal() {
+    document.getElementById('mv-m12-modal')?.remove();
+    const vault = ensureVault();
+    const masters = vault ? vault.masters : [];
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-m12-modal';
+    modal.className = 'fixed inset-0 z-[66] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/10 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-extrabold text-white flex items-center gap-2">
+            <i class="fa-solid fa-diagram-next text-[#40bcf4]"></i>
+            <span>Nueva Cadena de Evolución</span>
+          </h3>
+          <button type="button" onclick="document.getElementById('mv-m12-modal')?.remove()" class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <form onsubmit="window.MVBestiaryEvo.submitCreateEvo(event)" class="p-5 space-y-3.5">
+          <div>
+            <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Título de la cadena *</label>
+            <input id="mv-ce-title" type="text" required placeholder="Ej: Evolución de Godzilla, Gears de Luffy, Batman..."
+                   class="w-full h-10 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          <div>
+            <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Subtítulo (opcional)</label>
+            <input id="mv-ce-sub" type="text" placeholder="Ej: Línea cronológica de diseños (1954 - 2024)"
+                   class="w-full h-9 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          ${masters.length > 0 ? `
+            <div>
+              <label class="block text-[10.5px] font-bold uppercase text-[#8c9baa] mb-1">Auto-rellenar desde Personaje o Bestiario (opcional)</label>
+              <select id="mv-ce-source" class="w-full h-9 px-2.5 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs focus:outline-none">
+                <option value="">— Empezar en blanco —</option>
+                ${masters.map(m => `
+                  <option value="${esc(m.id)}">
+                    ${m.entityType === 'bestiary' ? '🐉' : '👤'} ${esc(m.name)} (${(m.versions || []).length} vers.)
+                  </option>
+                `).join('')}
+              </select>
+            </div>
+          ` : ''}
+
+          <div class="pt-2 flex justify-end gap-2">
+            <button type="button" onclick="document.getElementById('mv-m12-modal')?.remove()"
+                    class="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="submit"
+                    class="h-9 px-4 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black text-xs font-extrabold">Crear cadena</button>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    setTimeout(() => document.getElementById('mv-ce-title')?.focus(), 40);
+  }
+
+  function buildStepsFromMaster(master) {
+    const versions = Array.isArray(master?.versions) ? master.versions.slice() : [];
+    versions.sort((a, b) => (Number(a.year) || 9999) - (Number(b.year) || 9999));
+    return versions.map(v => ({
+      id: uid('stp'),
+      label: v.label || master.name,
+      year: v.year || '',
+      image: window.MVVault?.getVersionAvatar ? window.MVVault.getVersionAvatar(v) : (v.photos?.[0] || ''),
+      note: v.notes || v.sourceTitle || '',
+      jumpNote: ''
+    }));
+  }
+
+  async function submitCreateEvo(e) {
+    e.preventDefault();
+    const vault = ensureVault();
+    if (!vault) return;
+
+    const title = (document.getElementById('mv-ce-title')?.value || '').trim();
+    if (!title) return;
+    const subtitle = (document.getElementById('mv-ce-sub')?.value || '').trim();
+    const srcId = document.getElementById('mv-ce-source')?.value || '';
+    const srcMaster = srcId ? vault.masters.find(m => m.id === srcId) : null;
+
+    const chain = {
+      id: uid('evo'),
+      title,
+      subtitle,
+      createdAt: Date.now(),
+      steps: srcMaster ? buildStepsFromMaster(srcMaster) : []
+    };
+
+    vault.evolutions.unshift(chain);
+    m12State.activeEvoId = chain.id;
+    m12State.editingStepId = null;
+    await persist();
+    document.getElementById('mv-m12-modal')?.remove();
+    window.MVVault?.render();
+    toast(`Cadena "${title}" creada`);
+  }
+
+  function openImportToEvoModal(chainId) {
+    document.getElementById('mv-m12-modal')?.remove();
+    const vault = ensureVault();
+    const masters = vault ? vault.masters : [];
+    if (!masters.length) {
+      toast('Primero crea algún Personaje o entrada en Bestiario', 'info');
+      return;
+    }
+
+    const modal = document.createElement('div');
+    modal.id = 'mv-m12-modal';
+    modal.className = 'fixed inset-0 z-[66] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-md rounded-2xl bg-[#181d23] border border-white/10 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-extrabold text-white">Importar versiones a la cadena</h3>
+          <button type="button" onclick="document.getElementById('mv-m12-modal')?.remove()" class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div class="p-5 space-y-3">
+          <select id="mv-imp-master" class="w-full h-10 px-3 rounded-xl bg-[#12161a] border border-white/10 text-white text-xs font-semibold focus:outline-none">
+            ${masters.map(m => `
+              <option value="${esc(m.id)}">
+                ${m.entityType === 'bestiary' ? '🐉' : '👤'} ${esc(m.name)} (${(m.versions || []).length} vers.)
+              </option>
+            `).join('')}
+          </select>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="document.getElementById('mv-m12-modal')?.remove()" class="h-9 px-3 rounded-xl bg-white/[0.06] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="button" onclick="window.MVBestiaryEvo.confirmImportToEvo('${chainId}')" class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold">Añadir etapas</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+
+  async function confirmImportToEvo(chainId) {
+    const vault = ensureVault();
+    const chain = vault?.evolutions?.find(c => c.id === chainId);
+    const mId = document.getElementById('mv-imp-master')?.value;
+    const master = vault?.masters?.find(m => m.id === mId);
+    if (!chain || !master) return;
+
+    const added = buildStepsFromMaster(master);
+    if (!Array.isArray(chain.steps)) chain.steps = [];
+    chain.steps.push(...added);
+    await persist();
+    document.getElementById('mv-m12-modal')?.remove();
+    window.MVVault?.render();
+    toast(`${added.length} etapa(s) importadas`);
+  }
+
+  /* ------------------------------------------------------------------------
+   * CONTROLADORES DE CADENAS DE EVOLUCIÓN
+   * ------------------------------------------------------------------------ */
+  function getChain(chainId) {
+    const vault = ensureVault();
+    return vault?.evolutions?.find(c => c.id === chainId) || null;
+  }
+
+  async function addEvoStep(chainId) {
+    const chain = getChain(chainId);
+    if (!chain) return;
+    if (!Array.isArray(chain.steps)) chain.steps = [];
+    const stp = {
+      id: uid('stp'),
+      label: `Etapa ${chain.steps.length + 1}`,
+      year: '',
+      image: '',
+      note: '',
+      jumpNote: ''
+    };
+    chain.steps.push(stp);
+    m12State.editingStepId = stp.id;
+    await persist();
+    window.MVVault?.render();
+  }
+
+  async function updateEvoField(chainId, field, value) {
+    const chain = getChain(chainId);
+    if (!chain) return;
+    const clean = String(value || '').trim();
+    if (field === 'title' && !clean) return;
+    chain[field] = clean;
+    await persist();
+    window.MVVault?.render();
+  }
+
+  async function deleteEvo(chainId) {
+    const vault = ensureVault();
+    if (!vault) return;
+    const target = vault.evolutions.find(c => c.id === chainId);
+    if (!target || !window.confirm(`¿Eliminar la cadena "${target.title}"?`)) return;
+    vault.evolutions = vault.evolutions.filter(c => c.id !== chainId);
+    if (m12State.activeEvoId === chainId) m12State.activeEvoId = vault.evolutions[0]?.id || null;
+    m12State.editingStepId = null;
+    await persist();
+    window.MVVault?.render();
+    toast('Cadena eliminada', 'info');
+  }
+
+  async function updateStepField(chainId, stepId, field, value) {
+    const chain = getChain(chainId);
+    const step = chain?.steps?.find(s => s.id === stepId);
+    if (!step) return;
+    step[field] = String(value || '').trim();
+    await persist();
+    window.MVVault?.render();
+  }
+
+  async function moveEvoStep(chainId, stepId, delta) {
+    const chain = getChain(chainId);
+    if (!chain || !Array.isArray(chain.steps)) return;
+    const idx = chain.steps.findIndex(s => s.id === stepId);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= chain.steps.length) return;
+    const [moved] = chain.steps.splice(idx, 1);
+    chain.steps.splice(to, 0, moved);
+    await persist();
+    window.MVVault?.render();
+  }
+
+  async function deleteEvoStep(chainId, stepId) {
+    const chain = getChain(chainId);
+    if (!chain || !Array.isArray(chain.steps)) return;
+    chain.steps = chain.steps.filter(s => s.id !== stepId);
+    if (m12State.editingStepId === stepId) m12State.editingStepId = null;
+    await persist();
+    window.MVVault?.render();
+  }
+
+  async function uploadStepImage(event, chainId, stepId) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const b64 = await compressImage(file, 720, 0.82);
+    await updateStepField(chainId, stepId, 'image', b64);
+    toast('Imagen guardada offline');
+  }
+
+  async function setStepImageUrl(chainId, stepId, url) {
+    const clean = String(url || '').trim();
+    if (!clean) return;
+    let finalSrc = clean;
+    bridgeGlobals();
+    if (typeof window.convertUrlToOfflineBase64 === 'function') {
+      finalSrc = await window.convertUrlToOfflineBase64(clean);
+    }
+    await updateStepField(chainId, stepId, 'image', finalSrc);
+    toast('Imagen actualizada');
+  }
+
+  function openEvoLightbox(chainId, idx) {
+    const chain = getChain(chainId);
+    if (!chain || !Array.isArray(chain.steps)) return;
+    const withImgs = chain.steps.filter(s => s.image);
+    if (!withImgs.length) {
+      const target = chain.steps[idx];
+      if (target) { m12State.editingStepId = target.id; window.MVVault?.render(); }
+      return;
+    }
+    const clicked = chain.steps[idx];
+    const startIdx = Math.max(0, withImgs.findIndex(s => s.id === clicked?.id));
+    if (window.MVVault && typeof window.MVVault.openLightbox === 'function') {
+      window.MVVault.openLightbox(withImgs.map(s => s.image), startIdx, chain.title);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. API PÚBLICA Y REGISTRO EN MVVault (1.1)
+   * ------------------------------------------------------------------------ */
+  window.MVBestiaryEvo = {
+    setBestiaryKind(k) { m12State.bKind = k; window.MVVault?.render(); },
+    setBestiaryWork(w) { m12State.bWork = w; window.MVVault?.render(); },
+    setBestiarySearch(val) {
+      m12State.bSearch = val || '';
+      const pos = document.getElementById('mv-b-search-inp')?.selectionStart || m12State.bSearch.length;
+      window.MVVault?.render();
+      const inp = document.getElementById('mv-b-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    openCreateBestiaryModal,
+    submitCreateBestiary,
+    openBestiaryDetail,
+    updateBestiaryMeta,
+
+    openCreateEvoModal,
+    submitCreateEvo,
+    openImportToEvoModal,
+    confirmImportToEvo,
+    selectEvo(id) { m12State.activeEvoId = id; m12State.editingStepId = null; window.MVVault?.render(); },
+    toggleEditStep(stepId) {
+      m12State.editingStepId = m12State.editingStepId === stepId ? null : stepId;
+      window.MVVault?.render();
+    },
+    addEvoStep,
+    updateEvoField,
+    deleteEvo,
+    updateStepField,
+    moveEvoStep,
+    deleteEvoStep,
+    uploadStepImage,
+    setStepImageUrl,
+    openEvoLightbox
+  };
+
+  function registerWithVault() {
+    bridgeGlobals();
+    fixTopNavBar();
+
+    if (!window.MVVault || typeof window.MVVault.registerSubTab !== 'function') return;
+
+    window.MVVault.registerSubTab({
+      id: 'bestiary',
+      label: 'Bestiario / Íconos',
+      icon: 'fa-solid fa-dragon text-[#ff8000]',
+      render: renderBestiarySubTab
+    });
+
+    window.MVVault.registerSubTab({
+      id: 'evolution',
+      label: 'Cadenas de Evolución',
+      icon: 'fa-solid fa-diagram-next text-[#40bcf4]',
+      render: renderEvolutionSubTab
+    });
+
+    // Asegurar que si el modal del Bestiario se re-renderiza al cambiar versión, conserve su barra de categoría
+    if (!window.MVVault._m12Hooked) {
+      window.MVVault._m12Hooked = true;
+      ['selectVersion', 'addVersion', 'setDefinitiveVersion', 'deleteVersion'].forEach(fn => {
+        const orig = window.MVVault[fn];
+        if (typeof orig === 'function') {
+          window.MVVault[fn] = function () {
+            const res = orig.apply(this, arguments);
+            const modal = document.getElementById('mv-vault-modal');
+            const vault = ensureVault();
+            if (modal && vault) {
+              const delBtn = modal.querySelector('button[onclick*="deleteMaster"]');
+              const m = (delBtn?.getAttribute('onclick') || '').match(/deleteMaster\(['"]([^'"]+)['"]\)/);
+              if (m) injectBestiaryBarIntoModal(m[1]);
+            }
+            return res;
+          };
+        }
+      });
+    }
+  }
+
+  // Arranque escalonado para cubrir la carga inicial de IndexedDB y del 1.1
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(registerWithVault, 450));
+  } else {
+    setTimeout(registerWithVault, 450);
+  }
+  window.addEventListener('load', () => {
+    setTimeout(registerWithVault, 650);
+    setTimeout(fixTopNavBar, 1100);
+  });
+})();
+</script>
+
+
