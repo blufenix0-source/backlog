@@ -11619,4 +11619,1306 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 1.3: TARJETAS COMPACTAS + SYNC BIDIRECCIONAL CON OBRAS +      -->
+<!--              ÁLBUM DE CARTAS + PUENTE DIRECTO HACIA TIER LISTS        -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 1.2   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. UTILIDADES Y ACCESO SEGURO A appState
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function ensureVault() {
+    const st = getAppState();
+    if (!st) return null;
+    if (!st.settings || typeof st.settings !== 'object') st.settings = {};
+    if (!st.settings.charVault || typeof st.settings.charVault !== 'object') {
+      st.settings.charVault = { masters: [], evolutions: [], cardDensity: 'compact' };
+    }
+    const v = st.settings.charVault;
+    if (!Array.isArray(v.masters)) v.masters = [];
+    if (!Array.isArray(v.evolutions)) v.evolutions = [];
+    if (!v.cardDensity) v.cardDensity = 'compact';
+    return v;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getShelfItems() {
+    const st = getAppState();
+    return (st && Array.isArray(st.items)) ? st.items : [];
+  }
+
+  function getItemById(id) {
+    if (!id) return null;
+    return getShelfItems().find(i => i.id === id) || null;
+  }
+
+  function getTrafficColor(val) {
+    const n = Number(val || 0);
+    if (n <= 0) return '#8c9baa';
+    if (n < 4.0) return '#ff5252';
+    if (n < 7.0) return '#feca57';
+    return '#00e054';
+  }
+
+  function getItemGotyPodium(item) {
+    const st = getAppState();
+    if (!item || !st?.settings?.goty?.rankings) return null;
+    const year = String(item.gotyYear || '').trim();
+    if (!/^\d{4}$/.test(year)) return null;
+
+    const goty = st.settings.goty;
+    const prefix = `${year}::${item.format}::`;
+    const bestKey = `${prefix}__best__`;
+
+    const bestArr = goty.rankings[bestKey];
+    if (Array.isArray(bestArr)) {
+      const idx = bestArr.indexOf(item.id);
+      if (idx >= 0 && idx <= 2) return { rank: idx + 1, label: 'Lo Mejor', year };
+    }
+
+    let winner = null;
+    const subs = (goty.subcategories && goty.subcategories[item.format]) || [];
+    Object.keys(goty.rankings).forEach(key => {
+      if (!key.startsWith(prefix) || key === bestKey) return;
+      const arr = goty.rankings[key];
+      if (!Array.isArray(arr)) return;
+      const idx = arr.indexOf(item.id);
+      if (idx >= 0 && idx <= 2 && (!winner || (idx + 1) < winner.rank)) {
+        const subId = key.slice(prefix.length);
+        const subObj = subs.find(s => s.id === subId);
+        winner = { rank: idx + 1, label: subObj ? subObj.name : 'Subcategoría', year };
+      }
+    });
+    return winner;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. TARJETAS COMPACTAS PARA PERSONAJES Y BESTIARIO + SELECTOR DE TAMAÑO
+   * ------------------------------------------------------------------------ */
+  function injectM13Styles() {
+    if (document.getElementById('mv-m13-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'mv-m13-styles';
+    style.textContent = `
+      /* Densidad COMPACTA (por defecto): muchas más tarjetas visibles */
+      #view-characters.mv-density-compact .mv-char-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 0.55rem !important;
+      }
+      @media (min-width: 640px) {
+        #view-characters.mv-density-compact .mv-char-grid {
+          grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+          gap: 0.65rem !important;
+        }
+      }
+      @media (min-width: 768px) {
+        #view-characters.mv-density-compact .mv-char-grid {
+          grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+        }
+      }
+      @media (min-width: 1024px) {
+        #view-characters.mv-density-compact .mv-char-grid {
+          grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+        }
+      }
+      @media (min-width: 1280px) {
+        #view-characters.mv-density-compact .mv-char-grid {
+          grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+        }
+      }
+      #view-characters.mv-density-compact .mv-v-card {
+        border-radius: 10px !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card > div:last-child {
+        padding: 0.45rem 0.5rem !important;
+        gap: 0.25rem !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card h3 {
+        font-size: 0.72rem !important;
+        line-height: 1.2 !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card p {
+        font-size: 0.62rem !important;
+      }
+      #view-characters.mv-density-compact .mv-v-pill {
+        font-size: 8.5px !important;
+        padding: 1.5px 5px !important;
+      }
+      #view-characters.mv-density-compact .mv-v-card button {
+        padding: 0.25rem 0.4rem !important;
+        font-size: 9.5px !important;
+      }
+
+      /* Densidad MINI: modo ultra-compacto para colecciones gigantes */
+      #view-characters.mv-density-mini .mv-char-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+        gap: 0.4rem !important;
+      }
+      @media (min-width: 640px) {
+        #view-characters.mv-density-mini .mv-char-grid {
+          grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+        }
+      }
+      @media (min-width: 1024px) {
+        #view-characters.mv-density-mini .mv-char-grid {
+          grid-template-columns: repeat(8, minmax(0, 1fr)) !important;
+        }
+      }
+      @media (min-width: 1280px) {
+        #view-characters.mv-density-mini .mv-char-grid {
+          grid-template-columns: repeat(9, minmax(0, 1fr)) !important;
+        }
+      }
+      #view-characters.mv-density-mini .mv-v-card {
+        border-radius: 8px !important;
+      }
+      #view-characters.mv-density-mini .mv-v-card > div:last-child {
+        padding: 0.3rem 0.35rem !important;
+        gap: 0.15rem !important;
+      }
+      #view-characters.mv-density-mini .mv-v-card h3 {
+        font-size: 0.65rem !important;
+      }
+      #view-characters.mv-density-mini .mv-v-card p,
+      #view-characters.mv-density-mini .mv-v-card .-space-x-1\\.5 {
+        display: none !important;
+      }
+      #view-characters.mv-density-mini .mv-v-pill {
+        font-size: 8px !important;
+        padding: 1px 4px !important;
+      }
+      #view-characters.mv-density-mini .mv-v-card button {
+        padding: 0.2rem 0.3rem !important;
+        font-size: 8.5px !important;
+      }
+
+      /* Cartas Coleccionables (Álbum de Cromos) */
+      .mv-tcg-card {
+        position: relative;
+        border-radius: 14px;
+        padding: 3px;
+        transition: transform 0.2s ease, box-shadow 0.2s ease;
+        cursor: pointer;
+        overflow: hidden;
+      }
+      .mv-tcg-card:hover {
+        transform: translateY(-4px) scale(1.015);
+      }
+      .mv-tcg-inner {
+        background: #13171c;
+        border-radius: 11px;
+        overflow: hidden;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      /* Rarezas y marcos visuales */
+      .mv-tcg-gold {
+        background: linear-gradient(135deg, #ffe27a 0%, #f59e0b 45%, #fff3b0 70%, #d97706 100%);
+        box-shadow: 0 8px 24px rgba(254, 202, 87, 0.28);
+      }
+      .mv-tcg-silver {
+        background: linear-gradient(135deg, #f1f5f9 0%, #94a3b8 50%, #e2e8f0 75%, #64748b 100%);
+        box-shadow: 0 8px 22px rgba(203, 213, 225, 0.20);
+      }
+      .mv-tcg-bronze {
+        background: linear-gradient(135deg, #fbbf24 0%, #b45309 50%, #f59e0b 75%, #78350f 100%);
+        box-shadow: 0 8px 22px rgba(217, 119, 6, 0.24);
+      }
+      .mv-tcg-holo {
+        background: linear-gradient(135deg, #00e054 0%, #40bcf4 38%, #c084fc 70%, #feca57 100%);
+        box-shadow: 0 8px 26px rgba(64, 188, 244, 0.28);
+      }
+      .mv-tcg-green {
+        background: linear-gradient(135deg, #00e054 0%, #059669 60%, #34d399 100%);
+        box-shadow: 0 6px 18px rgba(0, 224, 84, 0.16);
+      }
+      .mv-tcg-yellow {
+        background: linear-gradient(135deg, #feca57 0%, #ca8a04 100%);
+      }
+      .mv-tcg-red {
+        background: linear-gradient(135deg, #ff5252 0%, #991b1b 100%);
+      }
+      .mv-tcg-neutral {
+        background: linear-gradient(135deg, #334155 0%, #1e293b 100%);
+      }
+
+      /* Brillo diagonal suave en cartas podio/holo */
+      .mv-tcg-gold::after, .mv-tcg-holo::after, .mv-tcg-silver::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(115deg, transparent 25%, rgba(255,255,255,0.22) 48%, transparent 65%);
+        pointer-events: none;
+        opacity: 0.45;
+        transition: opacity 0.2s ease;
+      }
+      .mv-tcg-gold:hover::after, .mv-tcg-holo:hover::after, .mv-tcg-silver:hover::after {
+        opacity: 0.85;
+      }
+
+      #mv-tcg-inspect-modal, #mv-tl-picker-modal {
+        backdrop-filter: blur(8px);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function applyCardDensityUI() {
+    const sec = document.getElementById('view-characters');
+    const vault = ensureVault();
+    if (!sec || !vault) return;
+
+    const density = vault.cardDensity || 'compact';
+    sec.classList.remove('mv-density-compact', 'mv-density-mini', 'mv-density-normal');
+    sec.classList.add(`mv-density-${density}`);
+
+    // Etiquetar solo las cuadrículas que contienen tarjetas de personajes o bestiario
+    sec.querySelectorAll('.grid').forEach(g => {
+      if (g.querySelector('.mv-v-card')) {
+        g.classList.add('mv-char-grid');
+      }
+    });
+
+    // Inyectar selector de densidad en la barra de filtros (si hay tarjetas o buscador)
+    const searchInp = sec.querySelector('#mv-vault-search-inp, #mv-b-search-inp');
+    const filterRow = searchInp ? searchInp.closest('.flex') : null;
+    if (filterRow && !document.getElementById('mv-density-switcher')) {
+      const sw = document.createElement('div');
+      sw.id = 'mv-density-switcher';
+      sw.className = 'inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08] flex-shrink-0 self-start sm:self-auto';
+      sw.title = 'Tamaño de tarjetas';
+      sw.innerHTML = [
+        { id: 'mini', icon: 'fa-table-cells', label: 'Mini' },
+        { id: 'compact', icon: 'fa-grip', label: 'Compacto' },
+        { id: 'normal', icon: 'fa-th-large', label: 'Normal' }
+      ].map(opt => `
+        <button type="button" onclick="window.MVCardBridge.setDensity('${opt.id}')"
+                class="px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors flex items-center gap-1 ${
+                  density === opt.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'
+                }">
+          <i class="fa-solid ${opt.icon} text-[9.5px]"></i>
+          <span class="hidden sm:inline">${opt.label}</span>
+        </button>
+      `).join('');
+      filterRow.appendChild(sw);
+    }
+  }
+
+  async function setDensity(mode) {
+    const vault = ensureVault();
+    if (!vault) return;
+    vault.cardDensity = mode;
+    await persist();
+    window.MVVault?.render();
+    applyCardDensityUI();
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. SINCRONIZACIÓN BIDIRECCIONAL: BÓVEDA ↔ PERSONAJES DE CADA OBRA
+   *    (Corrige que al elegir Metroid u otra obra aparezca dentro de la obra)
+   * ------------------------------------------------------------------------ */
+  let isSyncing = false;
+
+  async function syncVaultToShelfItems(shouldPersist = true) {
+    if (isSyncing) return false;
+    const vault = ensureVault();
+    const items = getShelfItems();
+    if (!vault || !items.length) return false;
+
+    isSyncing = true;
+    let changed = false;
+
+    try {
+      const activeSyncedCharIds = new Set();
+
+      vault.masters.forEach(master => {
+        const versions = Array.isArray(master.versions) ? master.versions : [];
+        // Detectar si un mismo maestro tiene 2+ versiones en la misma obra
+        const countByWork = {};
+        versions.forEach(v => {
+          if (v.sourceItemId) countByWork[v.sourceItemId] = (countByWork[v.sourceItemId] || 0) + 1;
+        });
+
+        versions.forEach(v => {
+          const targetItem = v.sourceItemId ? getItemById(v.sourceItemId) : null;
+
+          // Si antes estaba enlazado a OTRA obra y el usuario cambió de obra
+          if (v.linkedItemCharRef && v.linkedItemCharRef.itemId && v.linkedItemCharRef.itemId !== v.sourceItemId) {
+            const oldItem = getItemById(v.linkedItemCharRef.itemId);
+            if (oldItem && Array.isArray(oldItem.characters)) {
+              const oldIdx = oldItem.characters.findIndex(c => c.id === v.linkedItemCharRef.charId && c.syncedFromVault);
+              if (oldIdx > -1) {
+                oldItem.characters.splice(oldIdx, 1);
+                changed = true;
+              }
+            }
+            v.linkedItemCharRef = null;
+            changed = true;
+          }
+
+          if (!targetItem) return;
+          if (!Array.isArray(targetItem.characters)) targetItem.characters = [];
+
+          // Buscar personaje existente en la obra vinculada
+          let shelfChar = null;
+          if (v.linkedItemCharRef && v.linkedItemCharRef.itemId === targetItem.id) {
+            shelfChar = targetItem.characters.find(c => c.id === v.linkedItemCharRef.charId) || null;
+          }
+          if (!shelfChar) {
+            shelfChar = targetItem.characters.find(c => c.vaultMasterId === master.id && c.vaultVersionId === v.id) || null;
+          }
+
+          const desiredName = (countByWork[targetItem.id] > 1 && v.label)
+            ? `${master.name} (${v.label})`
+            : master.name;
+          const desiredRole = [
+            master.entityType === 'bestiary' ? (master.threatTag || 'Bestiario') : '',
+            v.label && v.label !== targetItem.title ? v.label : '',
+            master.alias || ''
+          ].filter(Boolean).join(' · ');
+
+          const vPhotos = Array.isArray(v.photos) ? v.photos : [];
+          const vAv = (v.avatarIdx >= 0 && v.avatarIdx < vPhotos.length) ? v.avatarIdx : 0;
+
+          if (!shelfChar) {
+            shelfChar = {
+              id: uid('chr'),
+              name: desiredName,
+              role: desiredRole,
+              avatarIdx: vAv,
+              photos: [...vPhotos],
+              syncedFromVault: true,
+              vaultMasterId: master.id,
+              vaultVersionId: v.id
+            };
+            targetItem.characters.push(shelfChar);
+            v.linkedItemCharRef = { itemId: targetItem.id, charId: shelfChar.id };
+            changed = true;
+          } else {
+            // Actualizar datos si cambiaron
+            if (!v.linkedItemCharRef || v.linkedItemCharRef.charId !== shelfChar.id) {
+              v.linkedItemCharRef = { itemId: targetItem.id, charId: shelfChar.id };
+              changed = true;
+            }
+            if (shelfChar.vaultMasterId !== master.id || shelfChar.vaultVersionId !== v.id) {
+              shelfChar.vaultMasterId = master.id;
+              shelfChar.vaultVersionId = v.id;
+              changed = true;
+            }
+            if (shelfChar.name !== desiredName) {
+              shelfChar.name = desiredName;
+              changed = true;
+            }
+            if (desiredRole && shelfChar.role !== desiredRole) {
+              shelfChar.role = desiredRole;
+              changed = true;
+            }
+            // Sincronizar fotos desde la bóveda si la bóveda tiene fotos (o si diferían)
+            const sPhotos = Array.isArray(shelfChar.photos) ? shelfChar.photos : [];
+            if (vPhotos.length > 0 && (sPhotos.length !== vPhotos.length || sPhotos[0] !== vPhotos[0] || shelfChar.avatarIdx !== vAv)) {
+              shelfChar.photos = [...vPhotos];
+              shelfChar.avatarIdx = vAv;
+              changed = true;
+            } else if (vPhotos.length === 0 && sPhotos.length > 0) {
+              // Si la obra ya tenía fotos y la versión estaba vacía, traerlas a la bóveda
+              v.photos = [...sPhotos];
+              v.avatarIdx = shelfChar.avatarIdx || 0;
+              changed = true;
+            }
+          }
+
+          activeSyncedCharIds.add(`${targetItem.id}::${shelfChar.id}`);
+        });
+      });
+
+      // Limpiar entradas auto-sincronizadas huérfanas (cuando se borró un maestro o versión)
+      items.forEach(item => {
+        if (!Array.isArray(item.characters)) return;
+        const before = item.characters.length;
+        item.characters = item.characters.filter(ch => {
+          if (!ch.syncedFromVault) return true;
+          return activeSyncedCharIds.has(`${item.id}::${ch.id}`);
+        });
+        if (item.characters.length !== before) changed = true;
+      });
+
+      if (changed && shouldPersist) {
+        await persist();
+      }
+    } finally {
+      isSyncing = false;
+    }
+    return changed;
+  }
+
+  // Sincronización inversa: si el usuario edita fotos en la obra, reflejar en la Bóveda
+  function syncShelfCharBackToVault(itemId, charId) {
+    const item = getItemById(itemId);
+    const ch = item?.characters?.find(c => c.id === charId);
+    const vault = ensureVault();
+    if (!item || !ch || !vault || !ch.vaultMasterId || !ch.vaultVersionId) return;
+
+    const master = vault.masters.find(m => m.id === ch.vaultMasterId);
+    const ver = master?.versions?.find(v => v.id === ch.vaultVersionId);
+    if (!ver) return;
+
+    ver.photos = Array.isArray(ch.photos) ? [...ch.photos] : [];
+    ver.avatarIdx = ch.avatarIdx || 0;
+    persist();
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. SUB-PESTAÑA: ÁLBUM DE CROMOS / VITRINA DE CARTAS
+   * ------------------------------------------------------------------------ */
+  const albumState = {
+    sourceFilter: 'all',   // 'all' | 'works' | 'characters' | 'bestiary'
+    rarityFilter: 'all',   // 'all' | 'podium' | 'holo' | 'green' | 'yellow' | 'red'
+    search: '',
+    binderMode: true,      // true = páginas de 9 cartas tipo carpeta | false = continuo
+    page: 1,
+    inspectedCard: null
+  };
+
+  function classifyCardRarity(rating, podium) {
+    if (podium && podium.rank === 1) return { cls: 'mv-tcg-gold',   key: 'podium', badge: `🏆 #1 GOTY ${podium.year}`, label: 'Campeón Oro',    accent: '#feca57' };
+    if (podium && podium.rank === 2) return { cls: 'mv-tcg-silver', key: 'podium', badge: `🏆 #2 GOTY ${podium.year}`, label: 'Podio Plata',    accent: '#e2e8f0' };
+    if (podium && podium.rank === 3) return { cls: 'mv-tcg-bronze', key: 'podium', badge: `🏆 #3 GOTY ${podium.year}`, label: 'Podio Bronce',   accent: '#f59e0b' };
+    const r = Number(rating || 0);
+    if (r >= 9.5) return { cls: 'mv-tcg-holo',    key: 'holo',   badge: '✦ HOLO',   label: 'Mítica',     accent: '#40bcf4' };
+    if (r >= 7.0) return { cls: 'mv-tcg-green',   key: 'green',  badge: 'VERDE',    label: 'Destacada',  accent: '#00e054' };
+    if (r >= 4.0) return { cls: 'mv-tcg-yellow',  key: 'yellow', badge: 'AMARILLA', label: 'Regular',    accent: '#feca57' };
+    if (r > 0)    return { cls: 'mv-tcg-red',     key: 'red',    badge: 'ROJA',     label: 'Baja',       accent: '#ff5252' };
+    return               { cls: 'mv-tcg-neutral', key: 'none',   badge: 'BASE',     label: 'Sin nota',   accent: '#8c9baa' };
+  }
+
+  function buildAlbumCards() {
+    const cards = [];
+    const vault = ensureVault();
+
+    // 1. Obras de la Estantería
+    getShelfItems().forEach(item => {
+      const podium = getItemGotyPodium(item);
+      const rating = Number(item.rating || 0);
+      const rarity = classifyCardRarity(rating, podium);
+      cards.push({
+        uid: `work::${item.id}`,
+        kind: 'works',
+        kindLabel: 'Obra',
+        title: item.title || 'Sin título',
+        subtitle: [item.gotyYear || '', item.format || ''].filter(Boolean).join(' · '),
+        image: item.coverData || item.cover || item.image || '',
+        rating,
+        podium,
+        rarity,
+        notes: item.notes || item.review || '',
+        refId: item.id,
+        scoreOrder: (podium ? (100 - podium.rank * 10) : 0) + rating
+      });
+    });
+
+    // 2. Perfiles Maestros (Personajes y Bestiario)
+    if (vault) {
+      vault.masters.forEach(m => {
+        const isBestiary = m.entityType === 'bestiary';
+        const defVer = window.MVVault?.getDefinitiveVersion ? window.MVVault.getDefinitiveVersion(m) : m.versions?.[0];
+        const avatar = window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(m) : '';
+        const rating = Number(defVer?.rating || 0);
+        const rarity = classifyCardRarity(rating, null);
+        const workTitle = defVer?.sourceItemId ? (getItemById(defVer.sourceItemId)?.title || defVer.sourceTitle) : (defVer?.sourceTitle || '');
+
+        cards.push({
+          uid: `master::${m.id}`,
+          kind: isBestiary ? 'bestiary' : 'characters',
+          kindLabel: isBestiary ? 'Bestiario' : 'Personaje',
+          title: m.name,
+          subtitle: [defVer?.label || '', workTitle || m.alias || ''].filter(Boolean).join(' · '),
+          image: avatar,
+          rating,
+          podium: null,
+          rarity,
+          notes: defVer?.notes || m.notes || '',
+          refId: m.id,
+          versionsCount: (m.versions || []).length,
+          scoreOrder: rating
+        });
+      });
+    }
+
+    // 3. Personajes de la Estantería aún no promovidos a Maestros
+    if (window.MVVault && typeof window.MVVault.getUnlinkedShelfCharacters === 'function') {
+      window.MVVault.getUnlinkedShelfCharacters().forEach(s => {
+        const parentItem = getItemById(s.itemId);
+        const rating = Number(parentItem?.rating || 0);
+        const rarity = classifyCardRarity(rating, null);
+        cards.push({
+          uid: `shelfchar::${s.itemId}::${s.charId}`,
+          kind: 'characters',
+          kindLabel: 'Personaje',
+          title: s.name,
+          subtitle: s.itemTitle,
+          image: s.avatar,
+          rating,
+          podium: null,
+          rarity,
+          notes: s.role || '',
+          refId: s.itemId,
+          charId: s.charId,
+          scoreOrder: rating - 0.1
+        });
+      });
+    }
+
+    cards.sort((a, b) => b.scoreOrder - a.scoreOrder || a.title.localeCompare(b.title));
+    return cards;
+  }
+
+  function renderAlbumSubTab(host) {
+    if (!host) return;
+    const allCards = buildAlbumCards();
+    const q = albumState.search.trim().toLowerCase();
+
+    const filtered = allCards.filter(c => {
+      if (albumState.sourceFilter !== 'all' && c.kind !== albumState.sourceFilter) return false;
+      if (albumState.rarityFilter !== 'all' && c.rarity.key !== albumState.rarityFilter) return false;
+      if (q && !`${c.title} ${c.subtitle} ${c.kindLabel} ${c.rarity.label}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const perPage = 9;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
+    if (albumState.page > totalPages) albumState.page = totalPages;
+    if (albumState.page < 1) albumState.page = 1;
+
+    const visibleCards = albumState.binderMode
+      ? filtered.slice((albumState.page - 1) * perPage, albumState.page * perPage)
+      : filtered;
+
+    host.innerHTML = `
+      <div class="space-y-4 pt-2">
+        <!-- Cabecera Álbum -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <div>
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+                <i class="fa-solid fa-address-card text-[#00e054]"></i>
+                <span>Álbum de Cromos</span>
+              </h1>
+              <span class="mv-v-pill bg-white/[0.07] text-[#dce4ec]">${filtered.length} cartas</span>
+            </div>
+            <p class="text-xs text-[#8c9baa] mt-1">
+              Marcos automáticos por nota semáforo (rojo, amarillo, verde), Holográficas (9.5+) y Podio GOTY (#1 Oro, #2 Plata, #3 Bronce).
+            </p>
+          </div>
+
+          <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08] self-start sm:self-auto">
+            <button type="button" onclick="window.MVCardBridge.setAlbumBinder(true)"
+                    class="px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${albumState.binderMode ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+              <i class="fa-solid fa-book-open mr-1 text-[#feca57]"></i>Carpeta (3×3)
+            </button>
+            <button type="button" onclick="window.MVCardBridge.setAlbumBinder(false)"
+                    class="px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${!albumState.binderMode ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+              <i class="fa-solid fa-grip mr-1 text-[#40bcf4]"></i>Continuo
+            </button>
+          </div>
+        </div>
+
+        <!-- Filtros del Álbum -->
+        <div class="flex flex-col md:flex-row gap-2.5">
+          <div class="relative flex-1">
+            <i class="fa-solid fa-magnifying-glass text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input id="mv-alb-search-inp" type="text" value="${esc(albumState.search)}"
+                   placeholder="Buscar carta por título, obra o personaje..."
+                   oninput="window.MVCardBridge.setAlbumSearch(this.value)"
+                   class="w-full h-9 pl-9 pr-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#00e054]" />
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.08]">
+              ${[
+                { id: 'all', label: 'Todo' },
+                { id: 'works', label: 'Obras' },
+                { id: 'characters', label: 'Personajes' },
+                { id: 'bestiary', label: 'Bestiario' }
+              ].map(t => `
+                <button type="button" onclick="window.MVCardBridge.setAlbumSource('${t.id}')"
+                        class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${albumState.sourceFilter === t.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                  ${t.label}
+                </button>
+              `).join('')}
+            </div>
+
+            <select onchange="window.MVCardBridge.setAlbumRarity(this.value)"
+                    class="h-9 px-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs font-semibold focus:outline-none">
+              <option value="all" ${albumState.rarityFilter === 'all' ? 'selected' : ''}>Todas las rarezas</option>
+              <option value="podium" ${albumState.rarityFilter === 'podium' ? 'selected' : ''}>🏆 Podio GOTY</option>
+              <option value="holo" ${albumState.rarityFilter === 'holo' ? 'selected' : ''}>✦ Holográfica (9.5+)</option>
+              <option value="green" ${albumState.rarityFilter === 'green' ? 'selected' : ''}>🟢 Verde (7.0 - 9.4)</option>
+              <option value="yellow" ${albumState.rarityFilter === 'yellow' ? 'selected' : ''}>🟡 Amarilla (4.0 - 6.9)</option>
+              <option value="red" ${albumState.rarityFilter === 'red' ? 'selected' : ''}>🔴 Roja (0.1 - 3.9)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Paginación superior de carpeta -->
+        ${albumState.binderMode && filtered.length > 0 ? `
+          <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-[#14181c] border border-white/[0.07]">
+            <button type="button" onclick="window.MVCardBridge.stepAlbumPage(-1)" ${albumState.page <= 1 ? 'disabled' : ''}
+                    class="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-30 text-white text-xs font-bold flex items-center gap-1.5">
+              <i class="fa-solid fa-chevron-left"></i><span>Anterior</span>
+            </button>
+            <span class="text-xs font-extrabold text-[#dce4ec]">
+              Página <span class="text-[#feca57]">${albumState.page}</span> de ${totalPages}
+            </span>
+            <button type="button" onclick="window.MVCardBridge.stepAlbumPage(1)" ${albumState.page >= totalPages ? 'disabled' : ''}
+                    class="h-8 px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-30 text-white text-xs font-bold flex items-center gap-1.5">
+              <span>Siguiente</span><i class="fa-solid fa-chevron-right"></i>
+            </button>
+          </div>
+        ` : ''}
+
+        <!-- Contenedor de Cartas -->
+        ${visibleCards.length === 0 ? `
+          <div class="py-12 text-center rounded-2xl bg-[#181d23]/70 border border-dashed border-white/15 text-xs text-[#8c9baa]">
+            No hay cartas que coincidan con esos filtros.
+          </div>
+        ` : `
+          <div class="${albumState.binderMode
+            ? 'max-w-3xl mx-auto p-3 sm:p-5 rounded-2xl bg-[#101418] border border-white/10 shadow-2xl grid grid-cols-3 gap-2.5 sm:gap-4'
+            : 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-2.5 sm:gap-3'}">
+            ${visibleCards.map(c => renderTcgCardHTML(c)).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderTcgCardHTML(c) {
+    const col = getTrafficColor(c.rating);
+    return `
+      <div onclick="window.MVCardBridge.inspectCard('${esc(c.uid)}')"
+           class="mv-tcg-card ${c.rarity.cls}">
+        <div class="mv-tcg-inner">
+          <!-- Cabecera de la carta -->
+          <div class="px-2 py-1 bg-[#181d23] flex items-center justify-between gap-1 border-b border-white/[0.07]">
+            <span class="text-[8.5px] sm:text-[9px] font-black uppercase tracking-wider truncate" style="color:${c.rarity.accent}">
+              ${esc(c.rarity.badge)}
+            </span>
+            ${c.rating > 0 ? `
+              <span class="text-[9.5px] sm:text-[10px] font-black flex-shrink-0" style="color:${col}">★${c.rating.toFixed(1)}</span>
+            ` : ''}
+          </div>
+
+          <!-- Arte principal -->
+          <div class="relative aspect-[3/4] bg-[#0e1115] overflow-hidden flex items-center justify-center">
+            ${c.image
+              ? `<img src="${c.image}" class="w-full h-full object-cover" />`
+              : `<i class="fa-solid ${c.kind === 'bestiary' ? 'fa-dragon' : c.kind === 'characters' ? 'fa-user' : 'fa-film'} text-2xl text-[#334155]"></i>`}
+            <span class="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[8px] font-extrabold uppercase text-[#cbd5e1] border border-white/10">
+              ${esc(c.kindLabel)}
+            </span>
+          </div>
+
+          <!-- Pie de la carta -->
+          <div class="p-1.5 sm:p-2 bg-[#14181c] border-t border-white/[0.06]">
+            <div class="text-[10.5px] sm:text-xs font-extrabold text-white truncate leading-tight">${esc(c.title)}</div>
+            <div class="text-[9px] text-[#8c9baa] truncate mt-0.5">${esc(c.subtitle || c.rarity.label)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function inspectCard(cardUid) {
+    const card = buildAlbumCards().find(c => c.uid === cardUid);
+    if (!card) return;
+    document.getElementById('mv-tcg-inspect-modal')?.remove();
+
+    const col = getTrafficColor(card.rating);
+    const modal = document.createElement('div');
+    modal.id = 'mv-tcg-inspect-modal';
+    modal.className = 'fixed inset-0 z-[75] bg-black/85 flex items-center justify-center p-4';
+    modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+
+    modal.innerHTML = `
+      <div class="w-full max-w-sm space-y-3">
+        <div class="mv-tcg-card ${card.rarity.cls} shadow-2xl" style="cursor:default; transform:none;">
+          <div class="mv-tcg-inner">
+            <div class="px-3.5 py-2 bg-[#181d23] flex items-center justify-between border-b border-white/10">
+              <span class="text-xs font-black uppercase tracking-wider" style="color:${card.rarity.accent}">${esc(card.rarity.badge)}</span>
+              <span class="text-xs font-black" style="color:${col}">${card.rating > 0 ? `★ ${card.rating.toFixed(1)} / 10` : 'Sin nota'}</span>
+            </div>
+            <div class="relative aspect-[3/4] max-h-[52vh] bg-[#0e1115] flex items-center justify-center overflow-hidden">
+              ${card.image ? `<img src="${card.image}" class="w-full h-full object-cover" />` : `<i class="fa-regular fa-image text-4xl text-[#334155]"></i>`}
+            </div>
+            <div class="p-4 bg-[#14181c] space-y-1.5 border-t border-white/10">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-base font-black text-white truncate">${esc(card.title)}</h3>
+                <span class="px-2 py-0.5 rounded bg-white/10 text-[10px] font-extrabold text-[#dce4ec]">${esc(card.kindLabel)}</span>
+              </div>
+              ${card.subtitle ? `<p class="text-xs text-[#9ab]">${esc(card.subtitle)}</p>` : ''}
+              ${card.notes ? `<p class="text-xs text-[#cbd5e1] pt-1.5 border-t border-white/[0.07] line-clamp-3">${esc(card.notes)}</p>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-center gap-2">
+          <button type="button" onclick="window.MVCardBridge.openInspectedSource('${esc(card.uid)}')"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black text-xs font-extrabold flex items-center gap-1.5">
+            <i class="fa-solid fa-up-right-from-square"></i><span>Abrir ficha</span>
+          </button>
+          <button type="button" onclick="document.getElementById('mv-tcg-inspect-modal')?.remove()"
+                  class="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">Cerrar</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+
+  function openInspectedSource(cardUid) {
+    document.getElementById('mv-tcg-inspect-modal')?.remove();
+    const parts = cardUid.split('::');
+    if (parts[0] === 'master') {
+      if (window.MVBestiaryEvo && getAppState()?.settings?.charVault?.masters?.find(m => m.id === parts[1])?.entityType === 'bestiary') {
+        window.MVBestiaryEvo.openBestiaryDetail(parts[1]);
+      } else {
+        window.MVVault?.openMasterModal(parts[1]);
+      }
+    } else if (parts[0] === 'work' || parts[0] === 'shelfchar') {
+      if (typeof window.openDetailsModal === 'function') {
+        window.openDetailsModal(parts[1]);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. PUENTE DIRECTO HACIA TIER LISTS (IMPORTAR RETRATOS DE LA BÓVEDA)
+   * ------------------------------------------------------------------------ */
+  const bridgeState = {
+    tab: 'all',          // 'all' | 'characters' | 'versions' | 'bestiary' | 'shelf'
+    search: '',
+    workFilter: 'all',
+    selectedIds: new Set()
+  };
+
+  function collectBridgePortraits() {
+    const vault = ensureVault();
+    const list = [];
+
+    if (vault) {
+      vault.masters.forEach(m => {
+        const isBestiary = m.entityType === 'bestiary';
+        const versions = Array.isArray(m.versions) ? m.versions : [];
+        const defVer = window.MVVault?.getDefinitiveVersion ? window.MVVault.getDefinitiveVersion(m) : versions[0];
+        const mAv = window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(m) : '';
+
+        // Retrato principal del Maestro o Bestiario
+        if (mAv) {
+          list.push({
+            id: `m::${m.id}`,
+            group: isBestiary ? 'bestiary' : 'characters',
+            name: m.name,
+            sub: isBestiary ? 'Bestiario' : (defVer?.label || 'Principal'),
+            workId: defVer?.sourceItemId || '',
+            workTitle: defVer?.sourceItemId ? (getItemById(defVer.sourceItemId)?.title || '') : (defVer?.sourceTitle || ''),
+            src: mAv
+          });
+        }
+
+        // Todas las versiones individuales con foto (para tier lists de versiones)
+        versions.forEach(v => {
+          const vAv = window.MVVault?.getVersionAvatar ? window.MVVault.getVersionAvatar(v) : (v.photos?.[0] || '');
+          if (!vAv) return;
+          if (versions.length > 1 || !mAv) {
+            list.push({
+              id: `v::${m.id}::${v.id}`,
+              group: 'versions',
+              name: `${m.name} (${v.label || 'Ver'})`,
+              sub: v.year ? `${v.year}` : (isBestiary ? 'Variante' : 'Versión'),
+              workId: v.sourceItemId || '',
+              workTitle: v.sourceItemId ? (getItemById(v.sourceItemId)?.title || '') : (v.sourceTitle || ''),
+              src: vAv
+            });
+          }
+        });
+      });
+    }
+
+    // Personajes en obras de la estantería (no duplicados)
+    if (window.MVVault && typeof window.MVVault.getUnlinkedShelfCharacters === 'function') {
+      window.MVVault.getUnlinkedShelfCharacters().forEach(s => {
+        if (!s.avatar) return;
+        list.push({
+          id: `s::${s.itemId}::${s.charId}`,
+          group: 'shelf',
+          name: s.name,
+          sub: s.itemTitle,
+          workId: s.itemId,
+          workTitle: s.itemTitle,
+          src: s.avatar
+        });
+      });
+    }
+
+    return list;
+  }
+
+  function findActiveTierListFileInput() {
+    const tlSec = document.getElementById('view-tierlists');
+    if (!tlSec || tlSec.classList.contains('hidden')) return null;
+
+    const inputs = Array.from(tlSec.querySelectorAll('input[type="file"]')).filter(inp => {
+      // Ignorar inputs dentro de secciones ocultas (por ejemplo la vista lista si estamos dentro de un editor)
+      let p = inp.parentElement;
+      while (p && p !== tlSec) {
+        if (p.classList.contains('hidden') && p.tagName !== 'LABEL') return false;
+        p = p.parentElement;
+      }
+      return true;
+    });
+
+    if (!inputs.length) return null;
+
+    // Priorizar el input de imágenes múltiples del pool de Tier Lists
+    const multiImg = inputs.find(i => i.multiple && (!i.accept || i.accept.includes('image')));
+    if (multiImg) return multiImg;
+
+    // Evitar inputs de importar JSON
+    const imgOnly = inputs.find(i => i.accept && i.accept.includes('image'));
+    if (imgOnly) return imgOnly;
+
+    return inputs[0];
+  }
+
+  function injectTierListBridgeButton() {
+    const tlSec = document.getElementById('view-tierlists');
+    if (!tlSec || tlSec.classList.contains('hidden')) return;
+
+    const targetInput = findActiveTierListFileInput();
+    const existing = document.getElementById('mv-tl-vault-bridge-btn');
+
+    // Si no hay input visible todavía (estamos en el menú principal de Tier Lists sin abrir sub-lista), retirar botón flotante
+    if (!targetInput) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const hostLabel = targetInput.closest('label') || targetInput.parentElement;
+    if (!hostLabel || !hostLabel.parentElement) return;
+
+    if (existing && existing.parentElement === hostLabel.parentElement) return;
+    if (existing) existing.remove();
+
+    const btn = document.createElement('button');
+    btn.id = 'mv-tl-vault-bridge-btn';
+    btn.type = 'button';
+    btn.className = 'px-3 py-1.5 rounded-xl bg-[#feca57]/15 hover:bg-[#feca57] text-[#feca57] hover:text-black border border-[#feca57]/40 text-xs font-extrabold transition-colors inline-flex items-center gap-1.5 flex-shrink-0';
+    btn.innerHTML = `<i class="fa-solid fa-users"></i><span>Importar de Bóveda</span>`;
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openTierListBridgeModal();
+    };
+    hostLabel.insertAdjacentElement('afterend', btn);
+  }
+
+  function openTierListBridgeModal() {
+    bridgeState.selectedIds.clear();
+    bridgeState.search = '';
+    bridgeState.tab = 'all';
+    bridgeState.workFilter = 'all';
+    renderTierListBridgeModal();
+  }
+
+  function renderTierListBridgeModal() {
+    let modal = document.getElementById('mv-tl-picker-modal');
+    const all = collectBridgePortraits();
+
+    const worksMap = new Map();
+    all.forEach(p => { if (p.workId && p.workTitle) worksMap.set(p.workId, p.workTitle); });
+    const workOpts = Array.from(worksMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+
+    const q = bridgeState.search.trim().toLowerCase();
+    const visible = all.filter(p => {
+      if (bridgeState.tab !== 'all' && p.group !== bridgeState.tab) return false;
+      if (bridgeState.workFilter !== 'all' && p.workId !== bridgeState.workFilter) return false;
+      if (q && !`${p.name} ${p.sub} ${p.workTitle}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-tl-picker-modal';
+      modal.className = 'fixed inset-0 z-[75] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.body.appendChild(modal);
+    }
+
+    const selCount = bridgeState.selectedIds.size;
+
+    modal.innerHTML = `
+      <div class="w-full max-w-3xl max-h-[90vh] bg-[#181d23] border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <!-- Header -->
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between gap-2 flex-shrink-0">
+          <div>
+            <h3 class="text-sm sm:text-base font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-users text-[#feca57]"></i>
+              <span>Importar desde Bóveda a Tier List</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">Elige personajes, versiones o bestiario con imagen para enviarlos directo al pool.</p>
+          </div>
+          <button type="button" onclick="document.getElementById('mv-tl-picker-modal')?.remove()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <!-- Filtros -->
+        <div class="px-5 py-3 bg-[#14181c]/70 border-b border-white/[0.06] space-y-2.5 flex-shrink-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex bg-[#101418] p-1 rounded-xl border border-white/[0.08]">
+              ${[
+                { id: 'all', label: `Todos (${all.length})` },
+                { id: 'characters', label: 'Personajes' },
+                { id: 'versions', label: 'Versiones' },
+                { id: 'bestiary', label: 'Bestiario' },
+                { id: 'shelf', label: 'Desde Obras' }
+              ].map(t => `
+                <button type="button" onclick="window.MVCardBridge.setBridgeTab('${t.id}')"
+                        class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${bridgeState.tab === t.id ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                  ${t.label}
+                </button>
+              `).join('')}
+            </div>
+
+            <button type="button" onclick="window.MVCardBridge.toggleSelectAllVisible()"
+                    class="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-[10.5px] font-bold ml-auto">
+              Seleccionar visibles (${visible.length})
+            </button>
+          </div>
+
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input id="mv-tlb-search" type="text" value="${esc(bridgeState.search)}"
+                   placeholder="Buscar personaje, versión o monstruo..."
+                   oninput="window.MVCardBridge.setBridgeSearch(this.value)"
+                   class="flex-1 h-9 px-3 rounded-xl bg-[#101418] border border-white/10 text-white text-xs focus:outline-none focus:border-[#feca57]" />
+            <select onchange="window.MVCardBridge.setBridgeWork(this.value)"
+                    class="h-9 px-2.5 rounded-xl bg-[#101418] border border-white/10 text-white text-xs sm:max-w-[200px]">
+              <option value="all" ${bridgeState.workFilter === 'all' ? 'selected' : ''}>Todas las obras</option>
+              ${workOpts.map(([id, t]) => `<option value="${esc(id)}" ${bridgeState.workFilter === id ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <!-- Cuadrícula seleccionable -->
+        <div class="flex-1 overflow-y-auto p-4 sm:p-5">
+          ${visible.length === 0 ? `
+            <div class="py-12 text-center text-xs text-[#8c9baa]">
+              No hay personajes o criaturas con imagen en este filtro. Sube al menos una foto en tu Bóveda primero.
+            </div>
+          ` : `
+            <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+              ${visible.map(p => {
+                const isSel = bridgeState.selectedIds.has(p.id);
+                return `
+                  <div onclick="window.MVCardBridge.toggleBridgePick('${esc(p.id)}')"
+                       class="relative rounded-xl overflow-hidden border-2 cursor-pointer transition-all bg-[#14181c] ${
+                         isSel ? 'border-[#00e054] ring-2 ring-[#00e054]/30 scale-[0.98]' : 'border-white/10 hover:border-white/30'
+                       }">
+                    <div class="aspect-square bg-[#0e1115] overflow-hidden">
+                      <img src="${p.src}" class="w-full h-full object-cover" />
+                    </div>
+                    <div class="p-1.5">
+                      <div class="text-[10.5px] font-extrabold text-white truncate">${esc(p.name)}</div>
+                      <div class="text-[9px] text-[#8c9baa] truncate">${esc(p.sub || p.workTitle)}</div>
+                    </div>
+                    <span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black border ${
+                      isSel ? 'bg-[#00e054] text-black border-[#00e054]' : 'bg-black/65 text-transparent border-white/30'
+                    }">✓</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+
+        <!-- Pie de importación -->
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex items-center justify-between gap-2 flex-shrink-0">
+          <span class="text-xs text-[#9ab]">
+            <strong class="text-white">${selCount}</strong> seleccionado(s)
+          </span>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="document.getElementById('mv-tl-picker-modal')?.remove()"
+                    class="h-9 px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-xs font-bold">Cancelar</button>
+            <button type="button" onclick="window.MVCardBridge.confirmImportToTierList()" ${selCount === 0 ? 'disabled' : ''}
+                    class="h-9 px-4 rounded-xl bg-[#00e054] hover:brightness-105 disabled:opacity-40 text-black text-xs font-extrabold flex items-center gap-1.5">
+              <i class="fa-solid fa-file-import"></i><span>Importar (${selCount})</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function dataUrlOrSrcToFile(src, rawName) {
+    const safeName = String(rawName || 'personaje').replace(/[^a-zA-Z0-9_\-\u00C0-\u017F]+/g, '_').slice(0, 42) || 'imagen';
+    let dataUrl = src;
+
+    if (!String(dataUrl).startsWith('data:')) {
+      try {
+        if (typeof convertUrlToOfflineBase64 === 'function') {
+          dataUrl = await convertUrlToOfflineBase64(src);
+        }
+      } catch (e) {}
+    }
+
+    if (String(dataUrl).startsWith('data:')) {
+      const parts = dataUrl.split(',');
+      const mimeMatch = parts[0].match(/:(.*?);/);
+      const mime = mimeMatch ? mimeMatch[1] : 'image/webp';
+      const ext = mime.includes('png') ? 'png' : mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'webp';
+      const bin = atob(parts[1]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new File([arr], `${safeName}.${ext}`, { type: mime });
+    }
+
+    const resp = await fetch(src);
+    const blob = await resp.blob();
+    return new File([blob], `${safeName}.png`, { type: blob.type || 'image/png' });
+  }
+
+  async function confirmImportToTierList() {
+    const targetInput = findActiveTierListFileInput();
+    if (!targetInput) {
+      toast('Abre primero una Tier List antes de importar retratos', 'info');
+      return;
+    }
+
+    const all = collectBridgePortraits();
+    const picked = all.filter(p => bridgeState.selectedIds.has(p.id));
+    if (!picked.length) return;
+
+    toast(`Importando ${picked.length} retrato(s)...`, 'info');
+    try {
+      const dt = new DataTransfer();
+      for (const item of picked) {
+        const file = await dataUrlOrSrcToFile(item.src, item.name);
+        dt.items.add(file);
+      }
+      targetInput.files = dt.files;
+      targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('mv-tl-picker-modal')?.remove();
+      toast(`${picked.length} retrato(s) enviados a tu Tier List`);
+    } catch (err) {
+      toast('No se pudo inyectar alguna imagen externa; intenta con fotos guardadas offline', 'error');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. API PÚBLICA + HOOKS EN BÓVEDA, ESTANTERÍA Y TIER LISTS
+   * ------------------------------------------------------------------------ */
+  window.MVCardBridge = {
+    setDensity,
+    syncNow: () => syncVaultToShelfItems(true),
+
+    // Álbum
+    setAlbumBinder(flag) { albumState.binderMode = !!flag; albumState.page = 1; window.MVVault?.render(); },
+    setAlbumSource(src) { albumState.sourceFilter = src; albumState.page = 1; window.MVVault?.render(); },
+    setAlbumRarity(r) { albumState.rarityFilter = r; albumState.page = 1; window.MVVault?.render(); },
+    setAlbumSearch(val) {
+      albumState.search = val || '';
+      albumState.page = 1;
+      const pos = document.getElementById('mv-alb-search-inp')?.selectionStart || albumState.search.length;
+      window.MVVault?.render();
+      const inp = document.getElementById('mv-alb-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    stepAlbumPage(delta) { albumState.page += delta; window.MVVault?.render(); },
+    inspectCard,
+    openInspectedSource,
+
+    // Puente Tier Lists
+    openTierListBridgeModal,
+    setBridgeTab(t) { bridgeState.tab = t; renderTierListBridgeModal(); },
+    setBridgeWork(w) { bridgeState.workFilter = w; renderTierListBridgeModal(); },
+    setBridgeSearch(val) {
+      bridgeState.search = val || '';
+      const pos = document.getElementById('mv-tlb-search')?.selectionStart || bridgeState.search.length;
+      renderTierListBridgeModal();
+      const inp = document.getElementById('mv-tlb-search');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    toggleBridgePick(id) {
+      if (bridgeState.selectedIds.has(id)) bridgeState.selectedIds.delete(id);
+      else bridgeState.selectedIds.add(id);
+      renderTierListBridgeModal();
+    },
+    toggleSelectAllVisible() {
+      const all = collectBridgePortraits();
+      const q = bridgeState.search.trim().toLowerCase();
+      const visible = all.filter(p => {
+        if (bridgeState.tab !== 'all' && p.group !== bridgeState.tab) return false;
+        if (bridgeState.workFilter !== 'all' && p.workId !== bridgeState.workFilter) return false;
+        if (q && !`${p.name} ${p.sub} ${p.workTitle}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const allSelected = visible.length > 0 && visible.every(v => bridgeState.selectedIds.has(v.id));
+      visible.forEach(v => {
+        if (allSelected) bridgeState.selectedIds.delete(v.id);
+        else bridgeState.selectedIds.add(v.id);
+      });
+      renderTierListBridgeModal();
+    },
+    confirmImportToTierList
+  };
+
+  function hookEverything() {
+    injectM13Styles();
+
+    // 1. Registrar sub-pestaña "Álbum de Cartas" en MVVault
+    if (window.MVVault && typeof window.MVVault.registerSubTab === 'function') {
+      window.MVVault.registerSubTab({
+        id: 'album',
+        label: 'Álbum de Cartas',
+        icon: 'fa-solid fa-address-card text-[#00e054]',
+        render: renderAlbumSubTab
+      });
+    }
+
+    // 2. Aplicar densidad compacta cada vez que renderice MVVault
+    if (window.MVVault && !window.MVVault._m13Hooked) {
+      window.MVVault._m13Hooked = true;
+
+      const origRender = window.MVVault.render;
+      if (typeof origRender === 'function') {
+        window.MVVault.render = function () {
+          const r = origRender.apply(this, arguments);
+          applyCardDensityUI();
+          return r;
+        };
+      }
+
+      // Sincronizar hacia obras de la Estantería tras cualquier cambio en Maestros/Versiones
+      [
+        'submitCreateMaster', 'updateMasterField', 'deleteMaster',
+        'updateVersionField', 'updateVersionWork', 'deleteVersion',
+        'uploadVersionPhotos', 'addVersionPhotoUrl', 'setVersionAvatar', 'deleteVersionPhoto'
+      ].forEach(fnName => {
+        const orig = window.MVVault[fnName];
+        if (typeof orig === 'function') {
+          window.MVVault[fnName] = async function () {
+            const res = await orig.apply(this, arguments);
+            await syncVaultToShelfItems(true);
+            return res;
+          };
+        }
+      });
+    }
+
+    // Sincronizar también al crear entradas de Bestiario con obra vinculada
+    if (window.MVBestiaryEvo && !window.MVBestiaryEvo._m13Hooked) {
+      window.MVBestiaryEvo._m13Hooked = true;
+      const origCreateB = window.MVBestiaryEvo.submitCreateBestiary;
+      if (typeof origCreateB === 'function') {
+        window.MVBestiaryEvo.submitCreateBestiary = async function () {
+          const res = await origCreateB.apply(this, arguments);
+          await syncVaultToShelfItems(true);
+          return res;
+        };
+      }
+    }
+
+    // 3. Al abrir la ficha de cualquier obra (ej. Metroid), garantizar sync instantáneo
+    const origOpenDetails = window.openDetailsModal;
+    if (typeof origOpenDetails === 'function' && !origOpenDetails._m13Hooked) {
+      const wrapped = function (itemId) {
+        syncVaultToShelfItems(true);
+        return origOpenDetails.apply(this, arguments);
+      };
+      wrapped._m13Hooked = true;
+      window.openDetailsModal = wrapped;
+    }
+
+    // 4. Sincronización inversa cuando subes/cambias fotos desde la ficha de la obra
+    ['_mvCharUploadPhotos', '_mvCharSetAvatar', '_mvCharDeletePhoto'].forEach(fnName => {
+      const orig = window[fnName];
+      if (typeof orig === 'function' && !orig._m13Hooked) {
+        const wrapped = async function () {
+          const res = await orig.apply(this, arguments);
+          // Detectar itemId actual desde el modal abierto y charId del argumento
+          const charId = fnName === '_mvCharUploadPhotos' ? arguments[1] : arguments[0];
+          const items = getShelfItems();
+          const owner = items.find(it => (it.characters || []).some(c => c.id === charId));
+          if (owner) syncShelfCharBackToVault(owner.id, charId);
+          return res;
+        };
+        wrapped._m13Hooked = true;
+        window[fnName] = wrapped;
+      }
+    });
+
+    // 5. Observador ligero en #view-tierlists para inyectar el botón "Importar de Bóveda"
+    const tlSec = document.getElementById('view-tierlists');
+    if (tlSec && !tlSec.dataset.mvBridgeObserved) {
+      tlSec.dataset.mvBridgeObserved = '1';
+      const obs = new MutationObserver(() => injectTierListBridgeButton());
+      obs.observe(tlSec, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+      injectTierListBridgeButton();
+    }
+
+    // 6. Ejecutar sincronización retroactiva (arregla Metroid y otros ya creados)
+    syncVaultToShelfItems(true).then(changed => {
+      applyCardDensityUI();
+      if (changed && typeof window.renderFormatView === 'function') {
+        try { window.renderFormatView(); } catch (e) {}
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(hookEverything, 600));
+  } else {
+    setTimeout(hookEverything, 600);
+  }
+  window.addEventListener('load', () => {
+    setTimeout(hookEverything, 900);
+    setTimeout(injectTierListBridgeButton, 1200);
+  });
+})();
+</script>
+
+
 
