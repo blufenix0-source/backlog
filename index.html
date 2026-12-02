@@ -22667,6 +22667,1077 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- MÓDULO 1B: FORMAS INTERNAS · HEXÁGONO RADIAL SVG (CON SUPERPOSICIÓN)  -->
+<!--            · SUB-NOTAS DE CALIDAD · VÍNCULO DE SISTEMAS Y EVOLUCIÓN   -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 1A    -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. CONSTANTES DE ESTADÍSTICAS, ROLES, AFINIDADES Y SUB-NOTAS
+   * ------------------------------------------------------------------------ */
+  const RADAR_AXES = [
+    { key: 'ap',    short: 'AP / Potencia', label: 'Potencia / Ataque (AP)' },
+    { key: 'spd',   short: 'Velocidad',     label: 'Velocidad / Reacción' },
+    { key: 'dur',   short: 'Resistencia',   label: 'Resistencia / Durabilidad' },
+    { key: 'rng',   short: 'Alcance',       label: 'Alcance / Rango' },
+    { key: 'biq',   short: 'Battle IQ',     label: 'Inteligencia Táctica (BIQ)' },
+    { key: 'hax',   short: 'Hax',           label: 'Hax / Reglas Especiales' }
+  ];
+
+  const QUALITY_CHAR = [
+    { key: 'writing',   label: 'Escritura / Desarrollo' },
+    { key: 'design',    label: 'Diseño / Estética' },
+    { key: 'charisma',  label: 'Presencia / Carisma (Aura)' },
+    { key: 'kit',       label: 'Creatividad de Kit / Poder' },
+    { key: 'lore',      label: 'Trasfondo / Simbolismo' },
+    { key: 'peaks',     label: 'Momentos Cumbre (Peaks)' }
+  ];
+
+  const QUALITY_UNIT = [
+    { key: 'writing',   label: 'Ingeniería / Concepto' },
+    { key: 'design',    label: 'Diseño / Chasis' },
+    { key: 'charisma',  label: 'Peso Bélico / Iconicidad' },
+    { key: 'kit',       label: 'Versatilidad de Armamento' },
+    { key: 'lore',      label: 'Trasfondo / Historial' },
+    { key: 'peaks',     label: 'Despliegues Cumbre (Peaks)' }
+  ];
+
+  const COMBAT_ROLES = [
+    '', 'Vanguardia / Asalto', 'Tanque / Muralla', 'Velocista / Asesino',
+    'Tirador / Artillería', 'Control / Trampas', 'Soporte / Utilidad',
+    'Invocador', 'Especialista Hax'
+  ];
+
+  const AFFINITIES = [
+    '', 'Físico / Cinético', 'Fuego / Térmico', 'Hielo / Criogénico',
+    'Rayo / Electromagnético', 'Luz / Solar', 'Oscuridad / Sombra',
+    'Espiritual / Alma', 'Cósmico / Espacio-Tiempo', 'Tecnológico / Haz',
+    'Biológico / Mutación'
+  ];
+
+  const st1B = {
+    activeFormByVer: {}, // { [versionId]: 'base' | formId }
+    panelTab: 'radar',   // 'radar' | 'quality' | 'systems' | 'evolution'
+    subModal: null       // 'form-edit' | 'sys-pick' | 'evo-quick'
+  };
+
+  /* ------------------------------------------------------------------------
+   * 2. HELPERS Y ACCESO SEGURO A DATOS
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function getVault() {
+    return getAppState()?.settings?.charVault || null;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function fileToCompressedDataURL(file, maxSide = 760, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Error de lectura'));
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Imagen inválida'));
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/webp', quality));
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function defaultStats(seed = null) {
+    const base = { ap: 5, spd: 5, dur: 5, rng: 4, biq: 5, hax: 3 };
+    if (!seed || typeof seed !== 'object') return base;
+    const out = {};
+    RADAR_AXES.forEach(a => {
+      const n = Number(seed[a.key]);
+      out[a.key] = Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : base[a.key];
+    });
+    return out;
+  }
+
+  function ensureVersion1BFields(ver) {
+    if (!ver) return;
+    ver.radarStats = defaultStats(ver.radarStats);
+    if (!ver.combatRole) ver.combatRole = '';
+    if (!ver.affinity) ver.affinity = '';
+    if (!ver.qualityNotes || typeof ver.qualityNotes !== 'object') ver.qualityNotes = {};
+    if (!Array.isArray(ver.systemIds)) ver.systemIds = [];
+    if (!Array.isArray(ver.forms)) ver.forms = [];
+    ver.forms.forEach(f => {
+      f.radarStats = defaultStats(f.radarStats || ver.radarStats);
+      if (!Array.isArray(f.systemIds)) f.systemIds = [...ver.systemIds];
+      if (!f.combatRole) f.combatRole = ver.combatRole || '';
+      if (!f.affinity) f.affinity = ver.affinity || '';
+    });
+  }
+
+  function getRatingSemColor(val) {
+    const n = Number(val);
+    if (!n || n <= 0) return '#5c6a79';
+    if (n >= 9.0) return '#00e054';
+    if (n >= 7.5) return '#40bcf4';
+    if (n >= 6.0) return '#feca57';
+    if (n >= 4.0) return '#ff8000';
+    return '#ff5252';
+  }
+
+  /* Detecta qué Maestro y qué Versión están abiertos actualmente en #mv-vault-modal */
+  function getOpenModalCtx() {
+    const modal = document.getElementById('mv-vault-modal');
+    const vault = getVault();
+    if (!modal || !vault) return null;
+
+    const delBtn = modal.querySelector('button[onclick*="MVArsenal.deleteMaster("]');
+    const mMatch = (delBtn?.getAttribute('onclick') || '').match(/deleteMaster\(['"]([^'"]+)['"]\)/);
+    if (!mMatch) return null;
+    const master = (vault.masters || []).find(m => m.id === mMatch[1]);
+    if (!master) return null;
+
+    const activePill = modal.querySelector('.mv-ver-pill-card.is-active');
+    const vMatch = (activePill?.getAttribute('onclick') || '').match(/selectVersion\(['"]([^'"]+)['"]\)/);
+    const versions = Array.isArray(master.versions) ? master.versions : [];
+    const version = (vMatch ? versions.find(v => v.id === vMatch[1]) : null) || versions[0] || null;
+    if (!version) return null;
+
+    ensureVersion1BFields(version);
+
+    const activeFormId = st1B.activeFormByVer[version.id] || 'base';
+    const activeForm = activeFormId !== 'base'
+      ? (version.forms.find(f => f.id === activeFormId) || null)
+      : null;
+
+    if (activeFormId !== 'base' && !activeForm) {
+      st1B.activeFormByVer[version.id] = 'base';
+    }
+
+    return { modal, vault, master, version, activeForm };
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. GENERADOR PURO DE HEXÁGONO RADIAL SVG (CON SUPERPOSICIÓN BASE vs FORMA)
+   * ------------------------------------------------------------------------ */
+  function buildRadarSVG(activeStats, baseStatsOrNull, accentColor = '#40bcf4') {
+    const cx = 135, cy = 122, maxR = 82;
+    const levels = [2, 4, 6, 8, 10];
+
+    const pt = (idx, val) => {
+      const angle = (-Math.PI / 2) + (idx * 2 * Math.PI / 6);
+      const r = (Math.max(0, Math.min(10, Number(val) || 0)) / 10) * maxR;
+      return [
+        (cx + r * Math.cos(angle)).toFixed(1),
+        (cy + r * Math.sin(angle)).toFixed(1)
+      ];
+    };
+
+    const gridPolys = levels.map(lv => {
+      const pts = RADAR_AXES.map((_, i) => pt(i, lv).join(',')).join(' ');
+      return `<polygon points="${pts}" fill="none" stroke="rgba(255,255,255,${lv === 10 ? '0.18' : '0.07'})" stroke-width="1" />`;
+    }).join('');
+
+    const axisLines = RADAR_AXES.map((ax, i) => {
+      const [x2, y2] = pt(i, 10);
+      const [lx, ly] = pt(i, 12.3);
+      const val = Number(activeStats[ax.key] ?? 0);
+      return `
+        <line x1="${cx}" y1="${cy}" x2="${x2}" y2="${y2}" stroke="rgba(255,255,255,0.09)" stroke-width="1" />
+        <text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="middle"
+              fill="#cbd5e1" font-size="9.5" font-weight="800">
+          ${esc(ax.short)} (${val})
+        </text>
+      `;
+    }).join('');
+
+    let basePoly = '';
+    if (baseStatsOrNull) {
+      const bPts = RADAR_AXES.map((ax, i) => pt(i, baseStatsOrNull[ax.key]).join(',')).join(' ');
+      basePoly = `
+        <polygon points="${bPts}" fill="rgba(148,163,184,0.16)" stroke="#94a3b8"
+                 stroke-width="1.5" stroke-dasharray="3,2" />
+      `;
+    }
+
+    const actPtsArr = RADAR_AXES.map((ax, i) => pt(i, activeStats[ax.key]));
+    const actPts = actPtsArr.map(p => p.join(',')).join(' ');
+    const dots = actPtsArr.map(([x, y]) =>
+      `<circle cx="${x}" cy="${y}" r="3.4" fill="${accentColor}" stroke="#0b0f14" stroke-width="1.4" />`
+    ).join('');
+
+    return `
+      <svg viewBox="0 0 270 244" class="w-full max-w-[285px] mx-auto select-none overflow-visible">
+        ${gridPolys}
+        ${axisLines}
+        ${basePoly}
+        <polygon points="${actPts}" fill="${accentColor}33" stroke="${accentColor}" stroke-width="2.3" />
+        ${dots}
+      </svg>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. ESTILOS Y MONTAJE REACTIVO DENTRO DE #mv-vault-modal
+   * ------------------------------------------------------------------------ */
+  function injectM1BStyles() {
+    if (document.getElementById('mv-m1b-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'mv-m1b-styles';
+    st.textContent = `
+      .mv-form-chip {
+        padding: 0.35rem 0.7rem;
+        border-radius: 11px;
+        font-size: 11px;
+        font-weight: 800;
+        border: 1px solid rgba(255,255,255,0.09);
+        background: #12171f;
+        color: #9ab;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex-shrink: 0;
+        transition: all 0.15s ease;
+      }
+      .mv-form-chip:hover { color: #fff; border-color: rgba(255,255,255,0.25); }
+      .mv-form-chip.is-active {
+        background: rgba(192, 132, 252, 0.18);
+        color: #f3e8ff;
+        border-color: #c084fc;
+        box-shadow: 0 4px 14px rgba(192, 132, 252, 0.22);
+      }
+      .mv-form-chip.is-base.is-active {
+        background: rgba(64, 188, 244, 0.16);
+        color: #e0f2fe;
+        border-color: #40bcf4;
+        box-shadow: 0 4px 14px rgba(64, 188, 244, 0.2);
+      }
+      .mv-1b-range {
+        -webkit-appearance: none;
+        appearance: none;
+        height: 6px;
+        border-radius: 999px;
+        background: #1c2430;
+        outline: none;
+      }
+      .mv-1b-range::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #40bcf4;
+        cursor: pointer;
+        border: 2px solid #0b0f14;
+      }
+      #mv-1b-submodal { backdrop-filter: blur(8px); }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function syncHeroWithActiveForm(ctx) {
+    const { modal, version, activeForm } = ctx;
+    const banner = modal.querySelector('.mv-hero-banner');
+    if (!banner) return;
+
+    const portraitImg = banner.querySelector('img');
+    const photos = Array.isArray(version.photos) ? version.photos : [];
+    const baseAvatar = photos[version.avatarIdx || 0] || photos[0] || '';
+
+    if (portraitImg) {
+      if (activeForm && activeForm.image) {
+        if (portraitImg.getAttribute('src') !== activeForm.image) {
+          portraitImg.setAttribute('src', activeForm.image);
+        }
+      } else if (baseAvatar && portraitImg.getAttribute('src') !== baseAvatar) {
+        portraitImg.setAttribute('src', baseAvatar);
+      }
+    }
+
+    let badge = banner.querySelector('#mv-1b-hero-form-badge');
+    if (activeForm) {
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.id = 'mv-1b-hero-form-badge';
+        badge.className = 'px-2 py-0.5 rounded-md bg-[#c084fc]/25 border border-[#c084fc]/60 text-[#f3e8ff] text-[10px] font-black ml-1.5';
+        const titleEl = banner.querySelector('h2, h3');
+        if (titleEl) titleEl.appendChild(badge);
+      }
+      badge.textContent = `⚡ ${activeForm.name}`;
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  function render1BSectionInsideModal() {
+    const ctx = getOpenModalCtx();
+    if (!ctx) return;
+
+    const { modal, vault, master, version, activeForm } = ctx;
+    syncHeroWithActiveForm(ctx);
+
+    const scrollArea = modal.querySelector('.overflow-y-auto') || modal;
+
+    // 1. BARRA DE FORMAS / TRANSFORMACIONES (Justo debajo del carrusel de Encarnaciones)
+    let formsHost = modal.querySelector('#mv-1b-forms-strip');
+    if (!formsHost) {
+      const verPill = scrollArea.querySelector('.mv-ver-pill-card');
+      const verSection = verPill ? verPill.closest('div.space-y-2, div.mb-4, div') : null;
+      formsHost = document.createElement('div');
+      formsHost.id = 'mv-1b-forms-strip';
+      if (verSection && verSection.parentElement) {
+        verSection.parentElement.insertBefore(formsHost, verSection.nextSibling);
+      } else {
+        scrollArea.prepend(formsHost);
+      }
+    }
+
+    const isUnit = !!(master.bovedaPillar === 'armaments');
+    const forms = version.forms || [];
+
+    formsHost.className = 'px-4 sm:px-6 pt-2 pb-1';
+    formsHost.innerHTML = `
+      <div class="p-3 rounded-2xl bg-[#11151c] border border-white/[0.08] space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-[10px] font-black uppercase tracking-wider text-[#c084fc]">
+              <i class="fa-solid fa-bolt mr-1"></i>${isUnit ? 'Configuraciones / Modos de este Chasis' : 'Formas / Estados de esta Encarnación'} (${forms.length + 1})
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            ${activeForm ? `
+              <button type="button" onclick="window.MVFormsRadar.openFormModal('${activeForm.id}')"
+                      class="px-2 py-0.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.16] text-[#e9d5ff] text-[10px] font-bold">
+                <i class="fa-solid fa-pen mr-0.5 text-[9px]"></i>Editar Forma
+              </button>
+              <button type="button" onclick="window.MVFormsRadar.deleteForm('${activeForm.id}')"
+                      class="px-2 py-0.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-[10px] font-bold">
+                ✕
+              </button>
+            ` : ''}
+            <button type="button" onclick="window.MVFormsRadar.openFormModal(null)"
+                    class="px-2.5 py-1 rounded-lg bg-[#c084fc]/20 hover:bg-[#c084fc] text-[#e9d5ff] hover:text-black border border-[#c084fc]/40 text-[10.5px] font-black transition-colors">
+              + ${isUnit ? 'Modo / Armadura' : 'Nueva Forma'}
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <button type="button" onclick="window.MVFormsRadar.selectForm('base')"
+                  class="mv-form-chip is-base ${!activeForm ? 'is-active' : ''}">
+            <i class="fa-solid fa-circle-dot text-[9px] text-[#40bcf4]"></i>
+            <span>${isUnit ? 'Chasis Estándar' : 'Forma Base'}</span>
+          </button>
+          ${forms.map(f => `
+            <button type="button" onclick="window.MVFormsRadar.selectForm('${f.id}')"
+                    class="mv-form-chip ${activeForm?.id === f.id ? 'is-active' : ''}">
+              ${f.image
+                ? `<img src="${f.image}" class="w-4 h-4 rounded object-cover" />`
+                : `<i class="fa-solid fa-fire-flame-curved text-[9.5px] text-[#c084fc]"></i>`}
+              <span>${esc(f.name)}</span>
+              ${f.powerTierTag ? `<span class="text-[9px] px-1 rounded bg-black/45 text-[#feca57]">${esc(f.powerTierTag)}</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    // 2. PANEL MAESTRO DE ANÁLISIS (HEXÁGONO RADIAL · SUB-NOTAS · SISTEMAS · EVOLUCIÓN)
+    let panelHost = modal.querySelector('#mv-1b-deep-panel');
+    if (!panelHost) {
+      panelHost = document.createElement('div');
+      panelHost.id = 'mv-1b-deep-panel';
+      scrollArea.appendChild(panelHost);
+    }
+
+    const targetObj = activeForm || version;
+    const activeStats = defaultStats(targetObj.radarStats);
+    const baseStats = activeForm ? defaultStats(version.radarStats) : null;
+    const avgPower = (RADAR_AXES.reduce((acc, a) => acc + Number(activeStats[a.key] || 0), 0) / 6).toFixed(1);
+
+    const qualSchema = isUnit ? QUALITY_UNIT : QUALITY_CHAR;
+    const qVals = qualSchema.map(q => Number(version.qualityNotes?.[q.key]) || 0).filter(v => v > 0);
+    const qAvg = qVals.length ? (qVals.reduce((a, b) => a + b, 0) / qVals.length).toFixed(1) : '—';
+
+    const allSystems = vault?.boveda?.systems || [];
+    const linkedSysIds = Array.isArray(targetObj.systemIds) ? targetObj.systemIds : [];
+    const linkedSystems = linkedSysIds.map(id => allSystems.find(s => s.id === id)).filter(Boolean);
+
+    const evolutions = (vault?.evolutions || []).filter(ev =>
+      (ev.nodes || []).some(n => n.masterId === master.id)
+    );
+
+    panelHost.className = 'px-4 sm:px-6 pb-6 pt-2';
+    panelHost.innerHTML = `
+      <div class="rounded-2xl bg-[#12161d] border border-white/10 overflow-hidden shadow-xl">
+        <!-- Sub-navegación del Panel 1B -->
+        <div class="px-3.5 py-2.5 bg-[#0e1218] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1 overflow-x-auto">
+            ${[
+              { id: 'radar',     label: `Gráfico de Poder (${avgPower})`, icon: 'fa-chart-pie',       col: '#40bcf4' },
+              { id: 'quality',   label: `Sub-notas (${qAvg})`,            icon: 'fa-star-half-stroke', col: '#feca57' },
+              { id: 'systems',   label: `Sistemas (${linkedSystems.length})`, icon: 'fa-wand-sparkles', col: '#c084fc' },
+              { id: 'evolution', label: `Evolución (${evolutions.length})`,   icon: 'fa-diagram-project', col: '#00e054' }
+            ].map(t => `
+              <button type="button" onclick="window.MVFormsRadar.setPanelTab('${t.id}')"
+                      class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold flex items-center gap-1.5 flex-shrink-0 transition-all ${
+                        st1B.panelTab === t.id ? 'bg-[#1f2733] text-white border border-white/15' : 'text-[#8c9baa] hover:text-white'
+                      }">
+                <i class="fa-solid ${t.icon} text-[10px]" style="color:${t.col}"></i>
+                <span>${t.label}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          <span class="text-[10px] font-bold text-[#8c9baa]">
+            Editando: <strong class="text-white">${esc(activeForm ? activeForm.name : (version.label || 'Forma Base'))}</strong>
+          </span>
+        </div>
+
+        <div class="p-4">
+          ${st1B.panelTab === 'radar'     ? renderRadarTabHTML(targetObj, activeStats, baseStats, !!activeForm) : ''}
+          ${st1B.panelTab === 'quality'   ? renderQualityTabHTML(version, qualSchema, qAvg) : ''}
+          ${st1B.panelTab === 'systems'   ? renderSystemsTabHTML(linkedSystems, activeForm, version) : ''}
+          ${st1B.panelTab === 'evolution' ? renderEvolutionTabHTML(master, evolutions, vault) : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. CONTENIDO DE LAS 4 PESTAÑAS INTERNAS DE LA FICHA
+   * ------------------------------------------------------------------------ */
+  function renderRadarTabHTML(targetObj, activeStats, baseStats, isForm) {
+    const accent = isForm ? '#c084fc' : '#40bcf4';
+    return `
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+        <!-- Hexágono SVG -->
+        <div class="lg:col-span-5 bg-[#0c1015] rounded-2xl p-3 border border-white/[0.06] flex flex-col items-center">
+          <div id="mv-1b-svg-wrap" class="w-full">
+            ${buildRadarSVG(activeStats, baseStats, accent)}
+          </div>
+          ${isForm ? `
+            <div class="flex items-center gap-3 text-[10px] font-bold text-[#9ab] mt-1">
+              <span class="inline-flex items-center gap-1"><span class="w-2.5 h-0.5 bg-[#94a3b8] inline-block"></span>Forma Base</span>
+              <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-sm bg-[#c084fc] inline-block"></span>${esc(targetObj.name)}</span>
+            </div>
+          ` : `
+            <div class="text-[10px] font-bold text-[#7c8a99] mt-1">Polígono base de 6 ejes (escala 0 – 10)</div>
+          `}
+        </div>
+
+        <!-- Controles deslizantes + Rol Táctico + Afinidad -->
+        <div class="lg:col-span-7 space-y-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Rol Táctico Arquetípico</label>
+              <select onchange="window.MVFormsRadar.updateMeta('combatRole', this.value)"
+                      class="w-full h-9 px-2.5 rounded-xl bg-[#0d1117] border border-white/10 text-white text-xs font-bold focus:outline-none">
+                ${COMBAT_ROLES.map(r => `<option value="${esc(r)}" ${(targetObj.combatRole || '') === r ? 'selected' : ''}>${r || '— Sin rol asignado —'}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Afinidad / Naturaleza</label>
+              <select onchange="window.MVFormsRadar.updateMeta('affinity', this.value)"
+                      class="w-full h-9 px-2.5 rounded-xl bg-[#0d1117] border border-white/10 text-white text-xs font-bold focus:outline-none">
+                ${AFFINITIES.map(a => `<option value="${esc(a)}" ${(targetObj.affinity || '') === a ? 'selected' : ''}>${a || '— Sin afinidad —'}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            ${RADAR_AXES.map(ax => {
+              const val = Number(activeStats[ax.key] ?? 5);
+              const baseVal = baseStats ? Number(baseStats[ax.key] ?? 5) : null;
+              const diff = baseVal !== null ? +(val - baseVal).toFixed(1) : 0;
+              return `
+                <div class="p-2.5 rounded-xl bg-[#0d1117] border border-white/[0.06] space-y-1.5">
+                  <div class="flex items-center justify-between text-[11px] font-extrabold">
+                    <span class="text-[#cbd5e1] truncate">${esc(ax.label)}</span>
+                    <div class="flex items-center gap-1">
+                      ${diff !== 0 ? `<span class="text-[9.5px] font-black ${diff > 0 ? 'text-[#00e054]' : 'text-[#ff5252]'}">${diff > 0 ? `+${diff}` : diff}</span>` : ''}
+                      <span id="mv-1b-val-${ax.key}" class="px-1.5 py-0.2 rounded bg-white/[0.08] text-white font-black">${val}</span>
+                    </div>
+                  </div>
+                  <input type="range" min="0" max="10" step="0.5" value="${val}"
+                         oninput="window.MVFormsRadar.liveStatInput('${ax.key}', this.value)"
+                         onchange="window.MVFormsRadar.commitStatInput('${ax.key}', this.value)"
+                         class="mv-1b-range w-full" />
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderQualityTabHTML(version, qualSchema, qAvg) {
+    const semCol = getRatingSemColor(qAvg);
+    return `
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
+          <div>
+            <h4 class="text-xs font-black text-white">Evaluación Crítica de Calidad (Independiente de su Fuerza)</h4>
+            <p class="text-[11px] text-[#8c9baa]">Desglosa escritura, diseño y presencia del 0.0 al 10.0 sin mezclar poder destructivo.</p>
+          </div>
+          <div class="px-3 py-1.5 rounded-xl bg-[#0c1015] border border-white/10 flex items-center gap-2">
+            <span class="text-[10px] font-bold uppercase text-[#8c9baa]">Media de Pilares</span>
+            <span class="text-sm font-black" style="color:${semCol}">${qAvg}</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          ${qualSchema.map(q => {
+            const cur = version.qualityNotes?.[q.key] ?? '';
+            const cCol = getRatingSemColor(cur);
+            return `
+              <div class="p-3 rounded-xl bg-[#0d1117] border border-white/[0.07] flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-[#dce4ec] truncate">${esc(q.label)}</span>
+                <input type="number" min="0" max="10" step="0.1" value="${esc(cur)}" placeholder="—"
+                       onchange="window.MVFormsRadar.updateQuality('${q.key}', this.value)"
+                       style="color:${cCol}"
+                       class="w-16 h-8 px-2 rounded-lg bg-[#161c25] border border-white/12 text-center text-xs font-black focus:outline-none focus:border-[#feca57]" />
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSystemsTabHTML(linkedSystems, activeForm, version) {
+    const labelTarget = activeForm ? activeForm.name : (version.label || 'esta versión');
+    return `
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 class="text-xs font-black text-white">Sistemas y Técnicas vinculadas a ${esc(labelTarget)}</h4>
+            <p class="text-[11px] text-[#8c9baa]">Conecta Stands, Frutas, Hamon, Magias o Sistemas de tu Pilar 3 con sus técnicas derivadas.</p>
+          </div>
+          <button type="button" onclick="window.MVFormsRadar.openSystemPicker()"
+                  class="h-8 px-3.5 rounded-xl bg-[#c084fc] text-black text-xs font-black flex items-center gap-1.5">
+            <i class="fa-solid fa-plus"></i><span>Vincular Sistema</span>
+          </button>
+        </div>
+
+        ${linkedSystems.length === 0 ? `
+          <div class="py-8 text-center rounded-xl bg-[#0d1117] border border-dashed border-white/10 text-xs text-[#7c8a99]">
+            Ningún Sistema vinculado a ${esc(labelTarget)} todavía.
+          </div>
+        ` : `
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            ${linkedSystems.map(s => {
+              const derivs = Array.isArray(s.derivatives) ? s.derivatives : [];
+              return `
+                <div class="p-3 rounded-xl bg-[#0d1117] border border-[#c084fc]/30 space-y-2">
+                  <div class="flex items-start gap-2.5">
+                    <div class="w-11 h-11 rounded-lg overflow-hidden bg-[#161c24] flex items-center justify-center flex-shrink-0">
+                      ${s.image ? `<img src="${s.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-wand-sparkles text-[#c084fc]"></i>`}
+                    </div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-[9.5px] font-extrabold uppercase text-[#c084fc]">${esc(s.systemClass || 'Sistema Raíz')}</div>
+                      <div class="text-xs font-black text-white truncate">${esc(s.name)}</div>
+                    </div>
+                    <button type="button" onclick="window.MVFormsRadar.unlinkSystem('${s.id}')"
+                            title="Desvincular de esta forma/versión"
+                            class="text-[#7c8a99] hover:text-red-400 text-xs px-1">✕</button>
+                  </div>
+                  ${derivs.length > 0 ? `
+                    <div class="flex flex-wrap gap-1 pt-1 border-t border-white/[0.06]">
+                      ${derivs.map(d => `
+                        <span class="px-2 py-0.5 rounded bg-[#161c25] text-[#e9d5ff] text-[10px] font-bold">↳ ${esc(d.name)}</span>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  function renderEvolutionTabHTML(master, evolutions, vault) {
+    const findName = (mId) => (vault.masters || []).find(x => x.id === mId)?.name || 'Entidad';
+    return `
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 class="text-xs font-black text-white">Líneas de Evolución / Desarrollo</h4>
+            <p class="text-[11px] text-[#8c9baa]">Secuencias de metamorfosis o desarrollo de chasis donde participa ${esc(master.name)}.</p>
+          </div>
+          <button type="button" onclick="window.MVFormsRadar.openQuickEvolutionModal()"
+                  class="h-8 px-3.5 rounded-xl bg-[#00e054] text-black text-xs font-black flex items-center gap-1.5">
+            <i class="fa-solid fa-diagram-project"></i><span>+ Nueva Línea</span>
+          </button>
+        </div>
+
+        ${evolutions.length === 0 ? `
+          <div class="py-8 text-center rounded-xl bg-[#0d1117] border border-dashed border-white/10 text-xs text-[#7c8a99]">
+            Esta ficha aún no forma parte de ninguna cadena evolutiva (ej: Zaku I → Zaku II → Gouf).
+          </div>
+        ` : `
+          <div class="space-y-2.5">
+            ${evolutions.map(ev => `
+              <div class="p-3 rounded-xl bg-[#0d1117] border border-white/[0.08] space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-black text-[#00e054]">${esc(ev.name || 'Cadena Evolutiva')}</span>
+                  <button type="button" onclick="window.MVFormsRadar.deleteEvolution('${ev.id}')"
+                          class="text-[10.5px] text-[#7c8a99] hover:text-red-400">Eliminar</button>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  ${(ev.nodes || []).map((n, idx) => {
+                    const isSelf = n.masterId === master.id;
+                    return `
+                      ${idx > 0 ? `<i class="fa-solid fa-arrow-right text-[10px] text-[#6e7d8c] mx-0.5"></i>` : ''}
+                      <button type="button" onclick="window.MVVault.openMasterModal('${n.masterId}')"
+                              class="px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${
+                                isSelf ? 'bg-[#00e054]/20 border-[#00e054] text-white' : 'bg-[#161c24] border-white/10 text-[#cbd5e1] hover:text-white'
+                              }">
+                        ${esc(findName(n.masterId))}${n.condition ? ` <span class="text-[9.5px] text-[#9ab]">(${esc(n.condition)})</span>` : ''}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. SUB-MODALES LIGEROS: CREAR/EDITAR FORMA, VINCULAR SISTEMA, NUEVA EVOLUCIÓN
+   * ------------------------------------------------------------------------ */
+  function closeSubModal() {
+    st1B.subModal = null;
+    document.getElementById('mv-1b-submodal')?.remove();
+  }
+
+  function ensureSubModal() {
+    let m = document.getElementById('mv-1b-submodal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'mv-1b-submodal';
+      m.className = 'fixed inset-0 z-[85] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      m.onclick = (e) => { if (e.target === m) closeSubModal(); };
+      document.body.appendChild(m);
+    }
+    return m;
+  }
+
+  function openFormModal(formId = null) {
+    const ctx = getOpenModalCtx();
+    if (!ctx) return;
+    const { version } = ctx;
+    const existing = formId ? version.forms.find(f => f.id === formId) : null;
+    st1B.subModal = {
+      kind: 'form',
+      id: existing?.id || '',
+      name: existing?.name || '',
+      powerTierTag: existing?.powerTierTag || '',
+      image: existing?.image || '',
+      notes: existing?.notes || ''
+    };
+    renderFormSubModal();
+  }
+
+  function renderFormSubModal() {
+    const d = st1B.subModal;
+    if (!d || d.kind !== 'form') return;
+    const m = ensureSubModal();
+    m.innerHTML = `
+      <div class="w-full max-w-md bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-bolt text-[#c084fc]"></i>
+            <span>${d.id ? 'Editar Forma / Estado' : 'Nueva Forma / Transformación'}</span>
+          </h3>
+          <button type="button" onclick="window.MVFormsRadar.closeSubModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="flex items-start gap-3">
+          <label class="w-20 h-24 rounded-xl overflow-hidden bg-[#101419] border border-dashed border-[#c084fc]/50 flex flex-col items-center justify-center cursor-pointer flex-shrink-0">
+            ${d.image ? `<img src="${d.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-camera text-[#c084fc]"></i><span class="text-[9px] text-[#9ab] mt-1">Retrato</span>`}
+            <input type="file" accept="image/*" class="hidden" onchange="window.MVFormsRadar.uploadFormImg(this)" />
+          </label>
+          <div class="flex-1 space-y-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de la Forma</label>
+              <input type="text" value="${esc(d.name)}" placeholder="Ej: Gear 5, Burning, Modo Asalto, Requiem..."
+                     oninput="window.MVFormsRadar.syncFormField('name', this.value)"
+                     class="w-full h-9 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-black focus:outline-none focus:border-[#c084fc]" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Etiqueta Corta / Multiplicador (Opcional)</label>
+              <input type="text" value="${esc(d.powerTierTag)}" placeholder="Ej: Despertar, Fase Final, +Velocidad..."
+                     oninput="window.MVFormsRadar.syncFormField('powerTierTag', this.value)"
+                     class="w-full h-9 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs" />
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="window.MVFormsRadar.closeSubModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-[#cbd5e1] text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="window.MVFormsRadar.saveForm()"
+                  class="h-9 px-5 rounded-xl bg-[#c084fc] text-black text-xs font-black">Guardar Forma</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function openSystemPicker() {
+    const ctx = getOpenModalCtx();
+    if (!ctx) return;
+    const { vault, version, activeForm } = ctx;
+    const target = activeForm || version;
+    const activeSet = new Set(target.systemIds || []);
+    const systems = vault?.boveda?.systems || [];
+
+    const m = ensureSubModal();
+    m.innerHTML = `
+      <div class="w-full max-w-md max-h-[82vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">Vincular Sistemas del Pilar 3</h3>
+          <button type="button" onclick="window.MVFormsRadar.closeSubModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="flex-1 overflow-y-auto p-4 space-y-1.5">
+          ${systems.length === 0 ? `
+            <div class="py-8 text-center text-xs text-[#8c9baa]">Aún no has creado poderes en <strong>Bóveda → Sistemas</strong>.</div>
+          ` : systems.map(s => {
+            const on = activeSet.has(s.id);
+            return `
+              <div onclick="window.MVFormsRadar.toggleSystemLink('${s.id}')"
+                   class="p-2.5 rounded-xl border cursor-pointer flex items-center justify-between gap-2 ${
+                     on ? 'bg-[#c084fc]/15 border-[#c084fc]' : 'bg-[#101419] border-white/[0.07] hover:border-white/25'
+                   }">
+                <div class="min-w-0">
+                  <div class="text-xs font-black text-white truncate">${esc(s.name)}</div>
+                  <div class="text-[10px] text-[#8c9baa] truncate">${esc(s.systemClass || 'Sistema')} · ${(s.derivatives || []).length} derivada(s)</div>
+                </div>
+                <span class="w-6 h-6 rounded-lg border flex items-center justify-center text-xs font-black ${on ? 'bg-[#00e054] text-black border-[#00e054]' : 'border-white/25 text-transparent'}">✓</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex justify-end">
+          <button type="button" onclick="window.MVFormsRadar.closeSubModal()" class="h-9 px-5 rounded-xl bg-[#c084fc] text-black text-xs font-black">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function openQuickEvolutionModal() {
+    const ctx = getOpenModalCtx();
+    if (!ctx) return;
+    const { vault, master } = ctx;
+    st1B.subModal = {
+      kind: 'evo',
+      name: `Línea ${master.name}`,
+      nodes: [{ masterId: master.id, condition: 'Inicio' }]
+    };
+    renderQuickEvoModal(vault);
+  }
+
+  function renderQuickEvoModal(vault) {
+    const d = st1B.subModal;
+    if (!d || d.kind !== 'evo') return;
+    const masters = (vault?.masters || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    const m = ensureSubModal();
+    m.innerHTML = `
+      <div class="w-full max-w-lg bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">Nueva Cadena de Evolución / Desarrollo</h3>
+          <button type="button" onclick="window.MVFormsRadar.closeSubModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <input type="text" value="${esc(d.name)}" placeholder="Nombre de la cadena (ej: Desarrollo Serie Zaku)..."
+               oninput="window.MVFormsRadar.syncFormField('name', this.value)"
+               class="w-full h-9 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold" />
+
+        <div class="space-y-2 max-h-52 overflow-y-auto">
+          ${d.nodes.map((n, idx) => `
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-black text-[#00e054] w-6">#${idx + 1}</span>
+              <select onchange="window.MVFormsRadar.updateEvoNode(${idx}, 'masterId', this.value)"
+                      class="flex-1 h-9 px-2.5 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold">
+                ${masters.map(ms => `<option value="${ms.id}" ${n.masterId === ms.id ? 'selected' : ''}>${esc(ms.name)}</option>`).join('')}
+              </select>
+              <input type="text" value="${esc(n.condition || '')}" placeholder="Condición / Año..."
+                     oninput="window.MVFormsRadar.updateEvoNode(${idx}, 'condition', this.value)"
+                     class="w-32 h-9 px-2.5 rounded-xl bg-[#101419] border border-white/12 text-white text-xs" />
+              ${d.nodes.length > 1 ? `<button type="button" onclick="window.MVFormsRadar.removeEvoNode(${idx})" class="text-red-400 text-xs px-1">✕</button>` : ''}
+            </div>
+          `).join('')}
+        </div>
+
+        <button type="button" onclick="window.MVFormsRadar.addEvoNode()"
+                class="h-8 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.15] text-white text-xs font-bold">+ Añadir Eslabón</button>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="window.MVFormsRadar.closeSubModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-[#cbd5e1] text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="window.MVFormsRadar.saveQuickEvo()" class="h-9 px-5 rounded-xl bg-[#00e054] text-black text-xs font-black">Guardar Cadena</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. API PÚBLICA Y OBSERVADOR DE #mv-vault-modal
+   * ------------------------------------------------------------------------ */
+  let internalRenderLock = false;
+
+  function safeRefresh1B() {
+    if (internalRenderLock) return;
+    internalRenderLock = true;
+    try { render1BSectionInsideModal(); } finally {
+      setTimeout(() => { internalRenderLock = false; }, 25);
+    }
+  }
+
+  window.MVFormsRadar = {
+    closeSubModal,
+    selectForm(formId) {
+      const ctx = getOpenModalCtx();
+      if (!ctx) return;
+      st1B.activeFormByVer[ctx.version.id] = formId || 'base';
+      safeRefresh1B();
+    },
+    setPanelTab(tabId) {
+      st1B.panelTab = tabId;
+      safeRefresh1B();
+    },
+
+    // Actualización fluida en tiempo real del Hexágono SVG sin parpadear toda la ventana
+    liveStatInput(axisKey, val) {
+      const ctx = getOpenModalCtx();
+      if (!ctx) return;
+      const target = ctx.activeForm || ctx.version;
+      target.radarStats = defaultStats(target.radarStats);
+      target.radarStats[axisKey] = Number(val);
+
+      const badge = document.getElementById(`mv-1b-val-${axisKey}`);
+      if (badge) badge.textContent = val;
+
+      const svgWrap = document.getElementById('mv-1b-svg-wrap');
+      if (svgWrap) {
+        const baseS = ctx.activeForm ? defaultStats(ctx.version.radarStats) : null;
+        svgWrap.innerHTML = buildRadarSVG(target.radarStats, baseS, ctx.activeForm ? '#c084fc' : '#40bcf4');
+      }
+    },
+    async commitStatInput(axisKey, val) {
+      this.liveStatInput(axisKey, val);
+      await persist();
+      safeRefresh1B();
+    },
+
+    async updateMeta(field, val) {
+      const ctx = getOpenModalCtx();
+      if (!ctx) return;
+      const target = ctx.activeForm || ctx.version;
+      target[field] = val || '';
+      await persist();
+    },
+
+    async updateQuality(qKey, rawVal) {
+      const ctx = getOpenModalCtx();
+      if (!ctx) return;
+      if (!ctx.version.qualityNotes) ctx.version.qualityNotes = {};
+      if (rawVal === '' || rawVal === null) {
+        delete ctx.version.qualityNotes[qKey];
+      } else {
+        ctx.version.qualityNotes[qKey] = Math.max(0, Math.min(10, Math.round(Number(rawVal) * 10) / 10));
+      }
+      await persist();
+      safeRefresh1B();
+    },
+
+    // CRUD Formas
+    openFormModal,
+    syncFormField(k, v) { if (st1B.subModal) st1B.subModal[k] = v; },
+    async uploadFormImg(input) {
+      const file = input?.files?.[0];
+      if (!file || !st1B.subModal) return;
+      st1B.subModal.image = await fileToCompressedDataURL(file);
+      renderFormSubModal();
+    },
+    async saveForm() {
+      const ctx = getOpenModalCtx();
+      const d = st1B.subModal;
+      if (!ctx || !d || !d.name.trim()) { toast('Escribe el nombre de la Forma', 'info'); return; }
+
+      if (d.id) {
+        const f = ctx.version.forms.find(x => x.id === d.id);
+        if (f) {
+          f.name = d.name.trim();
+          f.powerTierTag = d.powerTierTag.trim();
+          f.image = d.image || '';
+        }
+      } else {
+        const newForm = {
+          id: uid('frm'),
+          name: d.name.trim(),
+          powerTierTag: d.powerTierTag.trim(),
+          image: d.image || '',
+          combatRole: ctx.version.combatRole || '',
+          affinity: ctx.version.affinity || '',
+          radarStats: defaultStats(ctx.version.radarStats),
+          systemIds: [...(ctx.version.systemIds || [])]
+        };
+        ctx.version.forms.push(newForm);
+        st1B.activeFormByVer[ctx.version.id] = newForm.id;
+      }
+      await persist();
+      closeSubModal();
+      safeRefresh1B();
+      toast('Forma guardada');
+    },
+    async deleteForm(formId) {
+      const ctx = getOpenModalCtx();
+      if (!ctx || !window.confirm('¿Eliminar esta Forma / Transformación?')) return;
+      ctx.version.forms = (ctx.version.forms || []).filter(f => f.id !== formId);
+      st1B.activeFormByVer[ctx.version.id] = 'base';
+      await persist();
+      safeRefresh1B();
+      toast('Forma eliminada', 'info');
+    },
+
+    // Vínculo de Sistemas
+    openSystemPicker,
+    async toggleSystemLink(sysId) {
+      const ctx = getOpenModalCtx();
+      if (!ctx) return;
+      const target = ctx.activeForm || ctx.version;
+      if (!Array.isArray(target.systemIds)) target.systemIds = [];
+      const idx = target.systemIds.indexOf(sysId);
+      if (idx > -1) target.systemIds.splice(idx, 1);
+      else target.systemIds.push(sysId);
+      await persist();
+      openSystemPicker();
+      safeRefresh1B();
+    },
+    async unlinkSystem(sysId) {
+      const ctx = getOpenModalCtx();
+      if (!ctx) return;
+      const target = ctx.activeForm || ctx.version;
+      target.systemIds = (target.systemIds || []).filter(id => id !== sysId);
+      await persist();
+      safeRefresh1B();
+    },
+
+    // Cadenas de Evolución integradas
+    openQuickEvolutionModal,
+    addEvoNode() {
+      const ctx = getOpenModalCtx();
+      if (!ctx || !st1B.subModal) return;
+      const firstId = ctx.vault.masters?.[0]?.id || ctx.master.id;
+      st1B.subModal.nodes.push({ masterId: firstId, condition: '' });
+      renderQuickEvoModal(ctx.vault);
+    },
+    updateEvoNode(idx, k, val) {
+      if (st1B.subModal?.nodes?.[idx]) st1B.subModal.nodes[idx][k] = val;
+    },
+    removeEvoNode(idx) {
+      if (!st1B.subModal) return;
+      st1B.subModal.nodes.splice(idx, 1);
+      const ctx = getOpenModalCtx();
+      if (ctx) renderQuickEvoModal(ctx.vault);
+    },
+    async saveQuickEvo() {
+      const ctx = getOpenModalCtx();
+      const d = st1B.subModal;
+      if (!ctx || !d || d.nodes.length < 2) {
+        toast('Añade al menos 2 eslabones para formar una evolución', 'info');
+        return;
+      }
+      if (!Array.isArray(ctx.vault.evolutions)) ctx.vault.evolutions = [];
+      ctx.vault.evolutions.unshift({
+        id: uid('evo'),
+        name: d.name.trim() || 'Cadena Evolutiva',
+        nodes: d.nodes
+      });
+      await persist();
+      closeSubModal();
+      safeRefresh1B();
+      toast('Línea evolutiva registrada');
+    },
+    async deleteEvolution(evoId) {
+      const ctx = getOpenModalCtx();
+      if (!ctx || !window.confirm('¿Eliminar esta cadena evolutiva?')) return;
+      ctx.vault.evolutions = (ctx.vault.evolutions || []).filter(e => e.id !== evoId);
+      await persist();
+      safeRefresh1B();
+    }
+  };
+
+  function initM1B() {
+    injectM1BStyles();
+    if (!document.body.dataset.mvM1bObs) {
+      document.body.dataset.mvM1bObs = '1';
+      const obs = new MutationObserver(() => {
+        if (internalRenderLock) return;
+        const modal = document.getElementById('mv-vault-modal');
+        if (modal && (!modal.querySelector('#mv-1b-forms-strip') || !modal.querySelector('#mv-1b-deep-panel'))) {
+          safeRefresh1B();
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('mv-1b-submodal')) closeSubModal();
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM1B, 1150));
+  } else {
+    setTimeout(initM1B, 1150);
+  }
+  window.addEventListener('load', () => setTimeout(initM1B, 1650));
+})();
+</script>
+
+
 
 
 
