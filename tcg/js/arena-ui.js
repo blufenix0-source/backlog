@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 4C — INTERFAZ TÁCTIL DEL TABLERO 1-4-1, HUD LATERAL Y MANO RETRÁCTIL
+ * MÓDULO 4C (FIX) — ARENA 1-4-1, MULLIGAN COMPACTO 16:9 Y DIAGNÓSTICO MÓVIL
  * Archivo: tcg/js/arena-ui.js
  * ========================================================================== */
 (function () {
@@ -9,7 +9,6 @@
     match: null,
     playerDeckId: '',
     aiDeckId: 'auto_quick',
-    lobbyMode: 'classic',
     handOpen: true,
     selectedHandUid: '',
     castingCommander: false,
@@ -17,8 +16,8 @@
     attackMode: false,
     selectedAttackers: {},
     selectedBlockerLane: null,
-    inspectInfo: null,   // { card, unit, laneIdx }
-    graveyardSide: '',   // '' | 'player' | 'ai'
+    inspectInfo: null,
+    graveyardSide: '',
     showLog: false,
     toast: '',
     aiTimer: null
@@ -43,6 +42,14 @@
     ui.selectedBlockerLane = null;
   }
 
+  function getEngineStatus() {
+    const missing = [];
+    if (!window.TCGSchema) missing.push('schema-lego.js');
+    if (!window.TCGEngine || typeof window.TCGEngine.createMatch !== 'function') missing.push('engine-core.js');
+    if (!window.TCGEngine || typeof window.TCGEngine.playHandCard !== 'function') missing.push('engine-lego.js');
+    return { ready: missing.length === 0, missing };
+  }
+
   function getSpellTargetNeed(card) {
     const blks = card?.blocks || [];
     if (blks.some(b => b.target === 'chosen_enemy')) return 'enemy_unit';
@@ -51,32 +58,55 @@
     return 'none';
   }
 
-  /* Construye un mazo rápido con tu colección de la Forja para testear al instante */
-  function buildQuickTestDeck(allCards, mode) {
+  /* Construye un mazo completo de 40 o 50 cartas garantizadas aunque haya pocas cartas en Forja */
+  function buildQuickTestBundle(rawCards, mode) {
     const S = window.TCGSchema;
-    const champs = allCards.filter(c => c.type === 'champion');
-    const mainPool = allCards.filter(c => S.byId(S.CARD_TYPES, c.type)?.inMainDeck);
-    const emergs = allCards.filter(c => c.type === 'emergency');
+    const matchCards = (rawCards || []).map(c => JSON.parse(JSON.stringify(c)));
+
+    // Si en Commander aún no hay ningún Campeón en la Forja, genera un Capitán temporal
+    if (mode === 'commander' && !matchCards.some(c => c.type === 'champion')) {
+      const tmpChamp = S.createBlankCard('champion');
+      tmpChamp.id = '__temp_commander__';
+      tmpChamp.name = 'Comandante de Prueba';
+      tmpChamp.levels[0].name = 'Comandante de Prueba';
+      tmpChamp.levels[1].name = 'Comandante (Nv.2)';
+      matchCards.push(tmpChamp);
+    }
+
+    const champs = matchCards.filter(c => c.type === 'champion');
     const cmdId = mode === 'commander' && champs[0] ? champs[0].id : '';
+
+    let mainPool = matchCards.filter(c => S.byId(S.CARD_TYPES, c.type)?.inMainDeck && (mode !== 'commander' || c.id !== cmdId));
+
+    // Si solo había 1 Campeón en toda la Forja y se fue al Trono, añade un recluta de respaldo
+    if (mainPool.length === 0) {
+      const recruit = S.createBlankCard('unit');
+      recruit.id = '__temp_recruit__';
+      recruit.name = 'Vanguardia de Prueba';
+      recruit.cost = 2; recruit.atk = 3; recruit.hp = 3;
+      matchCards.push(recruit);
+      mainPool = [recruit];
+    }
+
+    const emergs = matchCards.filter(c => c.type === 'emergency');
     const target = mode === 'commander' ? 50 : 40;
+
+    // Bloques separados de hasta 3 copias para respetar createSideState y alcanzar siempre 40/50 cartas
     const entries = [];
     let count = 0;
-
-    if (mainPool.length > 0) {
-      let guard = 0;
-      while (count < target && guard < 200) {
-        guard++;
-        for (const c of mainPool) {
-          if (count >= target) break;
-          if (mode === 'commander' && c.id === cmdId) continue;
-          const ex = entries.find(e => e.cardId === c.id);
-          if (!ex) { entries.push({ cardId: c.id, qty: 1 }); count++; }
-          else if (ex.qty < 3 || mainPool.length * 3 < target) { ex.qty += 1; count++; }
-        }
+    let safety = 0;
+    while (count < target && safety < 250) {
+      safety++;
+      for (const c of mainPool) {
+        if (count >= target) break;
+        const batch = Math.min(3, target - count);
+        entries.push({ cardId: c.id, qty: batch });
+        count += batch;
       }
     }
-    return {
-      id: 'quick_deck',
+
+    const deck = {
+      id: 'quick_deck_' + mode,
       name: mode === 'commander' ? 'Escuadrón Rápido' : 'Mazo Rápido',
       mode,
       restriction: 'sandbox',
@@ -84,10 +114,12 @@
       emergencyTechIds: [0, 1, 2].map(i => emergs[i % Math.max(1, emergs.length)]?.id || ''),
       cards: entries
     };
+
+    return { matchCards, deck };
   }
 
   /* ------------------------------------------------------------------------
-   * 1. TURNO AUTOMÁTICO DE LA IA (USA MÓDULO 5 SI EXISTE, O BOT BASE)
+   * 1. TURNO AUTOMÁTICO DE LA IA
    * ------------------------------------------------------------------------ */
   function scheduleAiIfNeeded() {
     clearTimeout(ui.aiTimer);
@@ -97,10 +129,15 @@
 
     ui.aiTimer = setTimeout(() => {
       if (!ui.match || ui.match.priority !== 'ai' || ui.match.winner) return;
-      if (window.TCGAi && typeof window.TCGAi.executeStep === 'function') {
-        window.TCGAi.executeStep(ui.match);
-      } else {
-        fallbackAiStep(ui.match);
+      try {
+        if (window.TCGAi && typeof window.TCGAi.executeStep === 'function') {
+          window.TCGAi.executeStep(ui.match);
+        } else {
+          fallbackAiStep(ui.match);
+        }
+      } catch (err) {
+        console.error('[TCGArena AI]', err);
+        window.TCGEngine?.passAction(ui.match, 'ai');
       }
       renderArena();
       scheduleAiIfNeeded();
@@ -131,7 +168,6 @@
     }
 
     if (G.phase === 'main') {
-      // 1. Intentar bajar Commander si está listo
       const cz = G.sides.ai.commandZone;
       if (cz && cz.inZone) {
         const cmdCard = G.cardMap.get(cz.cardId);
@@ -142,7 +178,6 @@
         }
       }
 
-      // 2. Intentar jugar una carta de la mano
       for (const h of G.sides.ai.hand.slice()) {
         const card = E.resolveHandEntryCard(G, 'ai', h);
         if (!card) continue;
@@ -174,7 +209,6 @@
         }
       }
 
-      // 3. Declarar ataque si tiene la ficha
       if (G.attackToken === 'ai' && !G.attackUsedThisRound) {
         const atkLanes = [0, 1, 2, 3, 4, 5].filter(i => {
           const u = G.lanes[i].units.ai;
@@ -209,9 +243,17 @@
     const state = window.TCGBridge.getState();
     const allCards = state.cards || [];
     const decks = state.decks || [];
+    const status = getEngineStatus();
 
     return `
       <div class="max-w-4xl mx-auto space-y-3.5 pb-6">
+        ${!status.ready ? `
+          <div class="p-3 rounded-2xl bg-rose-500/20 border-2 border-rose-400 text-rose-100 text-xs space-y-1">
+            <div class="font-black">⚠ Falta cargar módulo(s) del motor: ${esc(status.missing.join(', '))}</div>
+            <div>Verifica en GitHub que estén dentro de <strong>backlog/tcg/js/</strong> y añadidos en <strong>backlog/tcg/index.html</strong>.</div>
+          </div>
+        ` : ''}
+
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
           <div>
             <h1 class="text-base font-black text-white flex items-center gap-2">
@@ -219,7 +261,7 @@
             </h1>
             <p class="text-[11px] text-slate-400">1 Carril Aéreo · 4 Carriles Terrestres con Terrenos · 1 Carril Acuático</p>
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button type="button" onclick="TCGArena.startQuickTest('classic')"
                     class="h-9 px-3.5 rounded-xl bg-emerald-400 text-black text-xs font-black">
               ⚡ Duelo Rápido Clásico (25♥)
@@ -279,7 +321,7 @@
     return `
       <div class="fixed inset-0 z-40 bg-[#070b12] grid grid-cols-[118px_minmax(0,1fr)_116px] w-screen h-[100dvh] overflow-hidden select-none">
 
-        <!-- COLUMNA HUD IZQUIERDA: NEXOS, ESCUDOS 8-SEG, MANÁ, CEMENTERIOS Y TRONOS -->
+        <!-- COLUMNA HUD IZQUIERDA -->
         <aside class="bg-[#0b1019] border-r border-white/10 p-1.5 flex flex-col justify-between gap-1 overflow-y-auto">
           ${renderSideHudBox(G, A, true)}
           ${renderSideHudBox(G, P, false)}
@@ -289,14 +331,12 @@
         <section class="relative p-1.5 grid grid-cols-6 gap-1.5 h-full overflow-hidden">
           ${G.lanes.map(ln => renderSingleLane(G, ln, placingCard, spellNeed)).join('')}
 
-          <!-- Pila Central Flotante si hay Hechizos Rápidos/Lentos en espera -->
           ${G.stack.length > 0 ? `
             <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 px-3 py-1.5 rounded-2xl bg-purple-950/95 border-2 border-purple-400 shadow-2xl flex items-center gap-2">
               <span class="text-[10px] font-black text-purple-200">🌀 PILA (${G.stack.length}):</span>
               ${G.stack.map(stItem => `<span class="px-2 py-0.5 rounded bg-black/60 text-[10px] font-extrabold text-white">${esc(stItem.card.name)}</span>`).join('')}
             </div>` : ''}
 
-          <!-- Barra de Lanzamiento Directo para Hechizos Globales / Sin Objetivo -->
           ${placingCard && ['spell', 'emergency'].includes(placingCard.type) && spellNeed === 'none' ? `
             <div class="absolute bottom-2 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 bg-[#111824]/95 px-3 py-2 rounded-2xl border-2 border-sky-400 shadow-2xl">
               <button type="button" onclick="TCGArena.castGlobalSelectedSpell()"
@@ -312,7 +352,7 @@
             </div>` : ''}
         </section>
 
-        <!-- COLUMNA HUD DERECHA: RONDA, BOTÓN DE ACCIÓN/ATAQUE, LOG Y BOTÓN DE MANO -->
+        <!-- COLUMNA HUD DERECHA -->
         <aside class="bg-[#0b1019] border-l border-white/10 p-1.5 flex flex-col justify-between gap-1.5">
           <div class="space-y-1 text-center">
             <div class="px-1.5 py-1 rounded-xl bg-[#131c2b] border border-white/10">
@@ -325,17 +365,15 @@
               ${G.priority === 'player' ? '● TU PRIORIDAD' : '⏳ Pensando IA...'}
             </div>
             <div class="flex gap-1">
-              <button type="button" onclick="TCGArena.toggleLog()" class="flex-1 h-7 rounded-lg bg-white/10 text-[10px] font-bold text-slate-200" title="Registro">📜 Log</button>
-              <button type="button" onclick="TCGArena.exitMatch()" class="h-7 px-2 rounded-lg bg-rose-500/20 text-[10px] font-bold text-rose-300" title="Salir">🏳</button>
+              <button type="button" onclick="TCGArena.toggleLog()" class="flex-1 h-7 rounded-lg bg-white/10 text-[10px] font-bold text-slate-200">📜 Log</button>
+              <button type="button" onclick="TCGArena.exitMatch()" class="h-7 px-2 rounded-lg bg-rose-500/20 text-[10px] font-bold text-rose-300">🏳</button>
             </div>
           </div>
 
-          <!-- Botonera Central de Acción / Combate -->
           <div class="space-y-1.5">
             ${renderMainActionButtons(G)}
           </div>
 
-          <!-- Botón de Mano Retráctil Abajo a la Derecha -->
           <button type="button" onclick="TCGArena.toggleHand()"
                   class="h-10 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 border ${
                     ui.handOpen ? 'bg-[#facc15] text-black border-[#facc15]' : 'bg-[#152033] text-white border-sky-400/50'
@@ -344,10 +382,7 @@
           </button>
         </aside>
 
-        <!-- CAJÓN RETRÁCTIL DE LA MANO (ABAJO A LA DERECHA) -->
         ${ui.handOpen && G.phase !== 'mulligan' ? renderHandDrawer(G) : ''}
-
-        <!-- MODALES: MULLIGAN, DESCUBRIR, INSPECTOR, CEMENTERIO, LOG Y FIN -->
         ${G.phase === 'mulligan' ? renderMulliganModal(G) : ''}
         ${G.phase === 'discover' ? renderDiscoverModal(G) : ''}
         ${ui.inspectInfo ? renderInspectOverlay(G) : ''}
@@ -364,9 +399,8 @@
     const cmdCard = cz ? G.cardMap.get(cz.cardId) : null;
     const cmdCost = cz ? E.getCommanderCost(G, S.side) : 0;
 
-    // 8 segmentos del Medidor de Súper-Bloqueo
     const segs = Array.from({ length: 8 }, (_, i) =>
-      `<span class="h-1.5 flex-1 rounded-xs ${i < S.shieldCharge ? 'bg-sky-400' : 'bg-white/15'}"></span>`
+      `<span class="h-1.5 flex-1 rounded ${i < S.shieldCharge ? 'bg-sky-400' : 'bg-white/15'}"></span>`
     ).join('');
 
     return `
@@ -376,7 +410,6 @@
           <span class="px-1.5 py-0.2 rounded bg-rose-500/25 text-white text-xs font-black">${S.hp}/${S.maxHp}♥</span>
         </div>
 
-        <!-- Medidor de 8 segmentos + Escudos restantes -->
         <div class="space-y-0.5">
           <div class="flex items-center justify-between text-[8.5px] text-slate-400">
             <span>Escudos: <strong class="text-sky-300">${S.shieldsLeft}/3🛡</strong></span>
@@ -385,13 +418,11 @@
           <div class="flex gap-0.5">${segs}</div>
         </div>
 
-        <!-- Maná Principal + 3 Gemas de Spell Mana -->
         <div class="flex items-center justify-between bg-[#090d14] px-1.5 py-1 rounded-lg">
           <span class="text-[10px] font-black text-sky-300">💎 ${S.mana}/${S.maxMana}</span>
           <span class="text-[9.5px] font-black text-purple-300" title="Spell Mana">+${S.spellMana}✦</span>
         </div>
 
-        <!-- Mazo, Mano IA y Cementerio Interactivo -->
         <div class="flex items-center justify-between gap-1 text-[9px] text-slate-300">
           <span>📚 ${S.deck.length}${isAi ? ` · 🃏${S.hand.length}` : ''}</span>
           <button type="button" onclick="TCGArena.openGraveyard('${S.side}')"
@@ -400,7 +431,6 @@
           </button>
         </div>
 
-        <!-- Zona de Mando (Solo Modo Commander) -->
         ${cz && cmdCard ? `
           <div class="p-1 rounded-lg bg-amber-500/15 border ${ui.castingCommander && !isAi ? 'border-amber-300' : 'border-amber-400/30'} space-y-1">
             <div class="text-[8.5px] font-black text-amber-300 truncate">👑 ${esc(cmdCard.name)}</div>
@@ -451,22 +481,19 @@
       <div onclick="TCGArena.onLaneTap(${ln.index})"
            class="rounded-xl border ${validDrop ? 'border-emerald-400 ring-2 ring-emerald-400/40 cursor-pointer' : laneTheme.border} ${laneTheme.bg} p-1 flex flex-col justify-between h-full overflow-hidden">
 
-        <!-- Cabecera del Carril + Terreno Activo -->
         <div class="flex items-center justify-between px-1 py-0.5 rounded bg-black/40 text-[8.5px] font-black ${laneTheme.col}">
           <span class="truncate"><i class="fa-solid ${laneTheme.icon} mr-0.5"></i>${esc(ln.label)}</span>
           ${tCard ? `
             <button type="button" onclick="event.stopPropagation(); TCGArena.inspectRawCard('${tCard.id}')"
-                    class="px-1 rounded bg-emerald-500/25 text-emerald-200 text-[8px] truncate max-w-[54px]" title="${esc(tCard.name)}">
+                    class="px-1 rounded bg-emerald-500/25 text-emerald-200 text-[8px] truncate max-w-[54px]">
               ⛰${esc(tCard.name)}
             </button>` : ''}
         </div>
 
-        <!-- Ranura Superior: Unidad IA -->
         <div class="flex-1 flex items-center justify-center py-0.5">
           ${ln.units.ai ? renderBoardUnitTile(G, ln.units.ai, ln.index, true) : `<span class="text-[9px] text-white/10">Vacío</span>`}
         </div>
 
-        <!-- Franja Central de Choque / Bloqueo -->
         <div class="h-4 flex items-center justify-center">
           ${combatPair ? `
             <span class="px-1.5 py-0.2 rounded bg-rose-500/30 border border-rose-400/50 text-[8px] font-black text-rose-200">
@@ -474,7 +501,6 @@
             </span>` : `<div class="w-8 h-[1px] bg-white/10"></div>`}
         </div>
 
-        <!-- Ranura Inferior: Unidad Jugador -->
         <div class="flex-1 flex items-center justify-center py-0.5">
           ${ln.units.player ? renderBoardUnitTile(G, ln.units.player, ln.index, false)
             : validDrop ? `<span class="text-[9.5px] font-black text-emerald-300 animate-pulse">+ Colocar</span>`
@@ -513,7 +539,6 @@
           ${eff.face.image ? `<img src="${eff.face.image}" class="w-full h-full pointer-events-none" style="${S.imgFrameStyle(eff.face.imgFrame)}" />`
                            : `<i class="fa-solid fa-shield-halved text-lg opacity-30" style="color:${clr.hex}"></i>`}
 
-          <!-- Iconos de Estado Activos -->
           <div class="absolute top-0.5 left-0.5 flex flex-wrap gap-0.5">
             ${u.barrier ? `<span class="px-1 rounded bg-amber-400 text-black text-[7.5px] font-black">☀</span>` : ''}
             ${u.spellshield ? `<span class="px-1 rounded bg-purple-400 text-black text-[7.5px] font-black">🔮</span>` : ''}
@@ -588,7 +613,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 4. CAJÓN DE MANO RETRÁCTIL Y MODALES INTERACTIVOS
+   * 4. CAJÓN DE MANO RETRÁCTIL Y MODALES ADAPTADOS A 16:9 HORIZONTAL
    * ------------------------------------------------------------------------ */
   function renderHandDrawer(G) {
     const S = window.TCGSchema;
@@ -637,29 +662,40 @@
     `;
   }
 
+  /* Mulligan Compacto: Botón de arranque SIEMPRE visible arriba en 16:9 */
   function renderMulliganModal(G) {
     const P = G.sides.player;
     return `
-      <div class="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-3 gap-3">
-        <div class="text-center">
-          <h2 class="text-sm font-black text-white">Mano Inicial — Mulligan (5 Cartas)</h2>
-          <p class="text-[11px] text-slate-400">Toca las cartas que quieras devolver al mazo para robar otras nuevas.</p>
+      <div class="fixed inset-0 z-50 bg-black/90 flex flex-col justify-between p-2.5 overflow-y-auto">
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-[#111824] px-3 py-2 rounded-2xl border border-white/15 flex-shrink-0">
+          <div>
+            <h2 class="text-xs font-black text-white">Mano Inicial — Mulligan (5 Cartas)</h2>
+            <p class="text-[10px] text-slate-400">Toca las que quieras cambiar y pulsa Empezar Ronda 1.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="TCGArena.exitMatch()"
+                    class="h-9 px-3 rounded-xl bg-white/10 text-slate-300 text-xs font-bold">Salir</button>
+            <button type="button" onclick="TCGArena.confirmMulligan()"
+                    class="h-9 px-4 rounded-xl bg-[#facc15] text-black text-xs font-black shadow-lg">
+              ✓ Empezar Ronda 1
+            </button>
+          </div>
         </div>
-        <div class="flex items-center gap-2.5 overflow-x-auto max-w-full py-1 px-2">
+
+        <div class="flex-1 flex items-center justify-start sm:justify-center gap-2 overflow-x-auto py-2 px-1">
           ${P.hand.map((h, idx) => {
             const c = G.cardMap.get(h.cardId);
             const marked = Boolean(P.mulliganMarks[idx]);
             return `
-              <div onclick="TCGArena.toggleMulligan(${idx})" class="cursor-pointer relative flex-shrink-0 transform scale-90 -mx-2">
-                ${window.TCGCardView.render(c)}
-                ${marked ? `<div class="absolute inset-0 bg-rose-950/80 rounded-2xl border-2 border-rose-400 flex items-center justify-center text-sm font-black text-rose-200">↻ CAMBIAR</div>` : ''}
+              <div onclick="TCGArena.toggleMulligan(${idx})"
+                   class="cursor-pointer relative flex-shrink-0 w-[154px] h-[238px] overflow-hidden rounded-2xl">
+                <div class="origin-top-left scale-[0.78] pointer-events-none">
+                  ${window.TCGCardView.render(c)}
+                </div>
+                ${marked ? `<div class="absolute inset-0 bg-rose-950/80 rounded-2xl border-2 border-rose-400 flex items-center justify-center text-xs font-black text-rose-200">↻ CAMBIAR</div>` : ''}
               </div>`;
           }).join('')}
         </div>
-        <button type="button" onclick="TCGArena.confirmMulligan()"
-                class="h-10 px-6 rounded-xl bg-[#facc15] text-black text-xs font-black shadow-lg">
-          ✓ Confirmar Mano y Empezar Ronda 1
-        </button>
       </div>
     `;
   }
@@ -667,12 +703,15 @@
   function renderDiscoverModal(G) {
     const opts = G.pendingDiscover?.options || [];
     return `
-      <div class="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-3 gap-3">
-        <div class="text-sm font-black text-amber-300">🔍 Descubrir: Elige 1 carta para añadir a tu mano</div>
+      <div class="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-3 gap-2 overflow-y-auto">
+        <div class="text-xs font-black text-amber-300 flex-shrink-0">🔍 Descubrir: Toca 1 carta para añadirla a tu mano</div>
         <div class="flex items-center gap-3 overflow-x-auto max-w-full py-1">
           ${opts.map(cid => `
-            <div onclick="TCGArena.pickDiscover('${cid}')" class="cursor-pointer transform scale-90 hover:scale-95 transition-transform flex-shrink-0">
-              ${window.TCGCardView.render(G.cardMap.get(cid))}
+            <div onclick="TCGArena.pickDiscover('${cid}')"
+                 class="cursor-pointer flex-shrink-0 w-[158px] h-[242px] overflow-hidden rounded-2xl">
+              <div class="origin-top-left scale-[0.8] pointer-events-none">
+                ${window.TCGCardView.render(G.cardMap.get(cid))}
+              </div>
             </div>
           `).join('')}
         </div>
@@ -689,12 +728,16 @@
     const canAwaken = unit && unit.owner === 'player' && G.priority === 'player' && G.phase === 'main' && rule?.templateId === 'awaken_mana';
 
     return `
-      <div onclick="TCGArena.closeInspect()" class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-        <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-3.5 flex items-center gap-4">
-          ${window.TCGCardView.render(card, { levelIndex: unit?.levelIdx || 0 })}
-          <div class="space-y-2 max-w-[210px] text-xs">
-            ${unit?.pilot ? `<div class="p-2 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-200">🤖 Piloto en cabina: <strong>${esc(window.TCGEngine.getUnitActiveFace(G, unit.pilot)?.name)}</strong></div>` : ''}
-            ${unit?.equipment ? `<div class="p-2 rounded-xl bg-orange-500/15 border border-orange-400/30 text-orange-200">⚔ Equipado: <strong>${esc(G.cardMap.get(unit.equipment.cardId)?.name)}</strong></div>` : ''}
+      <div onclick="TCGArena.closeInspect()" class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3 overflow-y-auto">
+        <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-3 flex items-center gap-3 max-h-full">
+          <div class="w-[162px] h-[246px] overflow-hidden flex-shrink-0">
+            <div class="origin-top-left scale-[0.82] pointer-events-none">
+              ${window.TCGCardView.render(card, { levelIndex: unit?.levelIdx || 0 })}
+            </div>
+          </div>
+          <div class="space-y-2 max-w-[200px] text-xs">
+            ${unit?.pilot ? `<div class="p-2 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-200">🤖 Piloto: <strong>${esc(window.TCGEngine.getUnitActiveFace(G, unit.pilot)?.name)}</strong></div>` : ''}
+            ${unit?.equipment ? `<div class="p-2 rounded-xl bg-orange-500/15 border border-orange-400/30 text-orange-200">⚔ Equipo: <strong>${esc(G.cardMap.get(unit.equipment.cardId)?.name)}</strong></div>` : ''}
             ${canTap ? `<button type="button" onclick="TCGArena.useUnitTap(${laneIdx})" class="w-full h-9 rounded-xl bg-[#facc15] text-black font-black">⚡ Activar Habilidad</button>` : ''}
             ${canAwaken ? `<button type="button" onclick="TCGArena.useAwaken(${laneIdx})" class="w-full h-9 rounded-xl bg-amber-400 text-black font-black">▲ Despertar (${rule.goal}💎)</button>` : ''}
             <button type="button" onclick="TCGArena.closeInspect()" class="w-full h-8 rounded-xl bg-white/15 text-white font-bold">Cerrar</button>
@@ -707,15 +750,18 @@
   function renderGraveyardModal(G) {
     const S = G.sides[ui.graveyardSide];
     return `
-      <div onclick="TCGArena.closeGraveyard()" class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-        <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-4 w-full max-w-2xl space-y-3">
+      <div onclick="TCGArena.closeGraveyard()" class="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3 overflow-y-auto">
+        <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-3.5 w-full max-w-2xl space-y-2">
           <div class="flex items-center justify-between">
             <span class="text-xs font-black text-white">⚰ Cementerio (${ui.graveyardSide === 'player' ? 'Tuyo' : 'IA'} — ${S.graveyard.length} cartas)</span>
             <button type="button" onclick="TCGArena.closeGraveyard()" class="px-2.5 py-1 rounded-lg bg-white/10 text-xs text-white">Cerrar</button>
           </div>
-          <div class="flex gap-2.5 overflow-x-auto py-1">
+          <div class="flex gap-2 overflow-x-auto py-1">
             ${S.graveyard.length === 0 ? `<p class="text-xs text-slate-400 py-6">El cementerio está vacío.</p>`
-              : S.graveyard.map(g => `<div class="flex-shrink-0 transform scale-90 -mx-2">${window.TCGCardView.render(G.cardMap.get(g.cardId))}</div>`).join('')}
+              : S.graveyard.map(g => `
+                <div class="flex-shrink-0 w-[154px] h-[238px] overflow-hidden">
+                  <div class="origin-top-left scale-[0.78] pointer-events-none">${window.TCGCardView.render(G.cardMap.get(g.cardId))}</div>
+                </div>`).join('')}
           </div>
         </div>
       </div>
@@ -727,7 +773,7 @@
       <div onclick="TCGArena.toggleLog()" class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
         <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-4 w-full max-w-lg space-y-2">
           <div class="flex justify-between items-center"><span class="text-xs font-black text-white">📜 Registro de Combate</span><button onclick="TCGArena.toggleLog()" class="text-xs text-slate-300">✕</button></div>
-          <div class="max-h-60 overflow-y-auto space-y-1 text-[11px] text-slate-200">
+          <div class="max-h-56 overflow-y-auto space-y-1 text-[11px] text-slate-200">
             ${G.log.map(l => `<div class="py-0.5 border-b border-white/5"><span class="text-slate-500">[R${l.round}]</span> ${esc(l.text)}</div>`).join('')}
           </div>
         </div>
@@ -751,6 +797,7 @@
    * ------------------------------------------------------------------------ */
   window.TCGArena = {
     render: renderArena,
+
     launchExternalMatch(matchState) {
       clearSelection();
       ui.match = matchState;
@@ -763,23 +810,71 @@
     setLobbyProp(k, v) { ui[k] = v; },
 
     startQuickTest(mode) {
-      const allCards = window.TCGBridge.getState().cards || [];
-      if (allCards.length === 0) { alert('Ve a La Forja y carga el ⚡ Pack Prueba o crea al menos 1 carta primero.'); return; }
-      const pDeck = buildQuickTestDeck(allCards, mode);
-      const aDeck = buildQuickTestDeck(allCards, mode);
-      this.launchExternalMatch(window.TCGEngine.createMatch({ allCards, playerDeck: pDeck, aiDeck: aDeck, mode }));
+      try {
+        const status = getEngineStatus();
+        if (!status.ready) {
+          alert('Falta cargar archivo(s) JS: ' + status.missing.join(', '));
+          return;
+        }
+        const allCards = window.TCGBridge.getState().cards || [];
+        if (allCards.length === 0) {
+          alert('Ve a La Forja y carga el ⚡ Pack Prueba o crea al menos 1 carta primero.');
+          return;
+        }
+        const pBundle = buildQuickTestBundle(allCards, mode);
+        const aBundle = buildQuickTestBundle(pBundle.matchCards, mode);
+        const match = window.TCGEngine.createMatch({
+          allCards: aBundle.matchCards,
+          playerDeck: pBundle.deck,
+          aiDeck: aBundle.deck,
+          mode
+        });
+        this.launchExternalMatch(match);
+      } catch (err) {
+        alert('Error al iniciar Duelo Rápido: ' + err.message);
+      }
     },
 
     startConfiguredDuel() {
-      const state = window.TCGBridge.getState();
-      const allCards = state.cards || [];
-      if (allCards.length === 0) { alert('Primero crea cartas o carga el ⚡ Pack Prueba en La Forja.'); return; }
-      const pSaved = (state.decks || []).find(d => d.id === ui.playerDeckId);
-      const mode = pSaved?.mode || 'classic';
-      const pDeck = pSaved || buildQuickTestDeck(allCards, mode);
-      const aSaved = (state.decks || []).find(d => d.id === ui.aiDeckId);
-      const aDeck = aSaved || buildQuickTestDeck(allCards, mode);
-      this.launchExternalMatch(window.TCGEngine.createMatch({ allCards, playerDeck: pDeck, aiDeck: aDeck, mode }));
+      try {
+        const status = getEngineStatus();
+        if (!status.ready) {
+          alert('Falta cargar archivo(s) JS: ' + status.missing.join(', '));
+          return;
+        }
+        const state = window.TCGBridge.getState();
+        const allCards = state.cards || [];
+        if (allCards.length === 0) {
+          alert('Primero crea cartas o carga el ⚡ Pack Prueba en La Forja.');
+          return;
+        }
+        const pSaved = (state.decks || []).find(d => d.id === ui.playerDeckId);
+        const mode = pSaved?.mode || 'classic';
+        const fallbackBundle = buildQuickTestBundle(allCards, mode);
+
+        // Si el mazo guardado tiene menos de 10 cartas (en armado), avisa antes de entrar
+        if (pSaved) {
+          const total = (pSaved.cards || []).reduce((acc, e) => acc + (Number(e.qty) || 0), 0);
+          if (total < 10) {
+            alert(`El mazo "${pSaved.name}" tiene solo ${total} cartas. Añade más cartas en Mazos o elige "Auto-Mazo de Prueba".`);
+            return;
+          }
+        }
+
+        const pDeck = pSaved || fallbackBundle.deck;
+        const aSaved = (state.decks || []).find(d => d.id === ui.aiDeckId);
+        const aDeck = aSaved || buildQuickTestBundle(fallbackBundle.matchCards, mode).deck;
+
+        const match = window.TCGEngine.createMatch({
+          allCards: fallbackBundle.matchCards,
+          playerDeck: pDeck,
+          aiDeck: aDeck,
+          mode
+        });
+        this.launchExternalMatch(match);
+      } catch (err) {
+        alert('Error al iniciar la Arena: ' + err.message);
+      }
     },
 
     exitMatch() {
@@ -797,8 +892,16 @@
     cancelSelection() { clearSelection(); renderArena(); },
 
     toggleMulligan(idx) { window.TCGEngine.toggleMulliganIndex(ui.match, idx); renderArena(); },
-    confirmMulligan()   { window.TCGEngine.confirmMulligan(ui.match); renderArena(); scheduleAiIfNeeded(); },
-    pickDiscover(cid)   { window.TCGEngine.pickDiscoverOption(ui.match, cid); renderArena(); scheduleAiIfNeeded(); },
+    confirmMulligan() {
+      try {
+        window.TCGEngine.confirmMulligan(ui.match);
+        renderArena();
+        scheduleAiIfNeeded();
+      } catch (err) {
+        alert('Error al confirmar Mulligan: ' + err.message);
+      }
+    },
+    pickDiscover(cid) { window.TCGEngine.pickDiscoverOption(ui.match, cid); renderArena(); scheduleAiIfNeeded(); },
 
     selectHandCard(hUid) {
       if (ui.selectedHandUid === hUid) { clearSelection(); renderArena(); return; }
@@ -861,13 +964,11 @@
       const E = window.TCGEngine;
       if (!G) return;
 
-      // Si estamos jugando una carta de mano o Commander sobre este carril (Pilotar / Equipar / Hechizo)
       if (ui.selectedHandUid || ui.castingCommander) {
         this.onLaneTap(laneIdx);
         return;
       }
 
-      // Selección de atacantes propios
       if (ui.attackMode && owner === 'player') {
         const u = G.lanes[laneIdx].units.player;
         if (u && !u.stunned && !u.exhausted && E.getUnitEffective(G, u, laneIdx).atk > 0) {
@@ -877,7 +978,6 @@
         return;
       }
 
-      // Asignación de bloqueadores cuando ataca la IA
       if (G.phase === 'combat_block' && G.priority === 'player') {
         if (owner === 'player') {
           ui.selectedBlockerLane = (ui.selectedBlockerLane === laneIdx) ? null : laneIdx;
@@ -898,7 +998,6 @@
         }
       }
 
-      // En cualquier otro caso, inspeccionar la unidad en detalle
       const u = G.lanes[laneIdx]?.units[owner];
       if (u) {
         ui.inspectInfo = { card: G.cardMap.get(u.baseCardId), unit: u, laneIdx };
