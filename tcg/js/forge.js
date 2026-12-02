@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 2 — LA FORJA LEGO + RENDERIZADOR VISUAL DE CARTAS (TCGCardView)
+ * MÓDULO 2 (V2) — LA FORJA LEGO, ENCUADRE MANUAL, CHIPS DE MEMORIA Y LEVEL UP V2
  * Archivo: tcg/js/forge.js
  * ========================================================================== */
 (function () {
@@ -12,18 +12,24 @@
     q: '',
     vaultTab: 'characters',
     draft: null,
-    editScope: 'lv0' // 'cmd' | 'lv0' | 'lv1' | 'lv2'
+    editScope: 'lv0', // 'cmd' | 'lv0' | 'lv1' | 'lv2'
+    deleteChipMode: false
   };
 
   function esc(s) {
-    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function uid(p) {
     return `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   }
 
-  function compressImg(file, maxSide = 520, quality = 0.82) {
+  function compressImg(file, maxSide = 560, quality = 0.84) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onerror = () => reject(new Error('Error leyendo imagen'));
@@ -48,7 +54,66 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 1. RENDERIZADOR REUTILIZABLE DE CARTA (USADO EN FORJA, MAZOS Y TABLERO)
+   * 1. MEMORIA PERSISTENTE DE FRANQUICIAS Y CÓDICES PROPIOS DEL TCG
+   * ------------------------------------------------------------------------ */
+  function ensureTagMemory() {
+    const state = window.TCGBridge.getState();
+    if (!state.tagMemory || typeof state.tagMemory !== 'object') {
+      state.tagMemory = { franchises: [], codexTags: [] };
+    }
+    if (!Array.isArray(state.tagMemory.franchises)) state.tagMemory.franchises = [];
+    if (!Array.isArray(state.tagMemory.codexTags)) state.tagMemory.codexTags = [];
+
+    const norm = window.TCGSchema.normKey;
+    const frMap = new Map();
+    const cxMap = new Map();
+
+    state.tagMemory.franchises.forEach(f => {
+      const k = norm(f);
+      if (k && !frMap.has(k)) frMap.set(k, String(f).trim());
+    });
+    state.tagMemory.codexTags.forEach(t => {
+      const k = norm(t);
+      if (k && !cxMap.has(k)) cxMap.set(k, String(t).trim());
+    });
+
+    // Incorpora también las etiquetas que ya existan en cartas guardadas
+    (state.cards || []).forEach(c => {
+      const fk = norm(c.franchiseName);
+      if (fk && !frMap.has(fk)) frMap.set(fk, String(c.franchiseName).trim());
+      (c.codexTags || []).forEach(t => {
+        const tk = norm(t);
+        if (tk && !cxMap.has(tk)) cxMap.set(tk, String(t).trim());
+      });
+    });
+
+    state.tagMemory.franchises = Array.from(frMap.values());
+    state.tagMemory.codexTags  = Array.from(cxMap.values());
+    return state.tagMemory;
+  }
+
+  function rememberCardTags(card) {
+    const mem = ensureTagMemory();
+    const norm = window.TCGSchema.normKey;
+    const fName = String(card.franchiseName || '').trim();
+    if (fName) {
+      const fk = norm(fName);
+      const idx = mem.franchises.findIndex(x => norm(x) === fk);
+      if (idx === -1) mem.franchises.push(fName);
+      else mem.franchises[idx] = fName;
+    }
+    (card.codexTags || []).forEach(raw => {
+      const tag = String(raw || '').trim();
+      if (!tag) return;
+      const tk = norm(tag);
+      const idx = mem.codexTags.findIndex(x => norm(x) === tk);
+      if (idx === -1) mem.codexTags.push(tag);
+      else mem.codexTags[idx] = tag;
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. RENDERIZADOR REUTILIZABLE DE CARTA (MARCO CLÁSICO + ENCUADRE MANUAL)
    * ------------------------------------------------------------------------ */
   function renderCardHTML(card, opts = {}) {
     const S = window.TCGSchema;
@@ -57,12 +122,13 @@
     const lvIdx = typeof opts.levelIndex === 'number' ? opts.levelIndex : 0;
     const lvObj = isChamp ? (card.levels?.[lvIdx] || card.levels?.[0] || {}) : card;
 
-    const name = lvObj.name || card.name || 'Sin nombre';
-    const img  = lvObj.image || card.image || '';
-    const atk  = lvObj.atk ?? card.atk ?? 0;
-    const hp   = lvObj.hp ?? card.hp ?? 0;
-    const kws  = Array.isArray(lvObj.keywords) ? lvObj.keywords : (card.keywords || []);
-    const blks = opts.showCommander ? (card.commanderBlocks || []) : (Array.isArray(lvObj.blocks) ? lvObj.blocks : (card.blocks || []));
+    const name  = lvObj.name || card.name || 'Sin nombre';
+    const img   = lvObj.image || card.image || '';
+    const frame = lvObj.imgFrame || card.imgFrame;
+    const atk   = lvObj.atk ?? card.atk ?? 0;
+    const hp    = lvObj.hp ?? card.hp ?? 0;
+    const kws   = Array.isArray(lvObj.keywords) ? lvObj.keywords : (card.keywords || []);
+    const blks  = opts.showCommander ? (card.commanderBlocks || []) : (Array.isArray(lvObj.blocks) ? lvObj.blocks : (card.blocks || []));
 
     const clr = S.byId(S.COLORS, card.color) || S.COLORS[0];
     const typ = S.byId(S.CARD_TYPES, card.type) || S.CARD_TYPES[1];
@@ -86,18 +152,18 @@
           <div class="min-w-0 flex-1">
             <div class="text-[11px] font-black text-white truncate leading-tight">${esc(name)}</div>
             <div class="text-[8.5px] font-bold uppercase tracking-wider truncate" style="color:${typ.color}">
-              ${esc(typ.label)}${spd ? ` · ${esc(spd.label)}` : ''}${isChamp ? ` · Nv.${(lvIdx + 1)}` : ''}
+              ${esc(typ.label)}${spd ? ` · ${esc(spd.label)}` : ''}${isChamp ? (opts.showCommander ? ' · TRONO' : ` · NV.${lvIdx + 1}`) : ''}
             </div>
           </div>
           <span class="tcg-mana-pip ${clr.pipClass}">${clr.code}</span>
         </div>
 
-        <!-- Ilustración -->
+        <!-- Marco Tradicional de Ilustración con Encuadre X / Y / Zoom -->
         <div class="h-[118px] bg-[#090d14] relative overflow-hidden flex items-center justify-center">
-          ${img ? `<img src="${img}" class="w-full h-full object-cover" />`
+          ${img ? `<img src="${img}" class="w-full h-full pointer-events-none" style="${S.imgFrameStyle(frame)}" />`
                 : `<i class="fa-solid ${typ.icon} text-3xl opacity-30" style="color:${clr.hex}"></i>`}
           ${card.franchiseName ? `
-            <span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[8.5px] font-bold text-slate-200 max-w-[175px] truncate">
+            <span class="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[8.5px] font-bold text-slate-100 max-w-[175px] truncate z-10">
               ${esc(card.franchiseName)}
             </span>` : ''}
         </div>
@@ -115,12 +181,12 @@
           </div>` : ''}
 
         <!-- Caja de Texto LEGO -->
-        <div class="p-2 min-h-[64px] max-h-[88px] overflow-y-auto bg-[#101723] text-[9.5px] leading-snug text-slate-200 space-y-1">
+        <div class="p-2 min-h-[64px] max-h-[90px] overflow-y-auto bg-[#101723] text-[9.5px] leading-snug text-slate-200 space-y-1">
           ${rulesLines.length ? rulesLines.map(l => `<div>${esc(l)}</div>`).join('')
             : `<span class="text-slate-500 italic">Sin habilidades adicionales.</span>`}
         </div>
 
-        <!-- Pie: Estadísticas o Tipo -->
+        <!-- Pie: Etiquetas Códice + Estadísticas -->
         <div class="px-2.5 py-1.5 bg-[#0b1018] border-t border-white/10 flex items-center justify-between">
           <span class="text-[8.5px] text-slate-400 truncate max-w-[110px]">${esc((card.codexTags || []).join(' · ') || 'Vault TCG')}</span>
           ${hasStats ? `
@@ -138,8 +204,30 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 2. HELPERS DE EDICIÓN DEL BORRADOR ACTIVO
+   * 3. HELPERS DEL BORRADOR Y ACTUALIZACIÓN EN VIVO SIN PERDER FOCO MÓVIL
    * ------------------------------------------------------------------------ */
+  function normalizeCardForEdit(card) {
+    const S = window.TCGSchema;
+    const c = JSON.parse(JSON.stringify(card));
+    c.imgFrame = S.normalizeImgFrame(c.imgFrame);
+    if (!Array.isArray(c.codexTags)) c.codexTags = [];
+    if (c.type === 'champion' && Array.isArray(c.levels)) {
+      c.levels.forEach((lv, idx) => {
+        lv.imgFrame = S.normalizeImgFrame(lv.imgFrame || c.imgFrame);
+        if (lv.levelUpRule) {
+          if (!S.byId(S.LEVEL_UP_TEMPLATES, lv.levelUpRule.templateId)) {
+            lv.levelUpRule.templateId = 'strikes_dealt';
+          }
+          if (typeof lv.levelUpRule.filterTag !== 'string') lv.levelUpRule.filterTag = '';
+          lv.levelUpRule.resetOnDeath = Boolean(lv.levelUpRule.resetOnDeath);
+        } else if (idx === 0) {
+          lv.levelUpRule = { templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false };
+        }
+      });
+    }
+    return c;
+  }
+
   function ensureDraft() {
     if (!st.draft) {
       st.draft = window.TCGSchema.createBlankCard('unit');
@@ -155,6 +243,10 @@
     return d.levels[0];
   }
 
+  function getActiveTargetObj(d) {
+    return d.type === 'champion' ? getActiveChampLevel(d) : d;
+  }
+
   function getActiveBlocksArray(d) {
     if (d.type === 'champion') {
       if (st.editScope === 'cmd') return d.commanderBlocks || (d.commanderBlocks = []);
@@ -166,22 +258,38 @@
 
   function syncTopChampionFields(d) {
     if (d.type === 'champion' && d.levels?.[0]) {
-      d.name  = d.levels[0].name || d.name;
-      d.image = d.levels[0].image || d.image;
-      d.atk   = d.levels[0].atk;
-      d.hp    = d.levels[0].hp;
+      d.name     = d.levels[0].name || d.name;
+      d.image    = d.levels[0].image || d.image;
+      d.imgFrame = window.TCGSchema.normalizeImgFrame(d.levels[0].imgFrame);
+      d.atk      = d.levels[0].atk;
+      d.hp       = d.levels[0].hp;
     }
+  }
+
+  /* Refresca únicamente la carta de vista previa para no cerrar el teclado ni cortar sliders */
+  function refreshLivePreview() {
+    const slot = document.getElementById('tcg-live-card-slot');
+    if (!slot) return;
+    const d = ensureDraft();
+    syncTopChampionFields(d);
+    const isChamp = d.type === 'champion';
+    const previewLvIdx = st.editScope === 'lv1' ? 1 : st.editScope === 'lv2' ? 2 : 0;
+    slot.innerHTML = renderCardHTML(d, {
+      levelIndex: previewLvIdx,
+      showCommander: isChamp && st.editScope === 'cmd'
+    });
   }
 
   async function persistCards(cardsArr) {
     const state = window.TCGBridge.getState();
     state.cards = cardsArr;
     state.emergencyTechs = cardsArr.filter(c => c.type === 'emergency');
+    ensureTagMemory();
     await window.TCGBridge.saveState();
   }
 
   /* ------------------------------------------------------------------------
-   * 3. RENDER PRINCIPAL DE #view-forge
+   * 4. RENDER PRINCIPAL DE LA FORJA
    * ------------------------------------------------------------------------ */
   function renderForge() {
     const host = document.getElementById('view-forge');
@@ -190,16 +298,16 @@
 
     host.innerHTML = `
       <div class="space-y-3 max-w-6xl mx-auto">
-        <!-- Barra Superior de La Forja -->
+        <!-- Barra Superior Compacta (Sin desbordes en vertical ni horizontal) -->
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             ${[
               { id: 'collection', label: `Colección (${allCards.length})`, icon: 'fa-grip' },
-              { id: 'editor',     label: 'Mesa de Forja LEGO',             icon: 'fa-hammer' },
-              { id: 'vault',      label: 'Jalar de Bóveda',                icon: 'fa-vault' }
+              { id: 'editor',     label: 'Mesa LEGO',                      icon: 'fa-hammer' },
+              { id: 'vault',      label: 'Jalar Bóveda',                   icon: 'fa-vault' }
             ].map(t => `
               <button type="button" onclick="TCGForge.setSubTab('${t.id}')"
-                      class="h-8 px-3 rounded-xl text-xs font-black flex items-center gap-1.5 ${
+                      class="h-8 px-2.5 rounded-xl text-[11px] font-black whitespace-nowrap flex items-center gap-1.5 ${
                         st.subTab === t.id ? 'bg-[#facc15] text-black' : 'bg-[#111824] text-slate-300 hover:text-white border border-white/10'
                       }">
                 <i class="fa-solid ${t.icon}"></i><span>${t.label}</span>
@@ -209,12 +317,12 @@
 
           <div class="flex items-center gap-1.5">
             <button type="button" onclick="TCGForge.newCard('unit')"
-                    class="h-8 px-3 rounded-xl bg-emerald-500 text-black text-xs font-black">
+                    class="h-8 px-3 rounded-xl bg-emerald-500 text-black text-[11px] font-black whitespace-nowrap">
               + Carta desde Cero
             </button>
             <button type="button" onclick="TCGForge.loadStarterPack()"
-                    class="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-bold"
-                    title="Añade 10 cartas variadas + 3 Técnicas de Emergencia para pruebas rápidas">
+                    class="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-bold whitespace-nowrap"
+                    title="Añade cartas variadas + 3 Técnicas de Emergencia para pruebas rápidas">
               ⚡ Pack Prueba
             </button>
           </div>
@@ -227,14 +335,14 @@
     `;
   }
 
-  /* --- PESTAÑA A: COLECCIÓN DE CARTAS FORJADAS --- */
+  /* --- PESTAÑA A: COLECCIÓN --- */
   function renderCollectionTab(allCards) {
     const S = window.TCGSchema;
-    const q = st.q.trim().toLowerCase();
+    const q = S.normKey(st.q);
     const list = allCards.filter(c => {
       if (st.filterType !== 'all' && c.type !== st.filterType) return false;
       if (st.filterColor !== 'all' && c.color !== st.filterColor) return false;
-      if (q && !`${c.name} ${c.franchiseName || ''} ${(c.codexTags || []).join(' ')}`.toLowerCase().includes(q)) return false;
+      if (q && !S.normKey(`${c.name} ${c.franchiseName || ''} ${(c.codexTags || []).join(' ')}`).includes(q)) return false;
       return true;
     });
 
@@ -257,7 +365,7 @@
 
       ${list.length === 0 ? `
         <div class="py-12 text-center rounded-2xl bg-[#111824] border border-dashed border-white/15 space-y-2">
-          <p class="text-xs text-slate-400">No hay cartas en este filtro. Crea una con <strong>"+ Carta desde Cero"</strong>, importa de tu <strong>Bóveda</strong> o carga el <strong>⚡ Pack Prueba</strong>.</p>
+          <p class="text-xs text-slate-400">No hay cartas en este filtro. Crea una con <strong>"+ Carta desde Cero"</strong>, jala arte de tu <strong>Bóveda</strong> o carga el <strong>⚡ Pack Prueba</strong>.</p>
         </div>
       ` : `
         <div class="flex flex-wrap gap-3 justify-center sm:justify-start pb-6">
@@ -278,7 +386,7 @@
     `;
   }
 
-  /* --- PESTAÑA B: IMPORTAR ARTE / FICHA DESDE MEDIAVAULT (ESTADÍSTICAS DESDE CERO) --- */
+  /* --- PESTAÑA B: JALAR NOMBRE Y ARTE DE MEDIAVAULT (ETIQUETAS 100% TCG) --- */
   function renderVaultImportTab() {
     const cat = window.TCGBridge.getCatalog();
     const tabs = [
@@ -291,33 +399,35 @@
 
     return `
       <div class="space-y-2.5">
-        <div class="flex flex-wrap items-center gap-1.5">
-          ${tabs.map(t => `
-            <button type="button" onclick="TCGForge.setVaultTab('${t.id}')"
-                    class="px-3 py-1.5 rounded-xl text-xs font-extrabold ${st.vaultTab === t.id ? 'bg-sky-400 text-black' : 'bg-[#111824] text-slate-300'}">
-              ${t.label}
-            </button>
-          `).join('')}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${tabs.map(t => `
+              <button type="button" onclick="TCGForge.setVaultTab('${t.id}')"
+                      class="px-3 py-1.5 rounded-xl text-xs font-extrabold ${st.vaultTab === t.id ? 'bg-sky-400 text-black' : 'bg-[#111824] text-slate-300'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </div>
+          <span class="text-[10.5px] text-slate-400">Importa solo nombre y retrato; Franquicia, Códice y stats se eligen a tu gusto en el TCG.</span>
         </div>
 
         ${items.length === 0 ? `
           <div class="py-10 text-center rounded-2xl bg-[#111824] border border-dashed border-white/15 text-xs text-slate-400">
-            Esta categoría de MediaVault aún no tiene fichas en este dispositivo (puedes usar <strong>"+ Carta desde Cero"</strong> o cargar tu JSON de MediaVault en la pestaña Bóveda).
+            Esta categoría de MediaVault aún no tiene fichas en este navegador (usa <strong>"+ Carta desde Cero"</strong> o carga tu JSON en Bóveda).
           </div>
         ` : `
           <div class="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 pb-6">
             ${items.map(it => {
               const img = it.avatar || it.image || '';
-              const frName = it.franchises?.[0]?.name || '';
               return `
                 <div class="p-2.5 rounded-xl bg-[#111824] border border-white/10 flex flex-col justify-between gap-2">
                   <div class="flex items-center gap-2">
                     <div class="w-11 h-12 rounded-lg overflow-hidden bg-slate-900 flex-shrink-0 flex items-center justify-center">
-                      ${img ? `<img src="${img}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-image text-slate-600"></i>`}
+                      ${img ? `<img src="${img}" class="w-full h-full object-cover object-top" />` : `<i class="fa-solid fa-image text-slate-600"></i>`}
                     </div>
                     <div class="min-w-0">
                       <div class="text-xs font-black text-white truncate">${esc(it.name)}</div>
-                      <div class="text-[10px] text-slate-400 truncate">${esc(frName || 'Sin franquicia')}</div>
+                      <div class="text-[10px] text-slate-500 truncate">${esc(it.alias || 'Ficha MediaVault')}</div>
                     </div>
                   </div>
                   <div class="flex flex-wrap gap-1">
@@ -342,18 +452,21 @@
     `;
   }
 
-  /* --- PESTAÑA C: EDITOR DIVIDIDO 16:9 (VISTA EN VIVO + BLOQUES LEGO) --- */
+  /* --- PESTAÑA C: EDITOR COMPLETO V2 --- */
   function renderEditorTab() {
     const S = window.TCGSchema;
     const d = ensureDraft();
-    const cat = window.TCGBridge.getCatalog();
+    const mem = ensureTagMemory();
     const isChamp = d.type === 'champion';
-    const lvObj = isChamp ? getActiveChampLevel(d) : d;
+    const lvObj = getActiveTargetObj(d);
+    const frame = S.normalizeImgFrame(lvObj.imgFrame || d.imgFrame);
+    lvObj.imgFrame = frame;
+
     const activeKws = isChamp ? (lvObj.keywords || (lvObj.keywords = [])) : (d.keywords || (d.keywords = []));
     const activeBlocks = getActiveBlocksArray(d);
     const hasStats = ['champion', 'unit', 'mecha', 'token', 'equipment'].includes(d.type);
-
     const previewLvIdx = st.editScope === 'lv1' ? 1 : st.editScope === 'lv2' ? 2 : 0;
+
     const allowedTriggers = S.LEGO_TRIGGERS.filter(t => {
       if (isChamp && st.editScope === 'cmd') return t.scope === 'commander';
       if (d.type === 'spell' || d.type === 'emergency') return t.scope === 'spell';
@@ -369,16 +482,18 @@
       <div class="grid grid-cols-1 md:grid-cols-[216px_minmax(0,1fr)] gap-3.5 items-start pb-8">
         <!-- Columna Izquierda: Carta en Vivo + Guardar -->
         <div class="flex flex-col items-center gap-2 md:sticky md:top-0 bg-[#111824] p-3 rounded-2xl border border-white/10">
-          ${renderCardHTML(d, { levelIndex: previewLvIdx, showCommander: isChamp && st.editScope === 'cmd' })}
+          <div id="tcg-live-card-slot">
+            ${renderCardHTML(d, { levelIndex: previewLvIdx, showCommander: isChamp && st.editScope === 'cmd' })}
+          </div>
           <button type="button" onclick="TCGForge.saveDraft()"
                   class="w-full h-9 rounded-xl bg-[#facc15] hover:brightness-105 text-black text-xs font-black shadow-lg">
             <i class="fa-solid fa-floppy-disk mr-1"></i>Guardar en Forja
           </button>
         </div>
 
-        <!-- Columna Derecha: Controles desde Cero + Palabras Clave + Bloques LEGO -->
+        <!-- Columna Derecha: Configuración Completa -->
         <div class="space-y-3">
-          <!-- 1. Clase, Color y Coste -->
+          <!-- 1. Clase, Coste, Color y Memoria de Etiquetas TCG -->
           <div class="p-3 rounded-2xl bg-[#111824] border border-white/10 space-y-2.5">
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div>
@@ -392,14 +507,14 @@
               <div>
                 <label class="block text-[10px] font-bold text-slate-400 mb-1">Coste Maná</label>
                 <input type="number" min="0" max="12" ${d.type === 'emergency' ? 'disabled value="0"' : `value="${d.cost ?? 3}"`}
-                       oninput="TCGForge.setField('cost', Number(this.value))"
+                       oninput="TCGForge.setField('cost', Number(this.value), false)"
                        class="w-full h-8 px-2.5 rounded-xl bg-[#090d14] border border-white/15 text-xs font-black text-sky-300" />
               </div>
 
               ${d.type === 'spell' ? `
                 <div>
                   <label class="block text-[10px] font-bold text-slate-400 mb-1">Velocidad</label>
-                  <select onchange="TCGForge.setField('spellSpeed', this.value)"
+                  <select onchange="TCGForge.setField('spellSpeed', this.value, true)"
                           class="w-full h-8 px-2 rounded-xl bg-[#090d14] border border-white/15 text-xs font-bold text-white">
                     ${S.SPELL_SPEEDS.map(s => `<option value="${s.id}" ${d.spellSpeed === s.id ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
                   </select>
@@ -409,7 +524,7 @@
                 <label class="block text-[10px] font-bold text-slate-400 mb-1">Color Oficial</label>
                 <div class="flex flex-wrap gap-1.5">
                   ${S.COLORS.map(c => `
-                    <button type="button" onclick="TCGForge.setField('color', '${c.id}')" title="${esc(c.label)}"
+                    <button type="button" onclick="TCGForge.setField('color', '${c.id}', true)" title="${esc(c.label)}"
                             class="px-2 py-1 rounded-lg border text-[10px] font-black flex items-center gap-1 ${
                               d.color === c.id ? 'bg-white/15 border-white text-white' : 'bg-[#090d14] border-white/10 text-slate-400'
                             }">
@@ -420,27 +535,80 @@
               </div>
             </div>
 
-            <!-- Franquicia y Etiquetas de Códice (Para Modo Franquicia y Lealtad/Resonancia) -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-white/10">
-              <div>
-                <label class="block text-[10px] font-bold text-slate-400 mb-1">Franquicia (Modo Franquicia / Lealtad)</label>
-                <input list="tcg-fr-datalist" type="text" value="${esc(d.franchiseName || '')}" placeholder="Ej: JoJo's, Gundam, Godzilla..."
-                       oninput="TCGForge.setField('franchiseName', this.value)"
-                       class="w-full h-8 px-2.5 rounded-xl bg-[#090d14] border border-white/15 text-xs text-white" />
-                <datalist id="tcg-fr-datalist">
-                  ${cat.franchises.map(f => `<option value="${esc(f.name)}"></option>`).join('')}
-                </datalist>
+            <!-- Franquicia y Etiquetas Códice 100% del TCG con Chips de Memoria -->
+            <div class="pt-2 border-t border-white/10 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-[10.5px] font-black text-slate-200">Taxonomía Propia del TCG (Se recuerda automáticamente al guardar)</span>
+                ${(mem.franchises.length || mem.codexTags.length) ? `
+                  <button type="button" onclick="TCGForge.toggleChipDeleteMode()"
+                          class="px-2 py-0.5 rounded-lg text-[10px] font-bold ${st.deleteChipMode ? 'bg-rose-500 text-white' : 'bg-white/5 text-slate-400 hover:text-white'}">
+                    ${st.deleteChipMode ? '✓ Terminar limpieza' : 'Limpiar chips'}
+                  </button>` : ''}
               </div>
-              <div>
-                <label class="block text-[10px] font-bold text-slate-400 mb-1">Etiquetas Códice / Subtipo (separar con coma)</label>
-                <input type="text" value="${esc((d.codexTags || []).join(', '))}" placeholder="Ej: Vampiros, Stand, Kaiju, Zeon..."
-                       oninput="TCGForge.setCodexTags(this.value)"
-                       class="w-full h-8 px-2.5 rounded-xl bg-[#090d14] border border-white/15 text-xs text-white" />
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <!-- Campo Franquicia + Chips -->
+                <div class="space-y-1.5">
+                  <label class="block text-[10px] font-bold text-slate-400">Franquicia (Modo Franquicia / Lealtad)</label>
+                  <div class="flex gap-1.5">
+                    <input id="tcg-inp-franchise" type="text" value="${esc(d.franchiseName || '')}" placeholder="Escribe nueva o toca un chip abajo..."
+                           oninput="TCGForge.setFranchiseInput(this.value)"
+                           class="flex-1 h-8 px-2.5 rounded-xl bg-[#090d14] border border-white/15 text-xs text-white focus:outline-none" />
+                    <button type="button" onclick="TCGForge.saveCurrentFranchiseChip()" title="Memorizar chip ahora"
+                            class="h-8 px-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[11px] font-black">+ Chip</button>
+                  </div>
+                  ${mem.franchises.length ? `
+                    <div class="flex flex-wrap gap-1 pt-0.5">
+                      ${mem.franchises.map(fr => {
+                        const active = S.normKey(d.franchiseName) === S.normKey(fr);
+                        return st.deleteChipMode ? `
+                          <button type="button" data-val="${esc(fr)}" onclick="TCGForge.deleteMemoryChip('franchises', this.dataset.val)"
+                                  class="px-2 py-0.5 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-bold">
+                            ✕ ${esc(fr)}
+                          </button>` : `
+                          <button type="button" data-val="${esc(fr)}" onclick="TCGForge.pickFranchiseChip(this.dataset.val)"
+                                  class="px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${
+                                    active ? 'bg-emerald-400 text-black border-emerald-300' : 'bg-[#090d14] border-white/10 text-slate-300 hover:border-white/30'
+                                  }">
+                            ${esc(fr)}
+                          </button>`;
+                      }).join('')}
+                    </div>` : `<div class="text-[10px] text-slate-500">Aún no hay franquicias memorizadas.</div>`}
+                </div>
+
+                <!-- Campo Etiquetas Códice + Chips -->
+                <div class="space-y-1.5">
+                  <label class="block text-[10px] font-bold text-slate-400">Etiquetas Códice / Subtipo (separar con coma)</label>
+                  <div class="flex gap-1.5">
+                    <input id="tcg-inp-codex" type="text" value="${esc((d.codexTags || []).join(', '))}" placeholder="Ej: Hamon, Vampiros, Stand, Mechas..."
+                           oninput="TCGForge.setCodexInput(this.value)"
+                           class="flex-1 h-8 px-2.5 rounded-xl bg-[#090d14] border border-white/15 text-xs text-white focus:outline-none" />
+                    <button type="button" onclick="TCGForge.saveCurrentCodexChips()" title="Memorizar etiquetas ahora"
+                            class="h-8 px-2.5 rounded-xl bg-sky-500/20 border border-sky-400/40 text-sky-300 text-[11px] font-black">+ Chip</button>
+                  </div>
+                  ${mem.codexTags.length ? `
+                    <div class="flex flex-wrap gap-1 pt-0.5">
+                      ${mem.codexTags.map(tg => {
+                        const active = (d.codexTags || []).some(x => S.normKey(x) === S.normKey(tg));
+                        return st.deleteChipMode ? `
+                          <button type="button" data-val="${esc(tg)}" onclick="TCGForge.deleteMemoryChip('codexTags', this.dataset.val)"
+                                  class="px-2 py-0.5 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-bold">
+                            ✕ ${esc(tg)}
+                          </button>` : `
+                          <button type="button" data-val="${esc(tg)}" onclick="TCGForge.toggleCodexChip(this.dataset.val)"
+                                  class="px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${
+                                    active ? 'bg-sky-400 text-black border-sky-300' : 'bg-[#090d14] border-white/10 text-slate-300 hover:border-white/30'
+                                  }">
+                            ${active ? '✓ ' : '+ '}${esc(tg)}
+                          </button>`;
+                      }).join('')}
+                    </div>` : `<div class="text-[10px] text-slate-500">Escribe etiquetas y pulsa "+ Chip" o guarda la carta para recordarlas.</div>`}
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- 2. Conmutador de Niveles y Zona de Mando (Solo Campeones) -->
+          <!-- 2. Pestañas de Niveles y Trono (Solo Campeones) -->
           ${isChamp ? `
             <div class="p-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap gap-1.5">
@@ -461,7 +629,7 @@
                 `}
               </div>
 
-              <select onchange="TCGForge.setField('signatureSpellId', this.value)"
+              <select onchange="TCGForge.setField('signatureSpellId', this.value, false)"
                       class="h-8 px-2 rounded-xl bg-[#090d14] border border-white/15 text-[11px] text-white">
                 <option value="">Hechizo Insignia (Opcional)</option>
                 ${spellsForSig.map(sp => `<option value="${sp.id}" ${d.signatureSpellId === sp.id ? 'selected' : ''}>Hechizo: ${esc(sp.name)}</option>`).join('')}
@@ -469,7 +637,7 @@
             </div>
           ` : ''}
 
-          <!-- 3. Nombre, Retrato y Estadísticas (Oculto cuando estás en pestaña Trono Commander) -->
+          <!-- 3. Arte + Encuadre Manual + Stats + Palabras Clave + Level Up V2 -->
           ${!(isChamp && st.editScope === 'cmd') ? `
             <div class="p-3 rounded-2xl bg-[#111824] border border-white/10 space-y-2.5">
               <div class="flex flex-wrap items-center gap-2.5">
@@ -477,38 +645,85 @@
                   <i class="fa-solid fa-camera text-sky-400"></i><span>Subir Arte</span>
                   <input type="file" accept="image/*" class="hidden" onchange="TCGForge.uploadArt(this)" />
                 </label>
+
                 <input type="text" value="${esc(lvObj.name || '')}" placeholder="Nombre de la carta o forma..."
-                       oninput="TCGForge.setTargetField('name', this.value)"
-                       class="flex-1 min-w-[160px] h-10 px-3 rounded-xl bg-[#090d14] border border-white/15 text-xs font-black text-white" />
+                       oninput="TCGForge.setTargetField('name', this.value, false)"
+                       class="flex-1 min-w-[155px] h-10 px-3 rounded-xl bg-[#090d14] border border-white/15 text-xs font-black text-white focus:outline-none" />
 
                 ${hasStats ? `
                   <div class="flex items-center gap-2">
                     <div class="flex items-center gap-1 bg-[#090d14] px-2 py-1 rounded-xl border border-amber-400/40">
                       <span class="text-[10px] font-black text-amber-300">${d.type === 'equipment' ? '+ATK' : 'ATK'}</span>
                       <input type="number" min="0" max="99" value="${lvObj.atk ?? 0}"
-                             oninput="TCGForge.setTargetField('atk', Number(this.value))"
+                             oninput="TCGForge.setTargetField('atk', Number(this.value), false)"
                              class="w-12 bg-transparent text-center text-xs font-black text-white focus:outline-none" />
                     </div>
                     <div class="flex items-center gap-1 bg-[#090d14] px-2 py-1 rounded-xl border border-rose-400/40">
                       <span class="text-[10px] font-black text-rose-300">${d.type === 'equipment' ? '+HP' : 'HP'}</span>
                       <input type="number" min="0" max="99" value="${lvObj.hp ?? 1}"
-                             oninput="TCGForge.setTargetField('hp', Number(this.value))"
+                             oninput="TCGForge.setTargetField('hp', Number(this.value), false)"
                              class="w-12 bg-transparent text-center text-xs font-black text-white focus:outline-none" />
                     </div>
                   </div>` : ''}
               </div>
 
+              <!-- Controles de Encuadre Manual Libre (X, Y, Zoom y Ajuste) -->
+              ${(lvObj.image || d.image) ? `
+                <div class="p-2.5 rounded-xl bg-[#0b1018] border border-white/10 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-[10.5px] font-black text-sky-300">
+                      <i class="fa-solid fa-crop-simple mr-1"></i>Encuadre Manual del Arte ${isChamp ? `(Nivel ${previewLvIdx + 1})` : ''}
+                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <button type="button" onclick="TCGForge.setImgFit('cover')"
+                              class="px-2 py-0.5 rounded text-[10px] font-bold ${frame.fit === 'cover' ? 'bg-sky-400 text-black' : 'bg-white/10 text-slate-300'}">
+                        Rellenar
+                      </button>
+                      <button type="button" onclick="TCGForge.setImgFit('contain')"
+                              class="px-2 py-0.5 rounded text-[10px] font-bold ${frame.fit === 'contain' ? 'bg-sky-400 text-black' : 'bg-white/10 text-slate-300'}">
+                        Completa
+                      </button>
+                      <button type="button" onclick="TCGForge.resetImgFrame()"
+                              class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-300">
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[10.5px]">
+                    <label class="space-y-1">
+                      <div class="flex justify-between text-slate-300"><span>Vertical (Arriba/Abajo)</span><strong id="tcg-lbl-fy" class="text-sky-300">${frame.y}%</strong></div>
+                      <input type="range" min="0" max="100" value="${frame.y}"
+                             oninput="TCGForge.setImgFrame('y', this.value)"
+                             class="w-full accent-sky-400 cursor-pointer" />
+                    </label>
+                    <label class="space-y-1">
+                      <div class="flex justify-between text-slate-300"><span>Horizontal (Izq/Der)</span><strong id="tcg-lbl-fx" class="text-sky-300">${frame.x}%</strong></div>
+                      <input type="range" min="0" max="100" value="${frame.x}"
+                             oninput="TCGForge.setImgFrame('x', this.value)"
+                             class="w-full accent-sky-400 cursor-pointer" />
+                    </label>
+                    <label class="space-y-1">
+                      <div class="flex justify-between text-slate-300"><span>Zoom</span><strong id="tcg-lbl-fzoom" class="text-amber-300">${frame.zoom}%</strong></div>
+                      <input type="range" min="60" max="280" value="${frame.zoom}"
+                             oninput="TCGForge.setImgFrame('zoom', this.value)"
+                             class="w-full accent-amber-400 cursor-pointer" />
+                    </label>
+                  </div>
+                </div>
+              ` : ''}
+
               ${d.type === 'mecha' ? `
                 <div class="flex items-center gap-3 pt-1 border-t border-white/10 text-xs">
                   <span class="font-black text-sky-300"><i class="fa-solid fa-robot mr-1"></i>Bono al ser Pilotado:</span>
-                  <label class="text-slate-300">+Atk <input type="number" min="0" max="20" value="${d.pilotBonusAtk ?? 2}" oninput="TCGForge.setField('pilotBonusAtk', Number(this.value))" class="w-12 ml-1 px-1.5 py-0.5 rounded bg-[#090d14] border border-white/15 text-white font-black" /></label>
-                  <label class="text-slate-300">+Vida <input type="number" min="0" max="20" value="${d.pilotBonusHp ?? 2}" oninput="TCGForge.setField('pilotBonusHp', Number(this.value))" class="w-12 ml-1 px-1.5 py-0.5 rounded bg-[#090d14] border border-white/15 text-white font-black" /></label>
+                  <label class="text-slate-300">+Atk <input type="number" min="0" max="20" value="${d.pilotBonusAtk ?? 2}" oninput="TCGForge.setField('pilotBonusAtk', Number(this.value), false)" class="w-12 ml-1 px-1.5 py-0.5 rounded bg-[#090d14] border border-white/15 text-white font-black" /></label>
+                  <label class="text-slate-300">+Vida <input type="number" min="0" max="20" value="${d.pilotBonusHp ?? 2}" oninput="TCGForge.setField('pilotBonusHp', Number(this.value), false)" class="w-12 ml-1 px-1.5 py-0.5 rounded bg-[#090d14] border border-white/15 text-white font-black" /></label>
                 </div>` : ''}
 
-              <!--Las 12 Palabras Clave Oficiales-->
+              <!-- Palabras Clave Oficiales -->
               ${hasStats ? `
                 <div class="pt-1.5 border-t border-white/10 space-y-1.5">
-                  <div class="text-[10px] font-bold uppercase text-slate-400">Palabras Clave Oficiales (12)</div>
+                  <div class="text-[10px] font-bold uppercase text-slate-400">Palabras Clave Oficiales (${S.KEYWORDS.length})</div>
                   <div class="flex flex-wrap gap-1.5">
                     ${S.KEYWORDS.map(kw => {
                       const found = activeKws.find(x => x.id === kw.id);
@@ -528,8 +743,8 @@
                   </div>
                 </div>` : ''}
 
-              <!-- Condición de Level Up (Si estamos en Nv.1, o en Nv.2 cuando existe Nv.3) -->
-              ${isChamp && ((st.editScope === 'lv0') || (st.editScope === 'lv1' && d.levels.length === 3)) ? renderLevelUpEditor(lvObj) : ''}
+              <!-- Condición de Level Up V2 -->
+              ${isChamp && ((st.editScope === 'lv0') || (st.editScope === 'lv1' && d.levels.length === 3)) ? renderLevelUpEditorV2(lvObj, mem) : ''}
             </div>
           ` : ''}
 
@@ -541,13 +756,13 @@
                 ${isChamp && st.editScope === 'cmd' ? 'Habilidad de Commander (Desde la Zona de Mando)' : 'Bloques LEGO de Habilidad'}
               </span>
               <button type="button" onclick="TCGForge.addBlock('${allowedTriggers[0]?.id || 'on_play'}')"
-                      class="h-7 px-3 rounded-lg bg-[#facc15] text-black text-[11px] font-black">
-                + Añadir Bloque LEGO
+                      class="h-7 px-3 rounded-lg bg-[#facc15] text-black text-[11px] font-black whitespace-nowrap">
+                + Añadir Bloque
               </button>
             </div>
 
             ${activeBlocks.length === 0 ? `
-              <p class="text-[11px] text-slate-400 py-2">Sin bloques activos en esta sección. Pulsa <strong>"+ Añadir Bloque LEGO"</strong> para armar un efecto.</p>
+              <p class="text-[11px] text-slate-400 py-2">Sin bloques activos en esta sección. Pulsa <strong>"+ Añadir Bloque"</strong> para armar un efecto.</p>
             ` : activeBlocks.map((b, idx) => renderSingleLegoBlockEditor(b, idx, allowedTriggers, tokensList)).join('')}
           </div>
         </div>
@@ -555,26 +770,74 @@
     `;
   }
 
-  function renderLevelUpEditor(lvObj) {
+  /* --- PANEL DE SUBIDA DE NIVEL V2 (24 PLANTILLAS EN 4 CATEGORÍAS, SIN FORZAR VISTO/GLOBAL) --- */
+  function renderLevelUpEditorV2(lvObj, mem) {
     const S = window.TCGSchema;
     if (!lvObj.levelUpRule) {
-      lvObj.levelUpRule = { scope: 'seen', templateId: 'strikes_dealt', goal: 2, filterTag: '' };
+      lvObj.levelUpRule = { templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false };
     }
     const r = lvObj.levelUpRule;
+    const tpl = S.byId(S.LEVEL_UP_TEMPLATES, r.templateId) || S.LEVEL_UP_TEMPLATES[0];
+    const quickTags = [...mem.codexTags, ...mem.franchises].slice(0, 14);
+
     return `
       <div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/30 space-y-2">
-        <div class="text-[10.5px] font-black text-amber-300">▲ Condición para Subir al Siguiente Nivel (12 Plantillas)</div>
-        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
-          <select onchange="TCGForge.setLvRule('scope', this.value)" class="h-8 px-2 rounded-lg bg-[#090d14] border border-white/15 text-[11px] font-bold text-white">
-            <option value="seen" ${r.scope === 'seen' ? 'selected' : ''}>En Mesa ("He visto...")</option>
-            <option value="global" ${r.scope === 'global' ? 'selected' : ''}>Global ("Has...")</option>
-          </select>
-          <select onchange="TCGForge.setLvRule('templateId', this.value)" class="sm:col-span-2 h-8 px-2 rounded-lg bg-[#090d14] border border-white/15 text-[11px] font-bold text-white">
-            ${S.LEVEL_UP_TEMPLATES.map(t => `<option value="${t.id}" ${r.templateId === t.id ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
-          </select>
-          <input type="number" min="1" max="99" value="${r.goal || 2}" oninput="TCGForge.setLvRule('goal', Number(this.value))"
-                 placeholder="Meta X" class="h-8 px-2.5 rounded-lg bg-[#090d14] border border-white/15 text-xs font-black text-amber-300" />
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <span class="text-[10.5px] font-black text-amber-300">▲ Condición para Subir al Siguiente Nivel</span>
+          <span class="text-[10px] text-amber-100/80 italic">${esc(S.formatLevelUpText(r))}</span>
         </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+          <div class="${tpl.usesGoal ? 'sm:col-span-9' : 'sm:col-span-12'}">
+            <select onchange="TCGForge.changeLvTemplate(this.value)"
+                    class="w-full h-8 px-2.5 rounded-lg bg-[#090d14] border border-white/15 text-[11px] font-bold text-white">
+              ${S.LEVEL_UP_GROUPS.map(grp => `
+                <optgroup label="${esc(grp.label)}">
+                  ${S.LEVEL_UP_TEMPLATES.filter(t => t.group === grp.id).map(t => `
+                    <option value="${t.id}" ${r.templateId === t.id ? 'selected' : ''}>${esc(t.label)}</option>
+                  `).join('')}
+                </optgroup>
+              `).join('')}
+            </select>
+          </div>
+
+          ${tpl.usesGoal ? `
+            <div class="sm:col-span-3 flex items-center gap-1.5 bg-[#090d14] px-2.5 h-8 rounded-lg border border-amber-400/35">
+              <span class="text-[10px] font-bold text-slate-400 whitespace-nowrap">${esc(tpl.goalLabel || 'Meta X')}:</span>
+              <input type="number" min="1" max="99" value="${r.goal || tpl.defaultGoal}"
+                     oninput="TCGForge.setLvRule('goal', Number(this.value), false)"
+                     class="w-full bg-transparent text-right text-xs font-black text-amber-300 focus:outline-none" />
+            </div>
+          ` : ''}
+        </div>
+
+        ${tpl.usesTag ? `
+          <div class="space-y-1 pt-1">
+            <input id="tcg-inp-lvtag" type="text" value="${esc(r.filterTag || '')}"
+                   placeholder="${tpl.reqTag ? 'Nombre o Etiqueta clave requerida (ej: Hamon, Zaku, Zeppeli)...' : 'Filtro opcional de Etiqueta o Franquicia (dejar vacío = cualquiera)...'}"
+                   oninput="TCGForge.setLvRule('filterTag', this.value, false)"
+                   class="w-full h-8 px-2.5 rounded-lg bg-[#090d14] border border-white/15 text-xs text-white focus:outline-none" />
+            ${quickTags.length ? `
+              <div class="flex flex-wrap items-center gap-1">
+                <span class="text-[9.5px] text-slate-400">Chips rápidos:</span>
+                ${quickTags.map(tg => `
+                  <button type="button" data-val="${esc(tg)}" onclick="TCGForge.pickLvFilterTag(this.dataset.val)"
+                          class="px-2 py-0.5 rounded bg-black/40 border border-white/10 text-[9.5px] font-bold text-amber-200 hover:border-amber-300">
+                    ${esc(tg)}
+                  </button>
+                `).join('')}
+              </div>` : ''}
+          </div>
+        ` : ''}
+
+        ${tpl.canReset ? `
+          <label class="inline-flex items-center gap-2 text-[10.5px] text-slate-300 cursor-pointer pt-0.5">
+            <input type="checkbox" ${r.resetOnDeath ? 'checked' : ''}
+                   onchange="TCGForge.setLvRule('resetOnDeath', this.checked, true)"
+                   class="rounded accent-amber-400" />
+            <span>Exigir que sobreviva en mesa (reiniciar contador si muere)</span>
+          </label>
+        ` : ''}
       </div>
     `;
   }
@@ -610,13 +873,12 @@
           </select>
         </div>
 
-        <!-- Parámetros dinámicos según el Disparador y la Acción -->
         <div class="flex flex-wrap items-center gap-2 text-[11px]">
-          ${trig?.usesManaCost ? `<label class="text-slate-300">Maná ⚡ <input type="number" min="0" max="10" value="${b.manaCost || 0}" oninput="TCGForge.setBlockProp(${idx},'manaCost',Number(this.value))" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
-          ${trig?.usesCooldown ? `<label class="text-slate-300">Cooldown <input type="number" min="1" max="6" value="${b.cooldown || 1}" oninput="TCGForge.setBlockProp(${idx},'cooldown',Number(this.value))" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
-          ${p.includes('amount') ? `<label class="text-slate-300">Valor X <input type="number" min="1" max="30" value="${b.amount ?? 2}" oninput="TCGForge.setBlockProp(${idx},'amount',Number(this.value))" class="w-14 px-1.5 py-0.5 rounded bg-[#141c28] text-amber-300 font-black" /></label>` : ''}
-          ${p.includes('atkMod') ? `<label class="text-slate-300">+Atk <input type="number" min="-10" max="20" value="${b.atkMod ?? 1}" oninput="TCGForge.setBlockProp(${idx},'atkMod',Number(this.value))" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
-          ${p.includes('hpMod')  ? `<label class="text-slate-300">+Vida <input type="number" min="-10" max="20" value="${b.hpMod ?? 1}" oninput="TCGForge.setBlockProp(${idx},'hpMod',Number(this.value))" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
+          ${trig?.usesManaCost ? `<label class="text-slate-300">Maná ⚡ <input type="number" min="0" max="10" value="${b.manaCost || 0}" oninput="TCGForge.setBlockProp(${idx},'manaCost',Number(this.value),false)" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
+          ${trig?.usesCooldown ? `<label class="text-slate-300">Cooldown <input type="number" min="1" max="6" value="${b.cooldown || 1}" oninput="TCGForge.setBlockProp(${idx},'cooldown',Number(this.value),false)" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
+          ${p.includes('amount') ? `<label class="text-slate-300">Valor X <input type="number" min="1" max="30" value="${b.amount ?? 2}" oninput="TCGForge.setBlockProp(${idx},'amount',Number(this.value),false)" class="w-14 px-1.5 py-0.5 rounded bg-[#141c28] text-amber-300 font-black" /></label>` : ''}
+          ${p.includes('atkMod') ? `<label class="text-slate-300">+Atk <input type="number" min="-10" max="20" value="${b.atkMod ?? 1}" oninput="TCGForge.setBlockProp(${idx},'atkMod',Number(this.value),false)" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
+          ${p.includes('hpMod')  ? `<label class="text-slate-300">+Vida <input type="number" min="-10" max="20" value="${b.hpMod ?? 1}" oninput="TCGForge.setBlockProp(${idx},'hpMod',Number(this.value),false)" class="w-12 px-1.5 py-0.5 rounded bg-[#141c28] text-white font-black" /></label>` : ''}
           ${p.includes('keywordId') ? `
             <select onchange="TCGForge.setBlockProp(${idx},'keywordId',this.value)" class="h-7 px-2 rounded bg-[#141c28] text-white">
               ${S.KEYWORDS.map(k => `<option value="${k.id}" ${b.keywordId === k.id ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}
@@ -643,7 +905,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 4. PACK DE PRUEBA RÁPIDA Y API PÚBLICA
+   * 5. PACK DE PRUEBA RÁPIDA (ACTUALIZADO AL ESQUEMA V2)
    * ------------------------------------------------------------------------ */
   function buildStarterCards() {
     const S = window.TCGSchema;
@@ -652,30 +914,40 @@
       Object.assign(c, { name, color, cost, atk, hp, keywords: kws.map(id => ({ id, value: 1 })), blocks: [], ...extra });
       if (blkSpec) c.blocks.push(Object.assign(S.createLegoBlock(blkSpec[0]), { action: blkSpec[1], target: blkSpec[2], amount: blkSpec[3] ?? 2 }));
       if (type === 'champion') {
-        c.levels[0] = Object.assign(S.createChampLevel(1, name, ''), { atk, hp, keywords: c.keywords, blocks: c.blocks, levelUpRule: { scope: 'seen', templateId: 'strikes_dealt', goal: 2, filterTag: '' } });
-        c.levels[1] = Object.assign(S.createChampLevel(2, `${name} (Despertar)`, ''), { atk: atk + 2, hp: hp + 2, keywords: [...c.keywords, { id: 'double_attack', value: 1 }], blocks: [Object.assign(S.createLegoBlock('on_attack'), { action: 'stun', target: 'strongest_enemy' })] });
+        c.levels[0] = Object.assign(S.createChampLevel(1, name, ''), {
+          atk, hp, keywords: c.keywords, blocks: c.blocks,
+          levelUpRule: { templateId: extra.lvTpl || 'strikes_dealt', goal: extra.lvGoal || 2, filterTag: '', resetOnDeath: false }
+        });
+        c.levels[1] = Object.assign(S.createChampLevel(2, `${name} (Despertar)`, ''), {
+          atk: atk + 2, hp: hp + 2,
+          keywords: [...c.keywords, { id: 'double_attack', value: 1 }],
+          blocks: [Object.assign(S.createLegoBlock('on_attack'), { action: 'stun', target: 'strongest_enemy' })]
+        });
         c.commanderBlocks = [Object.assign(S.createLegoBlock('cmd_round'), { action: 'gain_spell_mana', target: 'ally_nexus', amount: 1 })];
       }
       return c;
     };
 
     return [
-      mk('champion',  'Señor de la Noche',   'black',  4, 4, 4, ['regen'],          ['on_kill', 'drain', 'enemy_nexus', 2], { franchiseName: 'Crossover', codexTags: ['Vampiros'] }),
-      mk('champion',  'Coloso Atómico',      'green',  7, 7, 8, ['amphibious','overwhelm'], ['on_attack', 'burn', 'all_enemies', 2], { franchiseName: 'Kaiju', codexTags: ['Kaijus'] }),
-      mk('unit',      'Espadachín Veloz',    'yellow', 2, 3, 2, ['quick_attack'],   ['on_play', 'buff_stats', 'self', 1]),
-      mk('unit',      'Centinela Pesado',    'white',  3, 2, 5, ['guard','armor'],  null),
-      mk('unit',      'Caza Estelar',        'blue',   3, 3, 2, ['flying'],         ['on_play', 'draw_cards', 'player_hand', 1]),
-      mk('mecha',     'Unidad Blindada Z-II','neutral',4, 3, 4, ['armor'],          ['on_pilot', 'grant_keyword', 'self', 1], { pilotBonusAtk: 2, pilotBonusHp: 2, codexTags: ['Mechas'] }),
-      mk('equipment', 'Hoja de Plasma',      'red',    2, 2, 1, ['piercing'],       null),
-      mk('spell',     'Impacto Carmesí',     'red',    2, 0, 0, [],                 ['spell_resolve', 'deal_damage', 'chosen_enemy', 3], { spellSpeed: 'fast' }),
-      mk('spell',     'Pulso Temporal',      'purple', 3, 0, 0, [],                 ['spell_resolve', 'stun', 'lane_enemies', 1], { spellSpeed: 'burst' }),
-      mk('terrain',   'Callejón Nocturno',   'black',  2, 0, 0, [],                 ['aura_lane', 'drain', 'enemy_nexus', 1]),
-      mk('emergency', 'Escudo Inversor',     'blue',   0, 0, 0, [],                 ['spell_resolve', 'stun', 'strongest_enemy', 1]),
-      mk('emergency', 'Sobrecarga Vital',    'green',  0, 0, 0, [],                 ['spell_resolve', 'heal', 'ally_nexus', 5]),
-      mk('emergency', 'Descarga de Emergencia','red',  0, 0, 0, [],                 ['spell_resolve', 'deal_damage', 'all_enemies', 2])
+      mk('champion',  'Señor de la Noche',     'black',   4, 4, 4, ['regen'],                   ['on_kill', 'drain', 'enemy_nexus', 2], { lvTpl: 'direct_kills', lvGoal: 2 }),
+      mk('champion',  'Coloso Atómico',        'green',   7, 7, 8, ['amphibious', 'overwhelm'], ['on_attack', 'burn', 'all_enemies', 2], { lvTpl: 'damage_dealt', lvGoal: 12 }),
+      mk('unit',      'Espadachín Veloz',      'yellow',  2, 3, 2, ['quick_attack'],            ['on_play', 'buff_stats', 'self', 1]),
+      mk('unit',      'Centinela Pesado',      'white',   3, 2, 5, ['guard', 'armor'],          null),
+      mk('unit',      'Caza Estelar',          'blue',    3, 3, 2, ['flying'],                  ['on_play', 'draw_cards', 'player_hand', 1]),
+      mk('mecha',     'Unidad Blindada Z-II',  'neutral', 4, 3, 4, ['armor'],                   ['on_pilot', 'grant_keyword', 'self', 1], { pilotBonusAtk: 2, pilotBonusHp: 2 }),
+      mk('equipment', 'Hoja de Plasma',        'red',     2, 2, 1, ['piercing'],                null),
+      mk('spell',     'Impacto Carmesí',       'red',     2, 0, 0, [],                          ['spell_resolve', 'deal_damage', 'chosen_enemy', 3], { spellSpeed: 'fast' }),
+      mk('spell',     'Pulso Temporal',        'purple',  3, 0, 0, [],                          ['spell_resolve', 'stun', 'lane_enemies', 1], { spellSpeed: 'burst' }),
+      mk('terrain',   'Callejón Nocturno',     'black',   2, 0, 0, [],                          ['aura_lane', 'drain', 'enemy_nexus', 1]),
+      mk('emergency', 'Escudo Inversor',       'blue',    0, 0, 0, [],                          ['spell_resolve', 'stun', 'strongest_enemy', 1]),
+      mk('emergency', 'Sobrecarga Vital',      'green',   0, 0, 0, [],                          ['spell_resolve', 'heal', 'ally_nexus', 5]),
+      mk('emergency', 'Descarga de Emergencia','red',     0, 0, 0, [],                          ['spell_resolve', 'deal_damage', 'all_enemies', 2])
     ];
   }
 
+  /* ------------------------------------------------------------------------
+   * 6. API PÚBLICA DE LA FORJA V2
+   * ------------------------------------------------------------------------ */
   window.TCGCardView = { render: renderCardHTML };
 
   window.TCGForge = {
@@ -698,6 +970,7 @@
       renderForge();
     },
 
+    /* Jala SOLO nombre y retrato de MediaVault; Franquicia y Códice quedan limpios para el TCG */
     startFromVault(catKey, itemId, cardType) {
       const cat = window.TCGBridge.getCatalog();
       const src = (cat[catKey] || []).find(x => x.id === itemId);
@@ -706,9 +979,9 @@
       d.name = src.name || '';
       d.image = src.avatar || src.image || '';
       d.vaultRef = { kind: catKey, id: src.id };
-      d.franchiseId = src.franchises?.[0]?.id || '';
-      d.franchiseName = src.franchises?.[0]?.name || '';
-      d.codexTags = (src.codexTags || []).map(t => t.name);
+      d.franchiseId = '';
+      d.franchiseName = '';
+      d.codexTags = [];
 
       if (cardType === 'champion') {
         d.levels[0].name = src.name;
@@ -729,14 +1002,17 @@
       next.id = prev.id;
       next.name = prev.name;
       next.image = prev.image;
+      next.imgFrame = window.TCGSchema.normalizeImgFrame(prev.imgFrame);
       next.color = prev.color;
       next.franchiseName = prev.franchiseName;
       next.codexTags = prev.codexTags;
       if (newType === 'champion') {
         next.levels[0].name = prev.name;
         next.levels[0].image = prev.image;
+        next.levels[0].imgFrame = window.TCGSchema.normalizeImgFrame(prev.imgFrame);
         next.levels[1].name = prev.name ? `${prev.name} (Nv.2)` : '';
         next.levels[1].image = prev.image;
+        next.levels[1].imgFrame = window.TCGSchema.normalizeImgFrame(prev.imgFrame);
       }
       st.draft = next;
       st.editScope = 'lv0';
@@ -748,8 +1024,10 @@
       const d = ensureDraft();
       if (d.type !== 'champion') return;
       if (on && d.levels.length < 3) {
-        d.levels[1].levelUpRule = { scope: 'seen', templateId: 'damage_dealt', goal: 12, filterTag: '' };
-        d.levels.push(window.TCGSchema.createChampLevel(3, `${d.name || 'Campeón'} (Nv.3)`, d.image));
+        d.levels[1].levelUpRule = { templateId: 'damage_dealt', goal: 12, filterTag: '', resetOnDeath: false };
+        const lv3 = window.TCGSchema.createChampLevel(3, `${d.name || 'Campeón'} (Nv.3)`, d.image);
+        lv3.imgFrame = window.TCGSchema.normalizeImgFrame(d.levels[1].imgFrame);
+        d.levels.push(lv3);
         st.editScope = 'lv2';
       } else if (!on && d.levels.length === 3) {
         d.levels.pop();
@@ -759,45 +1037,170 @@
       renderForge();
     },
 
-    setField(k, v) { ensureDraft()[k] = v; renderForge(); },
-    setCodexTags(raw) {
-      ensureDraft().codexTags = String(raw || '').split(',').map(s => s.trim()).filter(Boolean);
+    setField(k, v, fullRender = true) {
+      ensureDraft()[k] = v;
+      if (fullRender) renderForge();
+      else refreshLivePreview();
     },
-    setTargetField(k, v) {
+
+    setTargetField(k, v, fullRender = true) {
       const d = ensureDraft();
-      const target = d.type === 'champion' ? getActiveChampLevel(d) : d;
+      const target = getActiveTargetObj(d);
       target[k] = v;
+      syncTopChampionFields(d);
+      if (fullRender) renderForge();
+      else refreshLivePreview();
+    },
+
+    /* Controles de Encuadre Manual sin romper el arrastre táctil */
+    setImgFrame(prop, rawVal) {
+      const S = window.TCGSchema;
+      const d = ensureDraft();
+      const target = getActiveTargetObj(d);
+      target.imgFrame = S.normalizeImgFrame(Object.assign({}, target.imgFrame, { [prop]: Number(rawVal) }));
+      syncTopChampionFields(d);
+
+      const lblId = prop === 'x' ? 'tcg-lbl-fx' : prop === 'y' ? 'tcg-lbl-fy' : 'tcg-lbl-fzoom';
+      const lbl = document.getElementById(lblId);
+      if (lbl) lbl.textContent = `${target.imgFrame[prop]}%`;
+      refreshLivePreview();
+    },
+
+    setImgFit(fitMode) {
+      const d = ensureDraft();
+      const target = getActiveTargetObj(d);
+      target.imgFrame = window.TCGSchema.normalizeImgFrame(Object.assign({}, target.imgFrame, { fit: fitMode }));
       syncTopChampionFields(d);
       renderForge();
     },
+
+    resetImgFrame() {
+      const d = ensureDraft();
+      const target = getActiveTargetObj(d);
+      target.imgFrame = window.TCGSchema.createImgFrame();
+      syncTopChampionFields(d);
+      renderForge();
+    },
+
+    /* Controles de Franquicia y Códices con Memoria */
+    setFranchiseInput(val) {
+      ensureDraft().franchiseName = String(val || '').trim();
+      refreshLivePreview();
+    },
+
+    pickFranchiseChip(val) {
+      const d = ensureDraft();
+      const same = window.TCGSchema.normKey(d.franchiseName) === window.TCGSchema.normKey(val);
+      d.franchiseName = same ? '' : val;
+      renderForge();
+    },
+
+    async saveCurrentFranchiseChip() {
+      const d = ensureDraft();
+      if (!d.franchiseName) return;
+      rememberCardTags(d);
+      await window.TCGBridge.saveState();
+      renderForge();
+    },
+
+    setCodexInput(raw) {
+      ensureDraft().codexTags = String(raw || '').split(',').map(s => s.trim()).filter(Boolean);
+      refreshLivePreview();
+    },
+
+    toggleCodexChip(tag) {
+      const S = window.TCGSchema;
+      const d = ensureDraft();
+      if (!Array.isArray(d.codexTags)) d.codexTags = [];
+      const idx = d.codexTags.findIndex(x => S.normKey(x) === S.normKey(tag));
+      if (idx > -1) d.codexTags.splice(idx, 1);
+      else d.codexTags.push(tag);
+      renderForge();
+    },
+
+    async saveCurrentCodexChips() {
+      const d = ensureDraft();
+      if (!d.codexTags?.length) return;
+      rememberCardTags(d);
+      await window.TCGBridge.saveState();
+      renderForge();
+    },
+
+    toggleChipDeleteMode() {
+      st.deleteChipMode = !st.deleteChipMode;
+      renderForge();
+    },
+
+    async deleteMemoryChip(kind, val) {
+      const S = window.TCGSchema;
+      const mem = ensureTagMemory();
+      const k = S.normKey(val);
+      mem[kind] = (mem[kind] || []).filter(x => S.normKey(x) !== k);
+      await window.TCGBridge.saveState();
+      renderForge();
+    },
+
     async uploadArt(input) {
       const f = input?.files?.[0];
       if (!f) return;
       const dataUrl = await compressImg(f);
-      this.setTargetField('image', dataUrl);
+      const d = ensureDraft();
+      const target = getActiveTargetObj(d);
+      target.image = dataUrl;
+      target.imgFrame = window.TCGSchema.normalizeImgFrame(target.imgFrame);
+      syncTopChampionFields(d);
+      renderForge();
     },
 
     toggleKeyword(kwId) {
-      const d = ensureDraft();
-      const target = d.type === 'champion' ? getActiveChampLevel(d) : d;
+      const target = getActiveTargetObj(ensureDraft());
       if (!Array.isArray(target.keywords)) target.keywords = [];
       const i = target.keywords.findIndex(k => k.id === kwId);
       if (i > -1) target.keywords.splice(i, 1);
       else target.keywords.push({ id: kwId, value: 1 });
       renderForge();
     },
+
     setKeywordVal(kwId, val) {
-      const d = ensureDraft();
-      const target = d.type === 'champion' ? getActiveChampLevel(d) : d;
+      const target = getActiveTargetObj(ensureDraft());
       const found = (target.keywords || []).find(k => k.id === kwId);
-      if (found) { found.value = Math.max(1, val || 1); renderForge(); }
+      if (found) {
+        found.value = Math.max(1, val || 1);
+        refreshLivePreview();
+      }
     },
 
-    setLvRule(k, v) {
+    /* Controles de Level Up V2 */
+    changeLvTemplate(tplId) {
+      const S = window.TCGSchema;
       const lv = getActiveChampLevel(ensureDraft());
-      if (lv?.levelUpRule) { lv.levelUpRule[k] = v; renderForge(); }
+      if (!lv) return;
+      const tpl = S.byId(S.LEVEL_UP_TEMPLATES, tplId) || S.LEVEL_UP_TEMPLATES[0];
+      lv.levelUpRule = {
+        templateId: tpl.id,
+        goal: tpl.defaultGoal || 1,
+        filterTag: lv.levelUpRule?.filterTag || '',
+        resetOnDeath: false
+      };
+      renderForge();
     },
 
+    setLvRule(k, v, fullRender = false) {
+      const lv = getActiveChampLevel(ensureDraft());
+      if (!lv?.levelUpRule) return;
+      lv.levelUpRule[k] = v;
+      if (fullRender) renderForge();
+      else refreshLivePreview();
+    },
+
+    pickLvFilterTag(tag) {
+      const lv = getActiveChampLevel(ensureDraft());
+      if (!lv?.levelUpRule) return;
+      lv.levelUpRule.filterTag = tag;
+      renderForge();
+    },
+
+    /* Controles de Bloques LEGO */
     addBlock(trigId) {
       getActiveBlocksArray(ensureDraft()).push(window.TCGSchema.createLegoBlock(trigId));
       renderForge();
@@ -806,15 +1209,22 @@
       getActiveBlocksArray(ensureDraft()).splice(idx, 1);
       renderForge();
     },
-    setBlockProp(idx, k, v) {
+    setBlockProp(idx, k, v, fullRender = true) {
       const arr = getActiveBlocksArray(ensureDraft());
-      if (arr[idx]) { arr[idx][k] = v; renderForge(); }
+      if (!arr[idx]) return;
+      arr[idx][k] = v;
+      if (fullRender) renderForge();
+      else refreshLivePreview();
     },
 
     async saveDraft() {
       const d = ensureDraft();
       syncTopChampionFields(d);
-      if (!d.name || !d.name.trim()) { alert('Escribe un nombre para la carta antes de guardar.'); return; }
+      if (!d.name || !d.name.trim()) {
+        alert('Escribe un nombre para la carta antes de guardar.');
+        return;
+      }
+      rememberCardTags(d);
       const cards = (window.TCGBridge.getState().cards || []).slice();
       const idx = cards.findIndex(c => c.id === d.id);
       const clean = JSON.parse(JSON.stringify(d));
@@ -828,7 +1238,7 @@
     editCard(cardId) {
       const found = (window.TCGBridge.getState().cards || []).find(c => c.id === cardId);
       if (!found) return;
-      st.draft = JSON.parse(JSON.stringify(found));
+      st.draft = normalizeCardForEdit(found);
       st.editScope = 'lv0';
       st.subTab = 'editor';
       renderForge();
@@ -837,7 +1247,7 @@
     async duplicateCard(cardId) {
       const found = (window.TCGBridge.getState().cards || []).find(c => c.id === cardId);
       if (!found) return;
-      const copy = JSON.parse(JSON.stringify(found));
+      const copy = normalizeCardForEdit(found);
       copy.id = uid('crd');
       copy.name = `${copy.name} (Copia)`;
       if (copy.type === 'champion' && copy.levels?.[0]) copy.levels[0].name = copy.name;
@@ -862,7 +1272,7 @@
     }
   };
 
-  /* Enganche automático con TCGApp.switchView sin ensuciar index.html */
+  /* Enganche limpio con TCGApp.switchView */
   document.addEventListener('DOMContentLoaded', () => {
     if (window.TCGApp && !window.TCGApp._forgeHooked) {
       window.TCGApp._forgeHooked = true;
