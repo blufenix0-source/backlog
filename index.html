@@ -25076,6 +25076,1519 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- MÓDULO 3: REWORK INTEGRAL DE FRANQUICIAS — HUB MULTIMEDIA + BÓVEDA    -->
+<!--           (DOBLE ORDENAMIENTO · CANON · CORTES · REJUGABILIDAD)       -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> Mód.2 -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. CONSTANTES DE TAXONOMÍA DE FRANQUICIAS Y ESTADO EN MEMORIA
+   * ------------------------------------------------------------------------ */
+  const CANON_TAGS = [
+    { id: 'main',      label: 'Canon Principal',        color: '#00e054' },
+    { id: 'spinoff',   label: 'Spin-off / Secundario',  color: '#40bcf4' },
+    { id: 'alt',       label: 'Universo / Línea Alterna', color: '#c084fc' },
+    { id: 'crossover', label: 'Crossover Oficial',      color: '#feca57' },
+    { id: 'noncanon',  label: 'No Canon / Relleno',     color: '#94a3b8' }
+  ];
+
+  const EDITION_RULES = [
+    { id: 'standard',   label: 'Entrega Estándar / Base + DLC Integrado', color: '#00e054' },
+    { id: 'separate',   label: 'Experiencia Separada (Rejugable aparte)', color: '#40bcf4' },
+    { id: 'redundant',  label: 'Omitida / Port Redundante (No penaliza %)', color: '#64748b' }
+  ];
+
+  const REPLAY_REASONS = [
+    'Cambios Mecánicos',
+    'Jefes / Balance / Dificultad',
+    'Salto Gráfico / Remake',
+    'Nueva Ruta / Contenido Historia',
+    'Traducción / Idioma Original'
+  ];
+
+  const FR_STATUS = [
+    { id: 'up_to_date', label: 'Al día',        color: '#00e054' },
+    { id: 'active',     label: 'En curso',      color: '#40bcf4' },
+    { id: 'paused',     label: 'En pausa',      color: '#feca57' },
+    { id: 'completed',  label: 'Cerrada 100%',  color: '#c084fc' },
+    { id: 'backlog',    label: 'Por empezar',   color: '#94a3b8' }
+  ];
+
+  const stFR = {
+    activeFranchiseId: null,   // null = cuadrícula de franquicias | id = Hub abierto
+    hubTab: 'timeline',        // 'timeline' | 'characters' | 'armaments' | 'systems' | 'organizations'
+    sortMode: 'release',       // 'release' (Lanzamiento estricto) | 'chrono' (Cronología interna)
+    branchFilter: 'all',
+    canonFilter: 'all',
+    searchGrid: '',
+    statusFilterGrid: 'all',
+    modal: null                // Modales propios del Hub
+  };
+
+  /* ------------------------------------------------------------------------
+   * 2. ACCESO SEGURO A DATOS Y MIGRACIÓN NO DESTRUCTIVA DE FRANQUICIAS
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function getVault() {
+    return getAppState()?.settings?.charVault || null;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function fileToCompressedDataURL(file, maxSide = 820, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Error leyendo imagen'));
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Imagen inválida'));
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/webp', quality));
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function getShelfItems() {
+    const app = getAppState();
+    return Array.isArray(app?.items) ? app.items : [];
+  }
+
+  function getWorkById(id) {
+    return id ? (getShelfItems().find(w => w.id === id) || null) : null;
+  }
+
+  function isWorkCompleted(work) {
+    if (!work) return false;
+    const st = String(work.status || work.state || '').toLowerCase();
+    if (['completed', 'completado', 'terminado', 'jugado', 'visto', 'leido', 'leído', 'finished', 'done', 'mastered'].includes(st)) {
+      return true;
+    }
+    return Number(work.rating || work.score || 0) > 0;
+  }
+
+  function normalizeEntry(raw, idx = 0) {
+    const itemId = typeof raw === 'string' ? raw : (raw?.itemId || raw?.id || '');
+    const w = getWorkById(itemId);
+    return {
+      entryId: raw?.entryId || uid('fre'),
+      itemId,
+      releaseDate: raw?.releaseDate || (w?.gotyYear ? `${w.gotyYear}` : ''),
+      releaseOrder: typeof raw?.releaseOrder === 'number' ? raw.releaseOrder : idx + 1,
+      chronoOrder: typeof raw?.chronoOrder === 'number' ? raw.chronoOrder : idx + 1,
+      branch: raw?.branch || '',
+      canonStatus: raw?.canonStatus || 'main',
+      editionRule: raw?.editionRule || 'standard',
+      replayReasons: Array.isArray(raw?.replayReasons) ? raw.replayReasons : [],
+      segmentRange: raw?.segmentRange || '',        // Ej: "Tomos 1-8" o "Eps 1-12"
+      bridgeNote: raw?.bridgeNote || '',            // Ej: "Final Canónico: Ruta B / Ver OVA después"
+      platformNote: raw?.platformNote || '',        // Ej: "Steam / Cemu / Citra / PS2"
+      manualDone: !!raw?.manualDone
+    };
+  }
+
+  function ensureFranchiseHubStore() {
+    const app = getAppState();
+    if (!app) return null;
+    if (!app.settings) app.settings = {};
+
+    if (!app.settings.franchiseHubV3 || typeof app.settings.franchiseHubV3 !== 'object') {
+      app.settings.franchiseHubV3 = { migrated: false, list: [] };
+    }
+    const store = app.settings.franchiseHubV3;
+    if (!Array.isArray(store.list)) store.list = [];
+
+    // Migración automática desde appState.franchises, settings.franchises o campo franchise/saga de obras
+    if (!store.migrated) {
+      store.migrated = true;
+      const legacyArr = Array.isArray(app.franchises)
+        ? app.franchises
+        : (Array.isArray(app.settings.franchises) ? app.settings.franchises : []);
+
+      const byName = new Map();
+
+      legacyArr.forEach(old => {
+        if (!old || typeof old !== 'object') return;
+        const name = (old.name || old.title || '').trim();
+        if (!name) return;
+        const rawEntries = Array.isArray(old.entries)
+          ? old.entries
+          : (Array.isArray(old.itemIds) ? old.itemIds : (Array.isArray(old.items) ? old.items : []));
+
+        const frObj = {
+          id: old.id || uid('frn'),
+          name,
+          subtitle: old.subtitle || old.originalName || '',
+          cover: old.cover || old.image || old.banner || '',
+          status: old.status || 'active',
+          notes: old.notes || old.description || '',
+          entries: rawEntries.map((e, i) => normalizeEntry(e, i)).filter(e => !!getWorkById(e.itemId)),
+          vaultLinks: {
+            characterIds: Array.isArray(old.vaultLinks?.characterIds) ? old.vaultLinks.characterIds : [],
+            unitIds:      Array.isArray(old.vaultLinks?.unitIds)      ? old.vaultLinks.unitIds      : [],
+            gearIds:      Array.isArray(old.vaultLinks?.gearIds)      ? old.vaultLinks.gearIds      : [],
+            systemIds:    Array.isArray(old.vaultLinks?.systemIds)    ? old.vaultLinks.systemIds    : [],
+            orgIds:       Array.isArray(old.vaultLinks?.orgIds)       ? old.vaultLinks.orgIds       : []
+          },
+          createdAt: old.createdAt || Date.now()
+        };
+        store.list.push(frObj);
+        byName.set(name.toLowerCase(), frObj);
+      });
+
+      // Escanear obras en estantería que tengan propiedad franchise / saga / franchiseId
+      getShelfItems().forEach(w => {
+        const fId = w.franchiseId || '';
+        const fName = (w.franchise || w.saga || '').trim();
+        let target = fId ? store.list.find(f => f.id === fId) : null;
+        if (!target && fName) target = byName.get(fName.toLowerCase()) || null;
+
+        if (!target && fName) {
+          target = {
+            id: uid('frn'),
+            name: fName,
+            subtitle: '',
+            cover: w.coverData || w.cover || w.image || '',
+            status: 'active',
+            notes: '',
+            entries: [],
+            vaultLinks: { characterIds: [], unitIds: [], gearIds: [], systemIds: [], orgIds: [] },
+            createdAt: Date.now()
+          };
+          store.list.push(target);
+          byName.set(fName.toLowerCase(), target);
+        }
+
+        if (target && !target.entries.some(e => e.itemId === w.id)) {
+          target.entries.push(normalizeEntry(w.id, target.entries.length));
+        }
+      });
+    }
+
+    // Mantener app.franchises sincronizado para que el Importador de Tier Lists (Módulo 2) lea todo en vivo
+    const mirror = store.list.map(f => ({
+      id: f.id,
+      name: f.name,
+      title: f.name,
+      itemIds: (f.entries || []).map(e => e.itemId).filter(Boolean)
+    }));
+    app.franchises = mirror;
+    app.settings.franchises = mirror;
+
+    return store;
+  }
+
+  function getFranchiseById(id) {
+    const store = ensureFranchiseHubStore();
+    return (store && id) ? (store.list.find(f => f.id === id) || null) : null;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. RESOLUCIÓN AUTOMÁTICA + MANUAL DE ELEMENTOS DE BÓVEDA POR FRANQUICIA
+   * ------------------------------------------------------------------------ */
+  function computeFranchiseStats(fr) {
+    const validEntries = (fr.entries || []).filter(e => !!getWorkById(e.itemId));
+    const countable = validEntries.filter(e => e.editionRule !== 'redundant');
+    const omittedCount = validEntries.length - countable.length;
+
+    let completedCount = 0;
+    const ratings = [];
+    let nextEntry = null;
+
+    const sortedRelease = countable.slice().sort((a, b) => (a.releaseOrder || 0) - (b.releaseOrder || 0));
+    sortedRelease.forEach(e => {
+      const w = getWorkById(e.itemId);
+      const done = e.manualDone || isWorkCompleted(w);
+      if (done) completedCount++;
+      else if (!nextEntry) nextEntry = { entry: e, work: w };
+
+      const r = Number(w?.rating || w?.score || 0);
+      if (r > 0) ratings.push(r);
+    });
+
+    if (!fr.cover && validEntries.length > 0) {
+      const firstW = getWorkById(validEntries[0].itemId);
+      fr._autoCover = firstW?.coverData || firstW?.cover || firstW?.image || '';
+    }
+
+    const pct = countable.length > 0 ? Math.round((completedCount / countable.length) * 100) : 0;
+    const avg = ratings.length > 0 ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1) : '—';
+
+    return {
+      totalAll: validEntries.length,
+      totalCountable: countable.length,
+      completedCount,
+      omittedCount,
+      pct,
+      avg,
+      nextEntry
+    };
+  }
+
+  /* Cruza las obras de la franquicia con Personajes, Armamento, Sistemas y Organizaciones de Bóveda */
+  function resolveFranchiseVaultAssets(fr) {
+    const vault = getVault();
+    if (!vault || !fr) {
+      return { characters: [], units: [], gears: [], systems: [], organizations: [] };
+    }
+    if (!fr.vaultLinks) {
+      fr.vaultLinks = { characterIds: [], unitIds: [], gearIds: [], systemIds: [], orgIds: [] };
+    }
+
+    const workIdSet = new Set((fr.entries || []).map(e => e.itemId).filter(Boolean));
+    const manualChars = new Set(fr.vaultLinks.characterIds || []);
+    const manualUnits = new Set(fr.vaultLinks.unitIds || []);
+    const manualGears = new Set(fr.vaultLinks.gearIds || []);
+    const manualSys   = new Set(fr.vaultLinks.systemIds || []);
+    const manualOrgs  = new Set(fr.vaultLinks.orgIds || []);
+
+    const masterMatchesWorks = (m) => (m.versions || []).some(v => {
+      if (v.sourceItemId && workIdSet.has(v.sourceItemId)) return true;
+      if (Array.isArray(v.sourceItemIds) && v.sourceItemIds.some(id => workIdSet.has(id))) return true;
+      return false;
+    });
+
+    const characters = (vault.masters || []).filter(m =>
+      m.bovedaPillar !== 'armaments' && (manualChars.has(m.id) || masterMatchesWorks(m))
+    );
+
+    const units = (vault.masters || []).filter(m =>
+      m.bovedaPillar === 'armaments' && (manualUnits.has(m.id) || masterMatchesWorks(m))
+    );
+
+    const matchedMasterIds = new Set([...characters, ...units].map(m => m.id));
+
+    const sysLegacyIds = new Set((vault.boveda?.systems || []).map(s => s.legacyArsenalId).filter(Boolean));
+    const gears = (vault.arsenal || []).filter(a => {
+      if (sysLegacyIds.has(a.id) && !a.forceArmament) return false;
+      if (manualGears.has(a.id)) return true;
+      if (a.originMasterId && matchedMasterIds.has(a.originMasterId)) return true;
+      return false;
+    });
+
+    // Sistemas equipados en versiones/formas de personajes de esta franquicia o vinculados manualmente
+    const equippedSysIds = new Set();
+    [...characters, ...units].forEach(m => {
+      (m.versions || []).forEach(v => {
+        (v.systemIds || []).forEach(id => equippedSysIds.add(id));
+        (v.forms || []).forEach(f => (f.systemIds || []).forEach(id => equippedSysIds.add(id)));
+      });
+    });
+
+    const systems = (vault.boveda?.systems || []).filter(s =>
+      manualSys.has(s.id) || equippedSysIds.has(s.id) || (s.originMasterId && matchedMasterIds.has(s.originMasterId))
+    );
+
+    const organizations = (vault.organizations || []).filter(o => {
+      if (manualOrgs.has(o.id)) return true;
+      const mems = Array.isArray(o.members) ? o.members : [];
+      return mems.length > 0 && mems.some(mem => matchedMasterIds.has(mem.masterId || mem.id));
+    });
+
+    return { characters, units, gears, systems, organizations };
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. DETECCIÓN DE LA SECCIÓN DE FRANQUICIAS Y ESTILOS
+   * ------------------------------------------------------------------------ */
+  function findFranchiseSection() {
+    const ids = ['view-franchises', 'view-franchise', 'view-sagas', 'view-collections'];
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) return el;
+    }
+    return document.querySelector('section[id*="franchis"], div[id*="view-franchis"], section[id*="saga"]');
+  }
+
+  function injectM3Styles() {
+    if (document.getElementById('mv-m3-fr-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'mv-m3-fr-styles';
+    st.textContent = `
+      .mv-fr3-card {
+        background: linear-gradient(155deg, #161c24 0%, #10141b 100%);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 18px;
+        overflow: hidden;
+        transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+      }
+      .mv-fr3-card:hover {
+        transform: translateY(-3px);
+        border-color: rgba(64, 188, 244, 0.45);
+        box-shadow: 0 14px 30px rgba(0,0,0,0.45);
+      }
+      .mv-fr3-entry {
+        background: #131820;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 15px;
+        transition: border-color 0.15s ease;
+      }
+      .mv-fr3-entry:hover {
+        border-color: rgba(255,255,255,0.22);
+      }
+      .mv-fr3-entry.is-redundant {
+        opacity: 0.62;
+        border-style: dashed;
+      }
+      #mv-fr3-modal { backdrop-filter: blur(8px); }
+    `;
+    document.head.appendChild(st);
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. RENDER PRINCIPAL: CUADRÍCULA DE FRANQUICIAS vs. HUB INTERNO
+   * ------------------------------------------------------------------------ */
+  let frRenderGuard = false;
+
+  function renderFranchisesHub() {
+    const sec = findFranchiseSection();
+    const store = ensureFranchiseHubStore();
+    if (!sec || !store || sec.classList.contains('hidden')) return;
+
+    frRenderGuard = true;
+    try {
+      const activeFr = stFR.activeFranchiseId ? getFranchiseById(stFR.activeFranchiseId) : null;
+      if (stFR.activeFranchiseId && !activeFr) stFR.activeFranchiseId = null;
+
+      sec.innerHTML = activeFr
+        ? renderSingleFranchiseHubHTML(activeFr)
+        : renderFranchisesGridHTML(store.list);
+    } finally {
+      setTimeout(() => { frRenderGuard = false; }, 35);
+    }
+  }
+
+  function renderFranchisesGridHTML(list) {
+    const q = stFR.searchGrid.trim().toLowerCase();
+    const filtered = list.filter(fr => {
+      if (stFR.statusFilterGrid !== 'all' && fr.status !== stFR.statusFilterGrid) return false;
+      if (q && !`${fr.name} ${fr.subtitle || ''} ${fr.notes || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    return `
+      <div class="space-y-4">
+        <!-- Cabecera General -->
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
+          <div>
+            <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+              <i class="fa-solid fa-sitemap text-[#00e054]"></i>
+              <span>Franquicias</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-white/[0.07] text-[10.5px] font-extrabold text-[#cbd5e1]">Hub Multimedia + Bóveda</span>
+            </h1>
+            <p class="text-xs text-[#8c9baa] mt-1">Líneas de lanzamiento vs. cronología interna, control de canon/ediciones y conexión directa con tu Bóveda.</p>
+          </div>
+
+          <button type="button" onclick="window.MVFranchiseHub.openFranchiseModal(null)"
+                  class="h-9 px-4 rounded-xl bg-[#00e054] hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5 self-start lg:self-auto">
+            <i class="fa-solid fa-plus"></i><span>Nueva Franquicia</span>
+          </button>
+        </div>
+
+        <!-- Filtros de Cuadrícula -->
+        <div class="p-3 rounded-2xl bg-[#14181f] border border-white/[0.08] flex flex-col sm:flex-row gap-2.5">
+          <div class="relative flex-1">
+            <i class="fa-solid fa-magnifying-glass text-[#6c7a89] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input id="mv-fr3-grid-q" type="text" value="${esc(stFR.searchGrid)}"
+                   placeholder="Buscar universo o franquicia..."
+                   oninput="window.MVFranchiseHub.setGridSearch(this.value)"
+                   class="w-full h-9 pl-9 pr-3 rounded-xl bg-[#0c1015] border border-white/10 text-white text-xs focus:outline-none focus:border-[#00e054]" />
+          </div>
+          <div class="flex flex-wrap gap-1">
+            <button type="button" onclick="window.MVFranchiseHub.setGridStatus('all')"
+                    class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold ${stFR.statusFilterGrid === 'all' ? 'bg-[#252e3a] text-white' : 'bg-[#0c1015] text-[#8c9baa]'}">
+              Todas (${list.length})
+            </button>
+            ${FR_STATUS.map(s => `
+              <button type="button" onclick="window.MVFranchiseHub.setGridStatus('${s.id}')"
+                      class="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold ${
+                        stFR.statusFilterGrid === s.id ? 'text-black' : 'bg-[#0c1015] text-[#8c9baa] hover:text-white'
+                      }" style="${stFR.statusFilterGrid === s.id ? `background:${s.color}` : ''}">
+                ${esc(s.label)}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- Tarjetas de Universos -->
+        ${filtered.length === 0 ? `
+          <div class="py-14 px-4 rounded-2xl bg-[#131820] border border-dashed border-white/12 text-center text-xs text-[#8c9baa]">
+            No hay franquicias registradas con ese filtro. Crea tu primer Hub arriba con <strong>"+ Nueva Franquicia"</strong>.
+          </div>
+        ` : `
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            ${filtered.map(fr => {
+              const st = computeFranchiseStats(fr);
+              const assets = resolveFranchiseVaultAssets(fr);
+              const stMeta = FR_STATUS.find(x => x.id === fr.status) || FR_STATUS[1];
+              const cov = fr.cover || fr._autoCover || '';
+              const vaultTotal = assets.characters.length + assets.units.length + assets.gears.length + assets.systems.length;
+
+              return `
+                <div onclick="window.MVFranchiseHub.openHub('${fr.id}')" class="mv-fr3-card cursor-pointer flex flex-col">
+                  <div class="h-32 bg-[#0b0f14] relative overflow-hidden">
+                    ${cov
+                      ? `<img src="${cov}" class="w-full h-full object-cover opacity-75" />`
+                      : `<div class="w-full h-full flex items-center justify-center"><i class="fa-solid fa-sitemap text-3xl text-[#2d3744]"></i></div>`}
+                    <div class="absolute inset-0 bg-gradient-to-t from-[#11161d] via-[#11161d]/45 to-transparent"></div>
+
+                    <span class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md text-[10px] font-black text-black"
+                          style="background:${stMeta.color}">
+                      ${esc(stMeta.label)}
+                    </span>
+                    ${st.avg !== '—' ? `
+                      <span class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/80 border border-white/15 text-[#feca57] text-[10.5px] font-black">
+                        ★ ${st.avg}
+                      </span>
+                    ` : ''}
+
+                    <div class="absolute bottom-2.5 left-3 right-3">
+                      <h3 class="text-base font-black text-white truncate leading-tight">${esc(fr.name)}</h3>
+                      ${fr.subtitle ? `<div class="text-[10.5px] text-[#cbd5e1] truncate">${esc(fr.subtitle)}</div>` : ''}
+                    </div>
+                  </div>
+
+                  <div class="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
+                    <div class="space-y-1.5">
+                      <div class="flex items-center justify-between text-[11px] font-bold">
+                        <span class="text-[#9ab]">Progreso real (${st.completedCount}/${st.totalCountable})</span>
+                        <span class="text-white font-black">${st.pct}%</span>
+                      </div>
+                      <div class="h-1.5 rounded-full bg-[#0c1015] overflow-hidden">
+                        <div class="h-full rounded-full bg-[#00e054]" style="width:${st.pct}%"></div>
+                      </div>
+                      ${st.nextEntry ? `
+                        <div class="text-[10.5px] text-[#40bcf4] font-bold truncate pt-0.5">
+                          Siguiente: ${esc(st.nextEntry.work?.title || '')}
+                        </div>
+                      ` : ''}
+                    </div>
+
+                    <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[10.5px] text-[#8c9baa] font-bold">
+                      <span><i class="fa-solid fa-film mr-1 text-[#00e054]"></i>${st.totalAll} obra(s)${st.omittedCount ? ` (${st.omittedCount} omit.)` : ''}</span>
+                      <span><i class="fa-solid fa-vault mr-1 text-[#feca57]"></i>${vaultTotal} en Bóveda</span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. VISTA DETALLADA DEL HUB DE UNA FRANQUICIA (5 PESTAÑAS INTERNAS)
+   * ------------------------------------------------------------------------ */
+  function renderSingleFranchiseHubHTML(fr) {
+    const st = computeFranchiseStats(fr);
+    const assets = resolveFranchiseVaultAssets(fr);
+    const stMeta = FR_STATUS.find(x => x.id === fr.status) || FR_STATUS[1];
+    const cov = fr.cover || fr._autoCover || '';
+
+    const tabs = [
+      { id: 'timeline',      label: `Obras y Línea de Tiempo (${st.totalAll})`, icon: 'fa-timeline',            col: '#00e054' },
+      { id: 'characters',    label: `Personajes (${assets.characters.length})`, icon: 'fa-user-astronaut',      col: '#feca57' },
+      { id: 'armaments',     label: `Armamento / Hangar (${assets.units.length + assets.gears.length})`, icon: 'fa-shield-halved', col: '#40bcf4' },
+      { id: 'systems',       label: `Sistemas (${assets.systems.length})`,      icon: 'fa-wand-sparkles',       col: '#c084fc' },
+      { id: 'organizations', label: `Organizaciones (${assets.organizations.length})`, icon: 'fa-people-group', col: '#ff8000' }
+    ];
+
+    return `
+      <div class="space-y-4">
+        <!-- Hero Banner del Universo -->
+        <div class="rounded-2xl bg-[#141922] border border-white/10 overflow-hidden">
+          <div class="p-4 sm:p-5 relative flex flex-col md:flex-row md:items-center justify-between gap-4"
+               style="${cov ? `background: linear-gradient(90deg, rgba(14,18,24,0.95) 0%, rgba(14,18,24,0.84) 60%, rgba(14,18,24,0.94) 100%), url('${cov}') center/cover;` : ''}">
+            <div class="space-y-2 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="window.MVFranchiseHub.closeHub()"
+                        class="h-8 px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white text-xs font-extrabold flex items-center gap-1.5">
+                  <i class="fa-solid fa-arrow-left"></i><span>Todas las Franquicias</span>
+                </button>
+                <span class="px-2.5 py-0.5 rounded-lg text-[10.5px] font-black text-black" style="background:${stMeta.color}">
+                  ${esc(stMeta.label)}
+                </span>
+                ${st.avg !== '—' ? `<span class="px-2.5 py-0.5 rounded-lg bg-black/60 border border-white/15 text-[#feca57] text-xs font-black">Media ★ ${st.avg}</span>` : ''}
+              </div>
+
+              <div>
+                <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight">${esc(fr.name)}</h1>
+                ${fr.subtitle ? `<div class="text-xs font-bold text-[#9ab]">${esc(fr.subtitle)}</div>` : ''}
+                ${fr.notes ? `<p class="text-xs text-[#8c9baa] mt-1 max-w-2xl">${esc(fr.notes)}</p>` : ''}
+              </div>
+
+              ${st.nextEntry ? `
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-[#40bcf4]/15 border border-[#40bcf4]/40 text-xs text-[#e0f2fe] font-bold">
+                  <i class="fa-solid fa-play text-[#40bcf4] text-[10px]"></i>
+                  <span>Siguiente en orden: <strong>${esc(st.nextEntry.work?.title || '')}</strong></span>
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- Progreso y Acciones de la Franquicia -->
+            <div class="flex flex-col sm:items-end gap-2.5 flex-shrink-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="window.MVFranchiseHub.sendFranchiseToTierList('${fr.id}')"
+                        class="h-8 px-3 rounded-xl bg-[#00e054]/15 hover:bg-[#00e054] text-[#00e054] hover:text-black border border-[#00e054]/40 text-[11px] font-extrabold transition-colors">
+                  <i class="fa-solid fa-layer-group mr-1"></i>Rankear en Tier List
+                </button>
+                <button type="button" onclick="window.MVFranchiseHub.openFranchiseModal('${fr.id}')"
+                        class="h-8 px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white text-[11px] font-bold">
+                  <i class="fa-solid fa-pen mr-1"></i>Editar Universo
+                </button>
+                <button type="button" onclick="window.MVFranchiseHub.deleteFranchise('${fr.id}')"
+                        class="h-8 px-2.5 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-300 text-[11px] font-bold">
+                  <i class="fa-solid fa-trash-can"></i>
+                </button>
+              </div>
+
+              <div class="w-full sm:w-60 p-2.5 rounded-xl bg-black/50 border border-white/10 space-y-1">
+                <div class="flex justify-between text-[10.5px] font-extrabold">
+                  <span class="text-[#cbd5e1]">${st.completedCount} / ${st.totalCountable} completadas</span>
+                  <span class="text-[#00e054]">${st.pct}%</span>
+                </div>
+                <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div class="h-full bg-[#00e054]" style="width:${st.pct}%"></div>
+                </div>
+                ${st.omittedCount ? `<div class="text-[9.5px] text-[#8c9baa]">${st.omittedCount} edición(es) redundante(s) excluida(s) del %</div>` : ''}
+              </div>
+            </div>
+          </div>
+
+          <!-- Pestañas Internas del Hub -->
+          <div class="px-4 py-2.5 bg-[#0e1218] border-t border-white/[0.08] flex items-center gap-1.5 overflow-x-auto">
+            ${tabs.map(t => `
+              <button type="button" onclick="window.MVFranchiseHub.setHubTab('${t.id}')"
+                      class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 flex-shrink-0 transition-all ${
+                        stFR.hubTab === t.id ? 'bg-[#1e2633] text-white border border-white/15' : 'text-[#8c9baa] hover:text-white'
+                      }">
+                <i class="fa-solid ${t.icon} text-[11px]" style="color:${t.col}"></i>
+                <span>${t.label}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- Contenido de la Pestaña Activa -->
+        ${stFR.hubTab === 'timeline'
+          ? renderHubTimelineHTML(fr)
+          : renderHubVaultAssetsHTML(fr, assets, stFR.hubTab)}
+      </div>
+    `;
+  }
+
+  function renderHubTimelineHTML(fr) {
+    const validEntries = (fr.entries || []).filter(e => !!getWorkById(e.itemId));
+    const branches = Array.from(new Set(validEntries.map(e => (e.branch || '').trim()).filter(Boolean)));
+
+    const filtered = validEntries.filter(e => {
+      if (stFR.branchFilter !== 'all' && (e.branch || '') !== stFR.branchFilter) return false;
+      if (stFR.canonFilter !== 'all' && (e.canonStatus || 'main') !== stFR.canonFilter) return false;
+      return true;
+    }).sort((a, b) => {
+      if (stFR.sortMode === 'chrono') return (a.chronoOrder || 999) - (b.chronoOrder || 999);
+      return (a.releaseOrder || 999) - (b.releaseOrder || 999);
+    });
+
+    return `
+      <!-- Controles de Línea de Tiempo -->
+      <div class="p-3.5 rounded-2xl bg-[#14181f] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- Conmutador Lanzamiento Estricto vs Cronología Interna -->
+          <div class="inline-flex p-1 rounded-xl bg-[#0c1015] border border-white/10">
+            <button type="button" onclick="window.MVFranchiseHub.setSortMode('release')"
+                    class="px-3 py-1 rounded-lg text-[11px] font-black transition-colors ${
+                      stFR.sortMode === 'release' ? 'bg-[#00e054] text-black' : 'text-[#8c9baa] hover:text-white'
+                    }">
+              <i class="fa-solid fa-calendar-days mr-1"></i>Lanzamiento Estricto
+            </button>
+            <button type="button" onclick="window.MVFranchiseHub.setSortMode('chrono')"
+                    class="px-3 py-1 rounded-lg text-[11px] font-black transition-colors ${
+                      stFR.sortMode === 'chrono' ? 'bg-[#c084fc] text-black' : 'text-[#8c9baa] hover:text-white'
+                    }">
+              <i class="fa-solid fa-hourglass-half mr-1"></i>Cronología Interna
+            </button>
+          </div>
+
+          ${branches.length > 0 ? `
+            <select onchange="window.MVFranchiseHub.setBranchFilter(this.value)"
+                    class="h-8 px-2.5 rounded-xl bg-[#0c1015] border border-white/10 text-white text-xs font-bold">
+              <option value="all">Todas las Ramas / Sub-sagas (${branches.length})</option>
+              ${branches.map(b => `<option value="${esc(b)}" ${stFR.branchFilter === b ? 'selected' : ''}>🌿 ${esc(b)}</option>`).join('')}
+            </select>
+          ` : ''}
+
+          <select onchange="window.MVFranchiseHub.setCanonFilter(this.value)"
+                  class="h-8 px-2.5 rounded-xl bg-[#0c1015] border border-white/10 text-white text-xs font-bold">
+            <option value="all">Todo el Canon</option>
+            ${CANON_TAGS.map(c => `<option value="${c.id}" ${stFR.canonFilter === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+          </select>
+        </div>
+
+        <button type="button" onclick="window.MVFranchiseHub.openAddWorksModal('${fr.id}')"
+                class="h-9 px-3.5 rounded-xl bg-[#00e054] text-black text-xs font-black flex items-center gap-1.5">
+          <i class="fa-solid fa-plus"></i><span>Vincular Obras de Estantería</span>
+        </button>
+      </div>
+
+      <!-- Lista Secuencial de Entregas -->
+      ${filtered.length === 0 ? `
+        <div class="py-12 px-4 rounded-2xl bg-[#131820] border border-dashed border-white/12 text-center text-xs text-[#8c9baa]">
+          No hay obras en esta vista. Pulsa <strong>"+ Vincular Obras de Estantería"</strong> para armar la línea de tiempo.
+        </div>
+      ` : `
+        <div class="space-y-2.5">
+          ${filtered.map((entry, idx) => {
+            const w = getWorkById(entry.itemId);
+            if (!w) return '';
+            const cov = w.coverData || w.cover || w.image || '';
+            const rating = Number(w.rating || w.score || 0);
+            const done = entry.manualDone || isWorkCompleted(w);
+            const canonMeta = CANON_TAGS.find(c => c.id === (entry.canonStatus || 'main')) || CANON_TAGS[0];
+            const edMeta = EDITION_RULES.find(r => r.id === (entry.editionRule || 'standard')) || EDITION_RULES[0];
+            const orderNum = stFR.sortMode === 'chrono' ? (entry.chronoOrder || idx + 1) : (entry.releaseOrder || idx + 1);
+
+            return `
+              <div class="mv-fr3-entry p-3 flex flex-col sm:flex-row sm:items-center gap-3 ${entry.editionRule === 'redundant' ? 'is-redundant' : ''}">
+                <!-- Número de Orden + Controles de Posición -->
+                <div class="flex sm:flex-col items-center justify-between sm:justify-center gap-1 sm:w-12 flex-shrink-0">
+                  <span class="px-2 py-0.5 rounded-lg bg-[#0b0f14] border border-white/10 text-xs font-black ${stFR.sortMode === 'chrono' ? 'text-[#c084fc]' : 'text-[#00e054]'}">
+                    #${orderNum}
+                  </span>
+                  <div class="flex sm:flex-row gap-1">
+                    <button type="button" onclick="window.MVFranchiseHub.nudgeEntry('${fr.id}', '${entry.entryId}', -1)"
+                            title="Subir posición" class="w-5 h-5 rounded bg-white/[0.06] hover:bg-white/15 text-[9px] text-[#9ab] hover:text-white">▲</button>
+                    <button type="button" onclick="window.MVFranchiseHub.nudgeEntry('${fr.id}', '${entry.entryId}', 1)"
+                            title="Bajar posición" class="w-5 h-5 rounded bg-white/[0.06] hover:bg-white/15 text-[9px] text-[#9ab] hover:text-white">▼</button>
+                  </div>
+                </div>
+
+                <!-- Portada clicable hacia la Ficha de la Obra -->
+                <div onclick="window.MVFranchiseHub.openWorkDetails('${w.id}')"
+                     class="w-12 h-16 rounded-lg overflow-hidden bg-[#0c1015] border border-white/10 flex items-center justify-center flex-shrink-0 cursor-pointer">
+                  ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xs text-[#4a5664]"></i>`}
+                </div>
+
+                <!-- Información Central, Sellos de Canon, Tramos y Criterio de Edición -->
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span onclick="window.MVFranchiseHub.openWorkDetails('${w.id}')"
+                          class="text-sm font-black text-white hover:text-[#40bcf4] cursor-pointer truncate">
+                      ${esc(w.title)}
+                    </span>
+                    ${entry.segmentRange ? `
+                      <span class="px-2 py-0.5 rounded-md bg-[#feca57]/20 border border-[#feca57]/45 text-[#feca57] text-[10px] font-black">
+                        ${esc(entry.segmentRange)}
+                      </span>
+                    ` : ''}
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold border"
+                          style="color:${canonMeta.color}; border-color:${canonMeta.color}55; background:${canonMeta.color}15;">
+                      ${esc(canonMeta.label)}
+                    </span>
+                    ${entry.branch ? `
+                      <span class="px-2 py-0.5 rounded-md bg-white/[0.07] text-[#cbd5e1] text-[10px] font-bold">
+                        🌿 ${esc(entry.branch)}
+                      </span>
+                    ` : ''}
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-2 text-[11px] text-[#8c9baa]">
+                    <span>${esc([w.format || w.category || 'Obra', entry.releaseDate || w.gotyYear || ''].filter(Boolean).join(' · '))}</span>
+                    ${entry.platformNote ? `<span class="text-[#40bcf4] font-bold">· 🎮 ${esc(entry.platformNote)}</span>` : ''}
+                    ${entry.editionRule !== 'standard' ? `
+                      <span class="font-bold" style="color:${edMeta.color}">· ${esc(edMeta.label)}</span>
+                    ` : ''}
+                  </div>
+
+                  ${entry.replayReasons?.length ? `
+                    <div class="flex flex-wrap gap-1 pt-0.5">
+                      ${entry.replayReasons.map(r => `
+                        <span class="px-1.5 py-0.2 rounded bg-[#40bcf4]/15 text-[#93c5fd] text-[9.5px] font-bold">${esc(r)}</span>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+
+                  ${entry.bridgeNote ? `
+                    <div class="text-[11px] text-[#e2e8f0] bg-[#0c1016] border-l-2 border-[#feca57] px-2.5 py-1 rounded-r-lg mt-1">
+                      <i class="fa-solid fa-route text-[#feca57] text-[10px] mr-1"></i>${esc(entry.bridgeNote)}
+                    </div>
+                  ` : ''}
+                </div>
+
+                <!-- Estado, Nota y Edición de Metadatos de Franquicia -->
+                <div class="flex items-center gap-2 self-end sm:self-center flex-shrink-0">
+                  ${rating > 0 ? `<span class="px-2 py-1 rounded-lg bg-[#0c1015] border border-white/10 text-xs font-black text-[#feca57]">★ ${rating}</span>` : ''}
+
+                  <button type="button" onclick="window.MVFranchiseHub.toggleEntryDone('${fr.id}', '${entry.entryId}')"
+                          title="Marcar completado / pendiente"
+                          class="h-8 px-2.5 rounded-xl border text-[11px] font-extrabold ${
+                            done ? 'bg-[#00e054]/20 border-[#00e054]/50 text-[#00e054]' : 'bg-[#0c1015] border-white/10 text-[#8c9baa] hover:text-white'
+                          }">
+                    ${done ? '✓ Vista/Jugada' : 'Pendiente'}
+                  </button>
+
+                  <button type="button" onclick="window.MVFranchiseHub.openEntryMetaModal('${fr.id}', '${entry.entryId}')"
+                          title="Configurar Canon, Orden Cronológico, Tramo o Edición"
+                          class="h-8 px-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.16] text-white text-xs">
+                    <i class="fa-solid fa-sliders"></i>
+                  </button>
+
+                  <button type="button" onclick="window.MVFranchiseHub.removeEntry('${fr.id}', '${entry.entryId}')"
+                          title="Quitar de esta franquicia (no borra la obra)"
+                          class="h-8 px-2 rounded-xl text-[#6e7d8c] hover:text-red-400 text-xs">✕</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    `;
+  }
+
+  /* Render de las 4 pestañas conectadas con la Bóveda dentro del Hub de Franquicia */
+  function renderHubVaultAssetsHTML(fr, assets, tabId) {
+    let cardsHTML = '';
+    let linkKind = 'characters';
+    let helperText = '';
+
+    if (tabId === 'characters') {
+      linkKind = 'characters';
+      helperText = 'Incluye automáticamente los personajes/criaturas vinculados a las obras de esta franquicia más los que enlaces manualmente.';
+      cardsHTML = assets.characters.map(m => {
+        const av = window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(m) : '';
+        return `
+          <div onclick="window.MVVault.openMasterModal('${m.id}')"
+               class="p-2.5 rounded-2xl bg-[#131820] border border-white/[0.08] hover:border-[#feca57]/50 cursor-pointer flex items-center gap-3">
+            <div class="w-12 h-14 rounded-xl overflow-hidden bg-[#0c1015] flex items-center justify-center flex-shrink-0">
+              ${av ? `<img src="${av}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user-astronaut text-[#4a5664]"></i>`}
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-black text-white truncate">${esc(m.name)}</div>
+              <div class="text-[10.5px] text-[#8c9baa] truncate">${(m.versions || []).length} encarnación(es)</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } else if (tabId === 'armaments') {
+      linkKind = 'armaments';
+      helperText = 'Unidades autónomas combatientes (Mechas / Vehículos) y armas portátiles pertenecientes a este universo.';
+      const unitCards = assets.units.map(u => {
+        const av = window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(u) : '';
+        return `
+          <div onclick="window.MVVault.openMasterModal('${u.id}')"
+               class="p-2.5 rounded-2xl bg-[#131820] border border-[#40bcf4]/30 hover:border-[#40bcf4] cursor-pointer flex items-center gap-3">
+            <div class="w-12 h-12 rounded-xl overflow-hidden bg-[#0c1015] flex items-center justify-center flex-shrink-0">
+              ${av ? `<img src="${av}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-robot text-[#40bcf4]"></i>`}
+            </div>
+            <div class="min-w-0">
+              <span class="text-[9.5px] font-black uppercase text-[#40bcf4]">Unidad / Mecha</span>
+              <div class="text-xs font-black text-white truncate">${esc(u.name)}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const gearCards = assets.gears.map(g => `
+        <div onclick="window.MVArsenal.openArsenalItemModal('${g.id}')"
+             class="p-2.5 rounded-2xl bg-[#131820] border border-white/[0.08] hover:border-white/25 cursor-pointer flex items-center gap-3">
+          <div class="w-12 h-12 rounded-xl overflow-hidden bg-[#0c1015] flex items-center justify-center flex-shrink-0">
+            ${g.image ? `<img src="${g.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-shield-halved text-[#6e7d8c]"></i>`}
+          </div>
+          <div class="min-w-0">
+            <span class="text-[9.5px] font-black uppercase text-[#9ab]">Equipo Portátil</span>
+            <div class="text-xs font-black text-white truncate">${esc(g.name)}</div>
+          </div>
+        </div>
+      `).join('');
+      cardsHTML = unitCards + gearCards;
+    } else if (tabId === 'systems') {
+      linkKind = 'systems';
+      helperText = 'Sistemas de poder, Stands, Frutas, Magias y técnicas derivadas propias de esta franquicia.';
+      cardsHTML = assets.systems.map(s => `
+        <div onclick="window.MVBoveda.openSystemModal('${s.id}')"
+             class="p-3 rounded-2xl bg-[#131820] border border-[#c084fc]/30 hover:border-[#c084fc] cursor-pointer flex items-center gap-3">
+          <div class="w-12 h-12 rounded-xl overflow-hidden bg-[#0c1015] flex items-center justify-center flex-shrink-0">
+            ${s.image ? `<img src="${s.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-wand-sparkles text-[#c084fc]"></i>`}
+          </div>
+          <div class="min-w-0">
+            <div class="text-[9.5px] font-black uppercase text-[#c084fc]">${esc(s.systemClass || 'Sistema')}</div>
+            <div class="text-xs font-black text-white truncate">${esc(s.name)}</div>
+            <div class="text-[10px] text-[#8c9baa]">${(s.derivatives || []).length} derivada(s)</div>
+          </div>
+        </div>
+      `).join('');
+    } else {
+      linkKind = 'organizations';
+      helperText = 'Facciones, escuadrones y organizaciones vinculadas a este universo.';
+      cardsHTML = assets.organizations.map(o => `
+        <div onclick="window.MVBoveda.openLegacyTab('organizations'); window.switchTab && window.switchTab('characters');"
+             class="p-3 rounded-2xl bg-[#131820] border border-white/[0.08] hover:border-[#ff8000]/50 cursor-pointer flex items-center gap-3">
+          <div class="w-11 h-11 rounded-xl bg-[#ff8000]/15 text-[#ff8000] flex items-center justify-center flex-shrink-0">
+            <i class="fa-solid fa-people-group"></i>
+          </div>
+          <div class="min-w-0">
+            <div class="text-xs font-black text-white truncate">${esc(o.name)}</div>
+            <div class="text-[10px] text-[#8c9baa]">${(o.members || []).length} miembro(s)</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    return `
+      <div class="space-y-3">
+        <div class="p-3.5 rounded-2xl bg-[#14181f] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs text-[#8c9baa]">${esc(helperText)}</p>
+          <button type="button" onclick="window.MVFranchiseHub.openVaultLinkerModal('${fr.id}', '${linkKind}')"
+                  class="h-8 px-3.5 rounded-xl bg-white/[0.09] hover:bg-white/[0.18] text-white text-xs font-extrabold flex items-center gap-1.5">
+            <i class="fa-solid fa-link text-[#40bcf4]"></i><span>Vincular manualmente desde Bóveda</span>
+          </button>
+        </div>
+
+        ${!cardsHTML ? `
+          <div class="py-12 px-4 rounded-2xl bg-[#131820] border border-dashed border-white/12 text-center text-xs text-[#8c9baa]">
+            Aún no hay registros de esta categoría asociados a <strong>${esc(fr.name)}</strong>.
+          </div>
+        ` : `
+          <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+            ${cardsHTML}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. MODALES DEL HUB: CREAR FRANQUICIA, VINCULAR OBRAS, METADATOS DE ENTREGA Y LINKER DE BÓVEDA
+   * ------------------------------------------------------------------------ */
+  function closeFrModal() {
+    stFR.modal = null;
+    document.getElementById('mv-fr3-modal')?.remove();
+  }
+
+  function ensureFrModal() {
+    let m = document.getElementById('mv-fr3-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'mv-fr3-modal';
+      m.className = 'fixed inset-0 z-[89] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      m.onclick = (e) => { if (e.target === m) closeFrModal(); };
+      document.body.appendChild(m);
+    }
+    return m;
+  }
+
+  // A. Crear / Editar Franquicia
+  function openFranchiseModal(frId = null) {
+    const ex = frId ? getFranchiseById(frId) : null;
+    stFR.modal = {
+      kind: 'franchise',
+      id: ex?.id || '',
+      name: ex?.name || '',
+      subtitle: ex?.subtitle || '',
+      status: ex?.status || 'active',
+      cover: ex?.cover || '',
+      notes: ex?.notes || ''
+    };
+    renderFranchiseEditModal();
+  }
+
+  function renderFranchiseEditModal() {
+    const d = stFR.modal;
+    if (!d || d.kind !== 'franchise') return;
+    const m = ensureFrModal();
+    m.innerHTML = `
+      <div class="w-full max-w-lg bg-[#181d24] border border-white/12 rounded-t-2xl sm:rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">${d.id ? 'Editar Franquicia' : 'Nueva Franquicia / Universo'}</h3>
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="flex items-start gap-3.5">
+          <label class="w-24 h-24 rounded-2xl overflow-hidden bg-[#0e1218] border border-dashed border-[#00e054]/50 flex flex-col items-center justify-center cursor-pointer flex-shrink-0">
+            ${d.cover ? `<img src="${d.cover}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-image text-[#00e054]"></i><span class="text-[9px] text-[#9ab] mt-1">Banner</span>`}
+            <input type="file" accept="image/*" class="hidden" onchange="window.MVFranchiseHub.uploadFrCover(this)" />
+          </label>
+          <div class="flex-1 space-y-2.5">
+            <input type="text" value="${esc(d.name)}" placeholder="Nombre (ej: JoJo's Bizarre Adventure, Gundam, Persona)..."
+                   oninput="window.MVFranchiseHub.syncModalField('name', this.value)"
+                   class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-black focus:outline-none focus:border-[#00e054]" />
+            <input type="text" value="${esc(d.subtitle)}" placeholder="Nombre nativo / Autor / Estudio (opcional)..."
+                   oninput="window.MVFranchiseHub.syncModalField('subtitle', this.value)"
+                   class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs" />
+            <select onchange="window.MVFranchiseHub.syncModalField('status', this.value)"
+                    class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-bold">
+              ${FR_STATUS.map(s => `<option value="${s.id}" ${d.status === s.id ? 'selected' : ''}>Estado: ${esc(s.label)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <textarea rows="2" placeholder="Reglas generales de consumo, notas de continuidad o contexto..."
+                  oninput="window.MVFranchiseHub.syncModalField('notes', this.value)"
+                  class="w-full p-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs focus:outline-none">${esc(d.notes)}</textarea>
+
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-[#cbd5e1] text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="window.MVFranchiseHub.saveFranchise()" class="h-9 px-5 rounded-xl bg-[#00e054] text-black text-xs font-black">Guardar</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // B. Vincular Obras de la Estantería (Permite añadir también una misma obra varias veces si se divide por tramos, ej. Temporada partida por película)
+  function openAddWorksModal(frId) {
+    stFR.modal = { kind: 'add-works', frId, q: '' };
+    renderAddWorksModal();
+  }
+
+  function renderAddWorksModal() {
+    const md = stFR.modal;
+    const fr = md ? getFranchiseById(md.frId) : null;
+    if (!fr) return;
+    const q = md.q.trim().toLowerCase();
+    const linkedCounts = {};
+    (fr.entries || []).forEach(e => { linkedCounts[e.itemId] = (linkedCounts[e.itemId] || 0) + 1; });
+
+    const works = getShelfItems()
+      .filter(w => !q || `${w.title || ''} ${w.format || ''} ${w.gotyYear || ''}`.toLowerCase().includes(q))
+      .sort((a, b) => (Number(a.gotyYear) || 9999) - (Number(b.gotyYear) || 9999));
+
+    const m = ensureFrModal();
+    m.innerHTML = `
+      <div class="w-full max-w-xl max-h-[86vh] bg-[#181d24] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#13171d] border-b border-white/[0.08] flex items-center justify-between">
+          <div>
+            <h3 class="text-sm font-black text-white">Vincular Obras a "${esc(fr.name)}"</h3>
+            <p class="text-[11px] text-[#8c9baa]">Puedes añadir una obra más de una vez si necesitas dividirla por tramos (ej. Eps 1-12 → Película → Eps 13+).</p>
+          </div>
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="p-3.5 bg-[#13171d]/80 border-b border-white/[0.06]">
+          <input id="mv-fr3-aw-q" type="text" value="${esc(md.q)}" placeholder="Buscar obra por título, año o formato..."
+                 oninput="window.MVFranchiseHub.setAddWorkQuery(this.value)"
+                 class="w-full h-9 px-3 rounded-xl bg-[#0c1015] border border-white/12 text-white text-xs focus:outline-none focus:border-[#00e054]" />
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4 space-y-1.5">
+          ${works.length === 0 ? `<div class="py-8 text-center text-xs text-[#8c9baa]">No se encontraron obras en tu Estantería.</div>` : works.map(w => {
+            const cnt = linkedCounts[w.id] || 0;
+            const cov = w.coverData || w.cover || w.image || '';
+            return `
+              <div class="p-2 rounded-xl bg-[#11151c] border border-white/[0.07] flex items-center gap-3">
+                <div class="w-9 h-12 rounded overflow-hidden bg-[#19202a] flex items-center justify-center flex-shrink-0">
+                  ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xs text-[#53606e]"></i>`}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-black text-white truncate">${esc(w.title)}</div>
+                  <div class="text-[10px] text-[#8c9baa]">${esc([w.format || w.category || '', w.gotyYear || ''].filter(Boolean).join(' · '))}</div>
+                </div>
+                <div class="flex items-center gap-1.5 flex-shrink-0">
+                  ${cnt > 0 ? `<span class="px-2 py-0.5 rounded bg-[#00e054]/20 text-[#00e054] text-[10px] font-black">${cnt}x en línea</span>` : ''}
+                  <button type="button" onclick="window.MVFranchiseHub.addWorkEntry('${fr.id}', '${w.id}')"
+                          class="h-8 px-3 rounded-lg bg-[#00e054] text-black text-[11px] font-black">
+                    + ${cnt > 0 ? 'Otro tramo' : 'Añadir'}
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="px-5 py-3 bg-[#13171d] border-t border-white/[0.08] flex justify-end">
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="h-9 px-5 rounded-xl bg-[#40bcf4] text-black text-xs font-black">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // C. Configurar Metadatos Profundos de una Entrega (Canon, Orden Cronológico, Tramo, Puente y Regla de Edición/Rejugabilidad)
+  function openEntryMetaModal(frId, entryId) {
+    const fr = getFranchiseById(frId);
+    const entry = fr?.entries?.find(e => e.entryId === entryId);
+    if (!fr || !entry) return;
+    stFR.modal = {
+      kind: 'entry-meta',
+      frId,
+      entryId,
+      data: JSON.parse(JSON.stringify(entry))
+    };
+    renderEntryMetaModal();
+  }
+
+  function renderEntryMetaModal() {
+    const md = stFR.modal;
+    if (!md || md.kind !== 'entry-meta') return;
+    const d = md.data;
+    const w = getWorkById(d.itemId);
+    const m = ensureFrModal();
+
+    m.innerHTML = `
+      <div class="w-full max-w-xl max-h-[90vh] bg-[#181d24] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#13171d] border-b border-white/[0.08] flex items-center justify-between">
+          <div class="min-w-0">
+            <h3 class="text-sm font-black text-white truncate">Configurar en Franquicia: ${esc(w?.title || 'Obra')}</h3>
+            <p class="text-[11px] text-[#8c9baa]">Ajusta orden dual, estatus de canon, tramos y criterio de versión.</p>
+          </div>
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-5 space-y-4">
+          <div class="grid grid-cols-3 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Puesto Lanzamiento</label>
+              <input type="number" min="1" value="${d.releaseOrder || 1}"
+                     oninput="window.MVFranchiseHub.syncEntryField('releaseOrder', Number(this.value))"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-black" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Puesto Cronológico</label>
+              <input type="number" min="1" value="${d.chronoOrder || 1}"
+                     oninput="window.MVFranchiseHub.syncEntryField('chronoOrder', Number(this.value))"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-black" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Fecha / Año Exacto</label>
+              <input type="text" value="${esc(d.releaseDate || '')}" placeholder="Ej: 1998-11 / 2004"
+                     oninput="window.MVFranchiseHub.syncEntryField('releaseDate', this.value)"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Estatus de Canon</label>
+              <select onchange="window.MVFranchiseHub.syncEntryField('canonStatus', this.value)"
+                      class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-bold">
+                ${CANON_TAGS.map(c => `<option value="${c.id}" ${d.canonStatus === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Rama / Sub-saga (Opcional)</label>
+              <input type="text" value="${esc(d.branch || '')}" placeholder="Ej: Universal Century, Mainline, Línea Niño..."
+                     oninput="window.MVFranchiseHub.syncEntryField('branch', this.value)"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Tramo / Rango (Opcional)</label>
+              <input type="text" value="${esc(d.segmentRange || '')}" placeholder="Ej: Tomos 1-8 · Eps 1-14 · Parte A"
+                     oninput="window.MVFranchiseHub.syncEntryField('segmentRange', this.value)"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Plataforma / Medio Jugado o Ideal</label>
+              <input type="text" value="${esc(d.platformNote || '')}" placeholder="Ej: Steam · Cemu · Citra · PS2 JP"
+                     oninput="window.MVFranchiseHub.syncEntryField('platformNote', this.value)"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs" />
+            </div>
+          </div>
+
+          <!-- Criterio de Edición / Remake / Rejugabilidad -->
+          <div class="p-3.5 rounded-2xl bg-[#10141b] border border-white/10 space-y-2.5">
+            <label class="block text-[10px] font-black uppercase text-[#40bcf4]">Veredicto de Versión / Rejugabilidad</label>
+            <select onchange="window.MVFranchiseHub.syncEntryField('editionRule', this.value); window.MVFranchiseHub.rerenderMetaModal();"
+                    class="w-full h-9 px-3 rounded-xl bg-[#171d26] border border-white/12 text-white text-xs font-bold">
+              ${EDITION_RULES.map(r => `<option value="${r.id}" ${d.editionRule === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+            </select>
+
+            ${d.editionRule === 'separate' ? `
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                ${REPLAY_REASONS.map(reason => {
+                  const on = (d.replayReasons || []).includes(reason);
+                  return `
+                    <button type="button" onclick="window.MVFranchiseHub.toggleReplayReason('${esc(reason)}')"
+                            class="px-2.5 py-1 rounded-lg border text-[10.5px] font-extrabold ${
+                              on ? 'bg-[#40bcf4] text-black border-[#40bcf4]' : 'bg-[#0c1015] text-[#8c9baa] border-white/10'
+                            }">${esc(reason)}</button>
+                  `;
+                }).join('')}
+              </div>
+            ` : ''}
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nota de Continuidad / Final Canónico / Puente (Sin spoilers)</label>
+            <textarea rows="2" oninput="window.MVFranchiseHub.syncEntryField('bridgeNote', this.value)"
+                      placeholder="Ej: Final canónico Ruta Verdadera · Jugar DLC integrado al terminar · Ver OVA después del cap 12..."
+                      class="w-full p-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs focus:outline-none">${esc(d.bridgeNote || '')}</textarea>
+          </div>
+        </div>
+
+        <div class="px-5 py-3.5 bg-[#13171d] border-t border-white/[0.08] flex justify-end gap-2">
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-[#cbd5e1] text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="window.MVFranchiseHub.saveEntryMeta()" class="h-9 px-5 rounded-xl bg-[#00e054] text-black text-xs font-black">Guardar Cambios</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // D. Linker Manual para asociar fichas de Bóveda que aún no tengan obra vinculada
+  function openVaultLinkerModal(frId, kind) {
+    stFR.modal = { kind: 'vault-linker', frId, targetKind: kind, q: '' };
+    renderVaultLinkerModal();
+  }
+
+  function renderVaultLinkerModal() {
+    const md = stFR.modal;
+    const fr = md ? getFranchiseById(md.frId) : null;
+    const vault = getVault();
+    if (!fr || !vault) return;
+    if (!fr.vaultLinks) fr.vaultLinks = { characterIds: [], unitIds: [], gearIds: [], systemIds: [], orgIds: [] };
+
+    const q = md.q.trim().toLowerCase();
+    let rows = [];
+
+    if (md.targetKind === 'characters') {
+      const set = new Set(fr.vaultLinks.characterIds || []);
+      rows = (vault.masters || []).filter(m => m.bovedaPillar !== 'armaments' && (!q || m.name.toLowerCase().includes(q)))
+        .map(m => ({ listKey: 'characterIds', id: m.id, name: m.name, sub: 'Personaje / Criatura', on: set.has(m.id) }));
+    } else if (md.targetKind === 'armaments') {
+      const uSet = new Set(fr.vaultLinks.unitIds || []);
+      const gSet = new Set(fr.vaultLinks.gearIds || []);
+      const uRows = (vault.masters || []).filter(m => m.bovedaPillar === 'armaments' && (!q || m.name.toLowerCase().includes(q)))
+        .map(m => ({ listKey: 'unitIds', id: m.id, name: m.name, sub: 'Unidad Autónoma / Mecha', on: uSet.has(m.id) }));
+      const gRows = (vault.arsenal || []).filter(a => !q || (a.name || '').toLowerCase().includes(q))
+        .map(a => ({ listKey: 'gearIds', id: a.id, name: a.name, sub: 'Equipo Portátil', on: gSet.has(a.id) }));
+      rows = [...uRows, ...gRows];
+    } else if (md.targetKind === 'systems') {
+      const sSet = new Set(fr.vaultLinks.systemIds || []);
+      rows = (vault.boveda?.systems || []).filter(s => !q || s.name.toLowerCase().includes(q))
+        .map(s => ({ listKey: 'systemIds', id: s.id, name: s.name, sub: s.systemClass || 'Sistema', on: sSet.has(s.id) }));
+    } else {
+      const oSet = new Set(fr.vaultLinks.orgIds || []);
+      rows = (vault.organizations || []).filter(o => !q || o.name.toLowerCase().includes(q))
+        .map(o => ({ listKey: 'orgIds', id: o.id, name: o.name, sub: 'Organización', on: oSet.has(o.id) }));
+    }
+
+    const m = ensureFrModal();
+    m.innerHTML = `
+      <div class="w-full max-w-lg max-h-[84vh] bg-[#181d24] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#13171d] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">Vincular desde Bóveda a "${esc(fr.name)}"</h3>
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="p-3 bg-[#13171d]/80 border-b border-white/[0.06]">
+          <input id="mv-fr3-vl-q" type="text" value="${esc(md.q)}" placeholder="Filtrar por nombre..."
+                 oninput="window.MVFranchiseHub.setVaultLinkerQ(this.value)"
+                 class="w-full h-9 px-3 rounded-xl bg-[#0c1015] border border-white/12 text-white text-xs focus:outline-none" />
+        </div>
+        <div class="flex-1 overflow-y-auto p-4 space-y-1.5">
+          ${rows.length === 0 ? `<div class="py-8 text-center text-xs text-[#8c9baa]">No hay elementos disponibles en esta sección de Bóveda.</div>` : rows.map(r => `
+            <div onclick="window.MVFranchiseHub.toggleVaultLink('${r.listKey}', '${r.id}')"
+                 class="p-2.5 rounded-xl border cursor-pointer flex items-center justify-between gap-2 ${
+                   r.on ? 'bg-[#40bcf4]/15 border-[#40bcf4]' : 'bg-[#11151c] border-white/[0.07] hover:border-white/25'
+                 }">
+              <div class="min-w-0">
+                <div class="text-xs font-black text-white truncate">${esc(r.name)}</div>
+                <div class="text-[10px] text-[#8c9baa]">${esc(r.sub)}</div>
+              </div>
+              <span class="w-6 h-6 rounded-lg border flex items-center justify-center text-xs font-black ${r.on ? 'bg-[#00e054] text-black border-[#00e054]' : 'border-white/25 text-transparent'}">✓</span>
+            </div>
+          `).join('')}
+        </div>
+        <div class="px-5 py-3 bg-[#13171d] border-t border-white/[0.08] flex justify-end">
+          <button type="button" onclick="window.MVFranchiseHub.closeModal()" class="h-9 px-5 rounded-xl bg-[#00e054] text-black text-xs font-black">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 8. API PÚBLICA Y CONTROLADOR RAÍZ SOBRE LA SECCIÓN DE FRANQUICIAS
+   * ------------------------------------------------------------------------ */
+  window.MVFranchiseHub = {
+    render: renderFranchisesHub,
+    closeModal: closeFrModal,
+
+    openHub(frId) {
+      stFR.activeFranchiseId = frId;
+      stFR.hubTab = 'timeline';
+      stFR.branchFilter = 'all';
+      stFR.canonFilter = 'all';
+      renderFranchisesHub();
+    },
+    closeHub() {
+      stFR.activeFranchiseId = null;
+      renderFranchisesHub();
+    },
+    setHubTab(tabId) { stFR.hubTab = tabId; renderFranchisesHub(); },
+    setSortMode(mode) { stFR.sortMode = mode; renderFranchisesHub(); },
+    setBranchFilter(b) { stFR.branchFilter = b; renderFranchisesHub(); },
+    setCanonFilter(c) { stFR.canonFilter = c; renderFranchisesHub(); },
+    setGridStatus(st) { stFR.statusFilterGrid = st; renderFranchisesHub(); },
+    setGridSearch(val) {
+      stFR.searchGrid = val || '';
+      const pos = document.getElementById('mv-fr3-grid-q')?.selectionStart || stFR.searchGrid.length;
+      renderFranchisesHub();
+      const inp = document.getElementById('mv-fr3-grid-q');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+
+    openWorkDetails(workId) {
+      if (typeof window.openDetailsModal === 'function') window.openDetailsModal(workId);
+    },
+
+    // CRUD Franquicia
+    openFranchiseModal,
+    syncModalField(k, v) { if (stFR.modal) stFR.modal[k] = v; },
+    async uploadFrCover(input) {
+      const file = input?.files?.[0];
+      if (!file || !stFR.modal) return;
+      stFR.modal.cover = await fileToCompressedDataURL(file);
+      renderFranchiseEditModal();
+    },
+    async saveFranchise() {
+      const store = ensureFranchiseHubStore();
+      const d = stFR.modal;
+      if (!store || !d || !d.name.trim()) { toast('Escribe el nombre de la franquicia', 'info'); return; }
+
+      if (d.id) {
+        const fr = getFranchiseById(d.id);
+        if (fr) Object.assign(fr, { name: d.name.trim(), subtitle: d.subtitle.trim(), status: d.status, cover: d.cover || '', notes: d.notes.trim() });
+      } else {
+        const created = {
+          id: uid('frn'),
+          name: d.name.trim(),
+          subtitle: d.subtitle.trim(),
+          status: d.status,
+          cover: d.cover || '',
+          notes: d.notes.trim(),
+          entries: [],
+          vaultLinks: { characterIds: [], unitIds: [], gearIds: [], systemIds: [], orgIds: [] },
+          createdAt: Date.now()
+        };
+        store.list.unshift(created);
+        stFR.activeFranchiseId = created.id;
+      }
+      ensureFranchiseHubStore();
+      await persist();
+      closeFrModal();
+      renderFranchisesHub();
+      toast('Franquicia guardada');
+    },
+    async deleteFranchise(frId) {
+      const store = ensureFranchiseHubStore();
+      const fr = getFranchiseById(frId);
+      if (!store || !fr || !window.confirm(`¿Eliminar el Hub "${fr.name}"? Tus obras y fichas de Bóveda no se borrarán.`)) return;
+      store.list = store.list.filter(f => f.id !== frId);
+      stFR.activeFranchiseId = null;
+      ensureFranchiseHubStore();
+      await persist();
+      renderFranchisesHub();
+      toast('Franquicia eliminada', 'info');
+    },
+
+    // Gestión de Entregas y Orden Dual
+    openAddWorksModal,
+    setAddWorkQuery(val) {
+      if (!stFR.modal) return;
+      stFR.modal.q = val || '';
+      const pos = document.getElementById('mv-fr3-aw-q')?.selectionStart || stFR.modal.q.length;
+      renderAddWorksModal();
+      const inp = document.getElementById('mv-fr3-aw-q');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    async addWorkEntry(frId, workId) {
+      const fr = getFranchiseById(frId);
+      if (!fr) return;
+      const nextIdx = (fr.entries || []).length;
+      fr.entries.push(normalizeEntry(workId, nextIdx));
+      ensureFranchiseHubStore();
+      await persist();
+      renderAddWorksModal();
+      renderFranchisesHub();
+    },
+    async removeEntry(frId, entryId) {
+      const fr = getFranchiseById(frId);
+      if (!fr) return;
+      fr.entries = (fr.entries || []).filter(e => e.entryId !== entryId);
+      ensureFranchiseHubStore();
+      await persist();
+      renderFranchisesHub();
+    },
+    async toggleEntryDone(frId, entryId) {
+      const fr = getFranchiseById(frId);
+      const entry = fr?.entries?.find(e => e.entryId === entryId);
+      if (!entry) return;
+      entry.manualDone = !entry.manualDone;
+      await persist();
+      renderFranchisesHub();
+    },
+    async nudgeEntry(frId, entryId, delta) {
+      const fr = getFranchiseById(frId);
+      if (!fr) return;
+      const key = stFR.sortMode === 'chrono' ? 'chronoOrder' : 'releaseOrder';
+      const sorted = (fr.entries || []).slice().sort((a, b) => (a[key] || 0) - (b[key] || 0));
+      sorted.forEach((e, i) => { e[key] = i + 1; });
+      const idx = sorted.findIndex(e => e.entryId === entryId);
+      const target = idx + delta;
+      if (idx === -1 || target < 0 || target >= sorted.length) return;
+      const tmp = sorted[idx][key];
+      sorted[idx][key] = sorted[target][key];
+      sorted[target][key] = tmp;
+      await persist();
+      renderFranchisesHub();
+    },
+
+    // Modal Metadatos de Entrega
+    openEntryMetaModal,
+    rerenderMetaModal: renderEntryMetaModal,
+    syncEntryField(k, v) { if (stFR.modal?.data) stFR.modal.data[k] = v; },
+    toggleReplayReason(reason) {
+      const d = stFR.modal?.data;
+      if (!d) return;
+      if (!Array.isArray(d.replayReasons)) d.replayReasons = [];
+      const i = d.replayReasons.indexOf(reason);
+      if (i > -1) d.replayReasons.splice(i, 1);
+      else d.replayReasons.push(reason);
+      renderEntryMetaModal();
+    },
+    async saveEntryMeta() {
+      const md = stFR.modal;
+      const fr = md ? getFranchiseById(md.frId) : null;
+      const target = fr?.entries?.find(e => e.entryId === md.entryId);
+      if (!target) return;
+      Object.assign(target, md.data);
+      await persist();
+      closeFrModal();
+      renderFranchisesHub();
+      toast('Entrega actualizada');
+    },
+
+    // Linker de Bóveda
+    openVaultLinkerModal,
+    setVaultLinkerQ(val) {
+      if (!stFR.modal) return;
+      stFR.modal.q = val || '';
+      const pos = document.getElementById('mv-fr3-vl-q')?.selectionStart || stFR.modal.q.length;
+      renderVaultLinkerModal();
+      const inp = document.getElementById('mv-fr3-vl-q');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    async toggleVaultLink(listKey, id) {
+      const md = stFR.modal;
+      const fr = md ? getFranchiseById(md.frId) : null;
+      if (!fr) return;
+      if (!fr.vaultLinks) fr.vaultLinks = { characterIds: [], unitIds: [], gearIds: [], systemIds: [], orgIds: [] };
+      const arr = fr.vaultLinks[listKey] || (fr.vaultLinks[listKey] = []);
+      const idx = arr.indexOf(id);
+      if (idx > -1) arr.splice(idx, 1);
+      else arr.push(id);
+      await persist();
+      renderVaultLinkerModal();
+      renderFranchisesHub();
+    },
+
+    // Puente 1-clic de Franquicia a Tier Lists (División 1: Franquicias / Obras)
+    async sendFranchiseToTierList(frId) {
+      const fr = getFranchiseById(frId);
+      if (!fr || !window.MVTierListsV2) return;
+      const seen = new Set();
+      const cands = [];
+      (fr.entries || []).forEach(e => {
+        if (e.editionRule === 'redundant' || seen.has(e.itemId)) return;
+        const w = getWorkById(e.itemId);
+        if (!w) return;
+        seen.add(e.itemId);
+        cands.push({
+          refKey: `work::${w.id}`,
+          name: w.title || 'Obra',
+          sub: [w.format || '', e.releaseDate || w.gotyYear || ''].filter(Boolean).join(' · '),
+          image: w.coverData || w.cover || w.image || ''
+        });
+      });
+
+      if (!cands.length) {
+        toast('Esta franquicia aún no tiene obras activas para enviar a Tier List', 'info');
+        return;
+      }
+
+      await window.MVTierListsV2.createBoardPrompt(`Saga: ${fr.name}`, 'franchises', cands);
+      const tlSec = document.querySelector('section[id*="tier"], div[id*="view-tier"]');
+      if (tlSec) {
+        const key = tlSec.id.replace(/^view-/, '');
+        if (typeof window.switchTab === 'function') window.switchTab(key);
+        setTimeout(() => window.MVTierListsV2.render(), 60);
+      }
+    }
+  };
+
+  function initM3() {
+    injectM3Styles();
+    ensureFranchiseHubStore();
+
+    const frSec = findFranchiseSection();
+    if (frSec && !frSec.dataset.mvM3Observed) {
+      frSec.dataset.mvM3Observed = '1';
+      const obs = new MutationObserver(() => {
+        if (frRenderGuard || frSec.classList.contains('hidden')) return;
+        if (!frSec.querySelector('[onclick*="MVFranchiseHub."]')) {
+          renderFranchisesHub();
+        }
+      });
+      obs.observe(frSec, { attributes: true, attributeFilter: ['class'], childList: true });
+      if (!frSec.classList.contains('hidden')) renderFranchisesHub();
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('mv-fr3-modal')) closeFrModal();
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM3, 1280));
+  } else {
+    setTimeout(initM3, 1280);
+  }
+  window.addEventListener('load', () => setTimeout(initM3, 1800));
+})();
+</script>
+
+
 
 
 
