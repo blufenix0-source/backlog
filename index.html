@@ -23737,6 +23737,142 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- FIX MÓDULO 1A: CONTROLADOR RAÍZ DE #view-characters PARA BÓVEDA       -->
+<!-- Evita que los renders locales antiguos pisen los 4 Pilares            -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 1B    -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  let renderGuard = false;
+  let legacyRequested = false;
+
+  function isBovedaDOMMounted(sec) {
+    return !!sec.querySelector('button[onclick*="MVBoveda.setPillar("]');
+  }
+
+  function enforceBovedaView() {
+    if (renderGuard || legacyRequested) return;
+    const sec = document.getElementById('view-characters');
+    if (!sec || sec.classList.contains('hidden')) return;
+    if (!window.MVBoveda || typeof window.MVBoveda.render !== 'function') return;
+
+    // Si el DOM actual no tiene los 4 pilares de MVBoveda, un script previo acaba de pisarlo
+    if (!isBovedaDOMMounted(sec)) {
+      renderGuard = true;
+      try {
+        window.MVBoveda.render();
+      } finally {
+        setTimeout(() => { renderGuard = false; }, 40);
+      }
+    }
+  }
+
+  function bindBovedaRootController() {
+    if (!window.MVBoveda) return;
+
+    // 1. Sincronizar el flag cuando el usuario entra/sale de Organizaciones o Escala Global
+    if (!window.MVBoveda._rootFixHooked) {
+      window.MVBoveda._rootFixHooked = true;
+
+      const origOpenLegacy = window.MVBoveda.openLegacyTab;
+      window.MVBoveda.openLegacyTab = function (tabId) {
+        legacyRequested = true;
+        return origOpenLegacy.call(this, tabId);
+      };
+
+      const origReturn = window.MVBoveda.returnToPillars;
+      window.MVBoveda.returnToPillars = function () {
+        legacyRequested = false;
+        renderGuard = true;
+        try {
+          return origReturn.call(this);
+        } finally {
+          setTimeout(() => { renderGuard = false; }, 40);
+        }
+      };
+
+      const origSetPillar = window.MVBoveda.setPillar;
+      window.MVBoveda.setPillar = function (p) {
+        legacyRequested = false;
+        renderGuard = true;
+        try {
+          return origSetPillar.call(this, p);
+        } finally {
+          setTimeout(() => { renderGuard = false; }, 40);
+        }
+      };
+    }
+
+    // 2. Interceptar cualquier clic en el botón superior "Bóveda" (#mv-nav-characters-btn)
+    const navBtn = document.getElementById('mv-nav-characters-btn');
+    if (navBtn && !navBtn.dataset.mvBovedaClickBound) {
+      navBtn.dataset.mvBovedaClickBound = '1';
+      navBtn.innerHTML = `<i class="fa-solid fa-vault text-[#feca57]"></i><span>Bóveda</span>`;
+      navBtn.addEventListener('click', () => {
+        legacyRequested = false;
+        // Dejar que switchTab muestre #view-characters y enseguida montar Bóveda
+        requestAnimationFrame(() => enforceBovedaView());
+        setTimeout(enforceBovedaView, 60);
+      });
+    }
+
+    // 3. Interceptar switchTab global si existe
+    if (typeof window.switchTab === 'function' && !window.switchTab._mvBovedaWrapped) {
+      const origSwitch = window.switchTab;
+      const wrappedSwitch = function (tabName) {
+        const res = origSwitch.apply(this, arguments);
+        if (tabName === 'characters') {
+          legacyRequested = false;
+          requestAnimationFrame(() => enforceBovedaView());
+          setTimeout(enforceBovedaView, 60);
+        }
+        return res;
+      };
+      wrappedSwitch._mvBovedaWrapped = true;
+      window.switchTab = wrappedSwitch;
+    }
+
+    // 4. Observador directo sobre #view-characters:
+    //    - Si quita la clase 'hidden' o si un render viejo inyecta las sub-pestañas antiguas, repinta Bóveda al instante
+    const sec = document.getElementById('view-characters');
+    if (sec && !sec.dataset.mvBovedaObserved) {
+      sec.dataset.mvBovedaObserved = '1';
+      const obs = new MutationObserver(() => {
+        if (!renderGuard && !legacyRequested && !sec.classList.contains('hidden') && !isBovedaDOMMounted(sec)) {
+          enforceBovedaView();
+        }
+      });
+      obs.observe(sec, {
+        attributes: true,
+        attributeFilter: ['class'],
+        childList: true
+      });
+    }
+
+    // 5. Render inmediato si ya estás parado en la pestaña al recargar
+    enforceBovedaView();
+  }
+
+  // Reintento escalonado corto por si algún módulo previo tarda en montar el botón o la sección
+  function bootFix() {
+    bindBovedaRootController();
+    setTimeout(bindBovedaRootController, 500);
+    setTimeout(bindBovedaRootController, 1400);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootFix);
+  } else {
+    bootFix();
+  }
+  window.addEventListener('load', bootFix);
+})();
+</script>
+
+
 
 
 
