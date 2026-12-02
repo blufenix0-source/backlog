@@ -19590,6 +19590,609 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 2.4a: REDISEÑO UI/UX DEL TABLERO DE ATRIBUTOS Y VEREDICTO VS  -->
+<!-- Ligero y modular · Aplica a Ring 1v1 y Guerra de Escuadrones          -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 2.3   -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  const DIFF_META = {
+    'No Diff':      { color: '#00e054', bg: 'rgba(0,224,84,0.16)',   desc: 'Dominio absoluto' },
+    'Low Diff':     { color: '#40bcf4', bg: 'rgba(64,188,244,0.16)', desc: 'Victoria cómoda' },
+    'Mid Diff':     { color: '#feca57', bg: 'rgba(254,202,87,0.16)', desc: 'Pelea pareja / clara' },
+    'High Diff':    { color: '#ff8000', bg: 'rgba(255,128,0,0.16)',  desc: 'Victoria muy trabajada' },
+    'Extreme Diff': { color: '#ff5252', bg: 'rgba(255,82,82,0.18)',  desc: 'Al límite / por los pelos' }
+  };
+
+  function injectM24aStyles() {
+    if (document.getElementById('mv-m24a-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'mv-m24a-styles';
+    st.textContent = `
+      /* Contenedor táctico del tablero */
+      .mv-vs24-board {
+        background: linear-gradient(180deg, #151a22 0%, #10141a 100%);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 18px;
+        overflow: hidden;
+        box-shadow: 0 14px 32px rgba(0, 0, 0, 0.38);
+      }
+
+      /* Barra Tug-of-War en vivo */
+      .mv-vs24-tug {
+        height: 8px;
+        border-radius: 999px;
+        background: #1c232d;
+        overflow: hidden;
+        display: flex;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+      }
+      .mv-vs24-tug-a {
+        background: linear-gradient(90deg, #1d9bf0, #40bcf4);
+        transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .mv-vs24-tug-t {
+        background: #feca57;
+        transition: width 0.28s ease;
+      }
+      .mv-vs24-tug-b {
+        background: linear-gradient(90deg, #ff5252, #e11d48);
+        transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      /* Filas de atributos enfrentados */
+      .mv-vs24-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.4rem;
+        border-radius: 13px;
+        background: #0d1116;
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        transition: border-color 0.16s ease, background 0.16s ease;
+      }
+      .mv-vs24-row.win-a {
+        border-color: rgba(64, 188, 244, 0.42);
+        background: linear-gradient(90deg, rgba(64,188,244,0.13) 0%, #0d1116 48%);
+      }
+      .mv-vs24-row.win-b {
+        border-color: rgba(255, 82, 82, 0.42);
+        background: linear-gradient(270deg, rgba(255,82,82,0.13) 0%, #0d1116 48%);
+      }
+      .mv-vs24-row.win-t {
+        border-color: rgba(254, 202, 87, 0.38);
+        background: linear-gradient(90deg, rgba(254,202,87,0.06) 0%, rgba(254,202,87,0.12) 50%, rgba(254,202,87,0.06) 100%);
+      }
+
+      .mv-vs24-side-btn {
+        height: 38px;
+        padding: 0 0.65rem;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        background: #151b23;
+        color: #9fb0c2;
+        font-size: 11px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        transition: all 0.15s ease;
+        min-width: 0;
+      }
+      .mv-vs24-side-btn:hover {
+        color: #fff;
+        border-color: rgba(255, 255, 255, 0.2);
+      }
+      .mv-vs24-side-btn.active-a {
+        background: #40bcf4 !important;
+        color: #061018 !important;
+        border-color: #40bcf4 !important;
+        box-shadow: 0 4px 14px rgba(64, 188, 244, 0.3);
+      }
+      .mv-vs24-side-btn.active-b {
+        background: #ff5252 !important;
+        color: #fff !important;
+        border-color: #ff5252 !important;
+        box-shadow: 0 4px 14px rgba(255, 82, 82, 0.3);
+      }
+
+      .mv-vs24-center-pill {
+        min-width: 126px;
+        max-width: 190px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.3rem;
+        padding: 0.25rem 0.45rem;
+      }
+      @media (max-width: 639px) {
+        .mv-vs24-center-pill {
+          min-width: 96px;
+          max-width: 132px;
+        }
+      }
+
+      /* Tarjeta de Veredicto Final */
+      .mv-vs24-verdict {
+        position: relative;
+        border-radius: 18px;
+        overflow: hidden;
+        background: #131820;
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+      }
+      .mv-vs24-verdict.verdict-a {
+        border-color: rgba(64, 188, 244, 0.5);
+        background: radial-gradient(circle at 0% 0%, rgba(64,188,244,0.16), transparent 55%), #131820;
+      }
+      .mv-vs24-verdict.verdict-b {
+        border-color: rgba(255, 82, 82, 0.5);
+        background: radial-gradient(circle at 100% 0%, rgba(255,82,82,0.16), transparent 55%), #131820;
+      }
+      .mv-vs24-verdict.verdict-t {
+        border-color: rgba(254, 202, 87, 0.48);
+        background: radial-gradient(circle at 50% 0%, rgba(254,202,87,0.14), transparent 55%), #131820;
+      }
+
+      .mv-vs24-diff-chip {
+        padding: 0.38rem 0.7rem;
+        border-radius: 10px;
+        font-size: 10.5px;
+        font-weight: 900;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: #0d1116;
+        color: #8c9baa;
+        transition: all 0.15s ease;
+        flex-shrink: 0;
+      }
+      .mv-vs24-diff-chip:hover {
+        color: #fff;
+        border-color: rgba(255, 255, 255, 0.25);
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  /* Extrae nombres y avatares directamente de las 2 tarjetas de luchador/escuadrón ya renderizadas */
+  function readFighterSidesFromDOM(sec) {
+    const cards = sec.querySelectorAll('.mv-vs-fighter-card');
+    const parseCard = (card, fallback) => {
+      if (!card) return { name: fallback, avatar: '' };
+      const h3 = card.querySelector('h3');
+      const sel = card.querySelector('select');
+      const inp = card.querySelector('input[type="text"]');
+      let name = fallback;
+      if (h3 && h3.textContent.trim()) {
+        name = h3.textContent.trim();
+      } else if (sel && sel.selectedOptions?.[0]) {
+        name = sel.selectedOptions[0].textContent.replace(/\(\d+\)\s*$/, '').trim();
+      } else if (inp && inp.value.trim()) {
+        name = inp.value.trim();
+      }
+      const img = card.querySelector('img');
+      return { name, avatar: img ? img.getAttribute('src') : '' };
+    };
+    return {
+      left: parseCard(cards[0], 'Esquina Azul'),
+      right: parseCard(cards[1], 'Esquina Roja')
+    };
+  }
+
+  /* ------------------------------------------------------------------------
+   * 1. UPGRADE DEL TABLERO DE ATRIBUTOS (O VOTO RÁPIDO)
+   * ------------------------------------------------------------------------ */
+  function upgradeAttributesAndQuickBoard(sec, sides) {
+    // A. Detectar tablero por atributos del 2.3
+    const firstStatBtn = sec.querySelector('button[onclick*="MVArenaVS.voteStat("]');
+    if (firstStatBtn) {
+      const oldBoard = firstStatBtn.closest('.rounded-2xl');
+      if (!oldBoard || oldBoard.dataset.mv24Upgraded === '1') return;
+
+      const mScope = (firstStatBtn.getAttribute('onclick') || '').match(/voteStat\(['"]([^'"]+)['"]/);
+      const scope = mScope ? mScope[1] : 'duel';
+
+      // Extraer cada fila y su estado actual desde el DOM renderizado por 2.3
+      const rowDivs = Array.from(oldBoard.querySelectorAll('.grid.grid-cols-12'));
+      let scoreA = 0, scoreB = 0, ties = 0;
+
+      const rows = rowDivs.map((rDiv, idx) => {
+        const btnA = rDiv.querySelector(`button[onclick*="voteStat('${scope}', ${idx}, 'A')"]`);
+        const btnB = rDiv.querySelector(`button[onclick*="voteStat('${scope}', ${idx}, 'B')"]`);
+        const btnT = rDiv.querySelector(`button[onclick*="voteStat('${scope}', ${idx}, 'T')"]`);
+        const delBtn = rDiv.querySelector(`button[onclick*="removeStat('${scope}', ${idx})"]`);
+        const statSpan = rDiv.querySelector('.col-span-4 span');
+
+        let pick = '';
+        if (btnA?.classList.contains('pick-a')) { pick = 'A'; scoreA++; }
+        else if (btnB?.classList.contains('pick-b')) { pick = 'B'; scoreB++; }
+        else if (btnT?.classList.contains('pick-t')) { pick = 'T'; ties++; }
+
+        return {
+          idx,
+          label: statSpan ? statSpan.textContent.trim() : `Atributo ${idx + 1}`,
+          pick,
+          canRemove: !!delBtn
+        };
+      });
+
+      const total = rows.length;
+      const voted = scoreA + scoreB + ties;
+      // Porcentajes de la barra Tug-of-War
+      let pctA = 50, pctT = 0, pctB = 50;
+      if (voted > 0) {
+        pctA = Math.round((scoreA / voted) * 100);
+        pctT = Math.round((ties / voted) * 100);
+        pctB = Math.max(0, 100 - pctA - pctT);
+      }
+
+      oldBoard.dataset.mv24Upgraded = '1';
+      oldBoard.className = 'mv-vs24-board p-4 sm:p-5 space-y-4';
+      oldBoard.innerHTML = `
+        <!-- Cabecera + Medidor Tug-of-War -->
+        <div class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-7 h-7 rounded-lg bg-[#40bcf4]/15 border border-[#40bcf4]/35 text-[#40bcf4] flex items-center justify-center text-xs">
+                <i class="fa-solid fa-sliders"></i>
+              </span>
+              <div>
+                <h4 class="text-xs sm:text-sm font-black text-white tracking-tight">Desglose Táctico por Atributos</h4>
+                <p class="text-[10.5px] text-[#7c8a99]">${voted} de ${total} categorías decididas</p>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <div class="px-3 py-1 rounded-xl bg-[#0b0e13] border border-white/10 text-xs font-black flex items-center gap-2">
+                <span class="text-[#40bcf4]">${scoreA}</span>
+                <span class="text-[#556270]">:</span>
+                ${ties > 0 ? `<span class="text-[#feca57] text-[10.5px]">${ties}=</span><span class="text-[#556270]">:</span>` : ''}
+                <span class="text-[#ff5252]">${scoreB}</span>
+              </div>
+              <button type="button" onclick="window.MVArenaVS.addCustomStat('${scope}')"
+                      class="h-8 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 text-white text-[11px] font-extrabold flex items-center gap-1.5">
+                <i class="fa-solid fa-plus text-[#40bcf4] text-[10px]"></i><span>Atributo</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Barra bicolor de dominio -->
+          <div class="space-y-1">
+            <div class="flex items-center justify-between text-[10px] font-extrabold">
+              <span class="text-[#40bcf4] truncate max-w-[42%]">${esc(sides.left.name)} (${voted ? pctA : 50}%)</span>
+              <span class="text-[#6e7d8c] uppercase tracking-wider text-[9px]">Dominio del duelo</span>
+              <span class="text-[#ff5252] truncate max-w-[42%] text-right">(${voted ? pctB : 50}%) ${esc(sides.right.name)}</span>
+            </div>
+            <div class="mv-vs24-tug">
+              <div class="mv-vs24-tug-a" style="width:${pctA}%"></div>
+              <div class="mv-vs24-tug-t" style="width:${pctT}%"></div>
+              <div class="mv-vs24-tug-b" style="width:${pctB}%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lista de duelos por categoría -->
+        <div class="space-y-2">
+          ${rows.map(r => {
+            const rowCls = r.pick === 'A' ? 'win-a' : r.pick === 'B' ? 'win-b' : r.pick === 'T' ? 'win-t' : '';
+            return `
+              <div class="mv-vs24-row ${rowCls}">
+                <!-- Botón Lado A -->
+                <button type="button" onclick="window.MVArenaVS.voteStat('${scope}', ${r.idx}, 'A')"
+                        class="mv-vs24-side-btn ${r.pick === 'A' ? 'active-a' : ''} justify-start">
+                  <span class="w-5 h-5 rounded-md overflow-hidden bg-black/35 flex items-center justify-center flex-shrink-0">
+                    ${sides.left.avatar
+                      ? `<img src="${sides.left.avatar}" class="w-full h-full object-cover" />`
+                      : `<span class="text-[9px] font-black">A</span>`}
+                  </span>
+                  <span class="truncate">${esc(sides.left.name)}</span>
+                  ${r.pick === 'A' ? `<i class="fa-solid fa-check ml-auto text-[10px] flex-shrink-0"></i>` : ''}
+                </button>
+
+                <!-- Centro: Nombre del atributo + Empate + Borrar -->
+                <div class="mv-vs24-center-pill flex-col sm:flex-row">
+                  <button type="button" onclick="window.MVArenaVS.voteStat('${scope}', ${r.idx}, 'T')"
+                          title="Empate en ${esc(r.label)}"
+                          class="w-6 h-6 rounded-md border text-[10px] font-black flex items-center justify-center flex-shrink-0 transition-colors ${
+                            r.pick === 'T'
+                              ? 'bg-[#feca57] text-black border-[#feca57]'
+                              : 'bg-white/[0.04] hover:bg-[#feca57]/20 text-[#7c8a99] hover:text-[#feca57] border-white/10'
+                          }">=</button>
+                  <span class="text-[11px] sm:text-xs font-black text-white text-center truncate px-1" title="${esc(r.label)}">
+                    ${esc(r.label)}
+                  </span>
+                  ${r.canRemove ? `
+                    <button type="button" onclick="window.MVArenaVS.removeStat('${scope}', ${r.idx})"
+                            title="Quitar atributo"
+                            class="text-[#52606e] hover:text-red-400 text-[10px] px-0.5 flex-shrink-0">✕</button>
+                  ` : ''}
+                </div>
+
+                <!-- Botón Lado B -->
+                <button type="button" onclick="window.MVArenaVS.voteStat('${scope}', ${r.idx}, 'B')"
+                        class="mv-vs24-side-btn ${r.pick === 'B' ? 'active-b' : ''} justify-end text-right">
+                  ${r.pick === 'B' ? `<i class="fa-solid fa-check mr-auto text-[10px] flex-shrink-0"></i>` : ''}
+                  <span class="truncate">${esc(sides.right.name)}</span>
+                  <span class="w-5 h-5 rounded-md overflow-hidden bg-black/35 flex items-center justify-center flex-shrink-0">
+                    ${sides.right.avatar
+                      ? `<img src="${sides.right.avatar}" class="w-full h-full object-cover" />`
+                      : `<span class="text-[9px] font-black">B</span>`}
+                  </span>
+                </button>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+      return;
+    }
+
+    // B. Detectar tablero de Voto Rápido si está activo
+    const quickBtns = Array.from(sec.querySelectorAll('button[onclick*="MVArenaVS.setManualWinner("]'));
+    const quickBoard = quickBtns.find(b => b.className.includes('h-12'))?.closest('.rounded-2xl');
+    if (quickBoard && quickBoard.dataset.mv24Upgraded !== '1') {
+      const mScope = (quickBtns[0].getAttribute('onclick') || '').match(/setManualWinner\(['"]([^'"]+)['"]/);
+      const scope = mScope ? mScope[1] : 'duel';
+      const activeA = quickBoard.querySelector(`button[onclick*="'A'"]`)?.className.includes('bg-[#40bcf4]');
+      const activeT = quickBoard.querySelector(`button[onclick*="'T'"]`)?.className.includes('bg-[#feca57]');
+      const activeB = quickBoard.querySelector(`button[onclick*="'B'"]`)?.className.includes('bg-[#ff5252]');
+
+      quickBoard.dataset.mv24Upgraded = '1';
+      quickBoard.className = 'mv-vs24-board p-4 sm:p-5 space-y-3';
+      quickBoard.innerHTML = `
+        <div class="text-[11px] font-extrabold uppercase tracking-wider text-[#9ab] text-center">
+          Decisión Directa — elige quién gana el enfrentamiento
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-7 gap-2.5 items-stretch">
+          <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'A')"
+                  class="sm:col-span-3 p-3 rounded-xl border-2 flex items-center gap-3 transition-all ${
+                    activeA ? 'bg-[#40bcf4]/20 border-[#40bcf4] text-white shadow-lg' : 'bg-[#0d1116] border-white/10 hover:border-[#40bcf4]/50 text-[#cbd5e1]'
+                  }">
+            <div class="w-10 h-10 rounded-lg overflow-hidden bg-[#181e26] flex items-center justify-center flex-shrink-0">
+              ${sides.left.avatar ? `<img src="${sides.left.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-trophy text-[#40bcf4]"></i>`}
+            </div>
+            <div class="min-w-0 text-left flex-1">
+              <div class="text-[10px] font-extrabold uppercase text-[#40bcf4]">Victoria Azul</div>
+              <div class="text-xs sm:text-sm font-black truncate">${esc(sides.left.name)}</div>
+            </div>
+          </button>
+
+          <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'T')"
+                  class="sm:col-span-1 p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 font-black text-xs transition-all ${
+                    activeT ? 'bg-[#feca57] text-black border-[#feca57]' : 'bg-[#0d1116] border-white/10 hover:border-[#feca57]/50 text-[#9ab]'
+                  }">
+            <span>⚖️</span>
+            <span class="text-[10px]">Empate</span>
+          </button>
+
+          <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'B')"
+                  class="sm:col-span-3 p-3 rounded-xl border-2 flex items-center justify-end gap-3 transition-all text-right ${
+                    activeB ? 'bg-[#ff5252]/20 border-[#ff5252] text-white shadow-lg' : 'bg-[#0d1116] border-white/10 hover:border-[#ff5252]/50 text-[#cbd5e1]'
+                  }">
+            <div class="min-w-0 flex-1">
+              <div class="text-[10px] font-extrabold uppercase text-[#ff5252]">Victoria Roja</div>
+              <div class="text-xs sm:text-sm font-black truncate">${esc(sides.right.name)}</div>
+            </div>
+            <div class="w-10 h-10 rounded-lg overflow-hidden bg-[#181e26] flex items-center justify-center flex-shrink-0">
+              ${sides.right.avatar ? `<img src="${sides.right.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-trophy text-[#ff5252]"></i>`}
+            </div>
+          </button>
+        </div>
+      `;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. UPGRADE DEL PANEL DE VEREDICTO FINAL (ESTILO FIGHT CARD)
+   * ------------------------------------------------------------------------ */
+  function upgradeVerdictPanel(sec, sides) {
+    const saveBtn = sec.querySelector('button[onclick*="MVArenaVS.saveMatch("]');
+    if (!saveBtn) return;
+    const oldFooter = saveBtn.closest('.rounded-2xl');
+    if (!oldFooter || oldFooter.dataset.mv24Upgraded === '1') return;
+
+    const mScope = (saveBtn.getAttribute('onclick') || '').match(/saveMatch\(['"]([^'"]+)['"]\)/);
+    const scope = mScope ? mScope[1] : 'duel';
+    const isSaveDisabled = saveBtn.hasAttribute('disabled');
+
+    // Leer estado actual desde el bloque renderizado por 2.3
+    const noteInp = oldFooter.querySelector('input[type="text"]');
+    const currentNote = noteInp ? noteInp.value : '';
+
+    const diffBtns = Array.from(oldFooter.querySelectorAll('button[onclick*="setManualDiff("]'));
+    let activeDiff = 'Mid Diff';
+    diffBtns.forEach(b => {
+      if (b.className.includes('bg-[#feca57]')) activeDiff = b.textContent.trim();
+    });
+
+    // Detectar quién va ganando según el color/texto del titular original y botones de forzar ganador
+    const headlineSpan = oldFooter.querySelector('span.text-base');
+    const headlineTxt = (headlineSpan?.textContent || '').trim();
+    const headlineStyle = (headlineSpan?.getAttribute('style') || '').toLowerCase();
+
+    let winnerCode = '';
+    if (!isSaveDisabled) {
+      if (headlineTxt.includes('Empate')) winnerCode = 'T';
+      else if (headlineStyle.includes('40bcf4')) winnerCode = 'A';
+      else if (headlineStyle.includes('ff5252')) winnerCode = 'B';
+    }
+
+    const scoreMatch = oldFooter.textContent.match(/\((\d+\s*–\s*\d+[^)]*)\)/);
+    const scoreBadge = scoreMatch ? scoreMatch[1] : '';
+
+    // Detectar si está en modo atributos (tiene botones Auto / A / B / =)
+    const forceBtns = Array.from(oldFooter.querySelectorAll('button[onclick*="setManualWinner("]'));
+    const hasForceControls = forceBtns.length >= 4;
+    let manualForced = '';
+    if (hasForceControls) {
+      if (forceBtns[1]?.className.includes('bg-[#40bcf4]')) manualForced = 'A';
+      else if (forceBtns[2]?.className.includes('bg-[#ff5252]')) manualForced = 'B';
+      else if (forceBtns[3]?.className.includes('bg-[#feca57]')) manualForced = 'T';
+    }
+
+    const winSide = winnerCode === 'A' ? sides.left : winnerCode === 'B' ? sides.right : null;
+    const verdictCls = winnerCode === 'A' ? 'verdict-a' : winnerCode === 'B' ? 'verdict-b' : winnerCode === 'T' ? 'verdict-t' : '';
+    const diffInfo = DIFF_META[activeDiff] || DIFF_META['Mid Diff'];
+
+    oldFooter.dataset.mv24Upgraded = '1';
+    oldFooter.className = `mv-vs24-verdict ${verdictCls} p-4 sm:p-5 space-y-4`;
+    oldFooter.innerHTML = `
+      <!-- Fila principal del Campeón / Estado -->
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-3.5">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div class="w-14 h-14 rounded-2xl overflow-hidden bg-[#0b0e13] border-2 flex items-center justify-center flex-shrink-0 shadow-lg"
+               style="border-color:${winnerCode === 'A' ? '#40bcf4' : winnerCode === 'B' ? '#ff5252' : winnerCode === 'T' ? '#feca57' : 'rgba(255,255,255,0.12)'}">
+            ${winSide?.avatar
+              ? `<img src="${winSide.avatar}" class="w-full h-full object-cover" />`
+              : `<i class="fa-solid ${winnerCode === 'T' ? 'fa-scale-balanced text-[#feca57]' : winnerCode ? 'fa-crown text-[#feca57]' : 'fa-hourglass-half text-[#596775]'} text-xl"></i>`}
+          </div>
+
+          <div class="min-w-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[10px] font-black uppercase tracking-widest text-[#8c9baa]">Veredicto Final</span>
+              ${manualForced ? `
+                <span class="px-1.5 py-0.2 rounded bg-[#c084fc]/20 border border-[#c084fc]/40 text-[#e9d5ff] text-[9.5px] font-extrabold">
+                  Forzado / Hax
+                </span>
+              ` : ''}
+              ${scoreBadge ? `
+                <span class="px-2 py-0.2 rounded-full bg-white/[0.07] text-[#dce4ec] text-[10px] font-extrabold">
+                  Marcador ${esc(scoreBadge)}
+                </span>
+              ` : ''}
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-lg sm:text-xl font-black tracking-tight truncate ${
+                winnerCode === 'A' ? 'text-[#40bcf4]' : winnerCode === 'B' ? 'text-[#ff5252]' : winnerCode === 'T' ? 'text-[#feca57]' : 'text-[#7c8a99]'
+              }">
+                ${winnerCode === 'T'
+                  ? '⚖️ Combate en Empate'
+                  : winSide
+                    ? `🏆 Victoria de ${esc(winSide.name)}`
+                    : 'Vota arriba para decidir el combate'}
+              </h3>
+
+              ${winnerCode && winnerCode !== 'T' ? `
+                <span class="px-2.5 py-0.5 rounded-lg text-xs font-black border"
+                      style="color:${diffInfo.color}; border-color:${diffInfo.color}66; background:${diffInfo.bg};">
+                  ${esc(activeDiff)}
+                </span>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- Override discreto por Hax / Decisión manual -->
+        ${hasForceControls ? `
+          <div class="flex items-center gap-1 bg-[#0b0e13] p-1 rounded-xl border border-white/[0.08] self-start md:self-auto flex-shrink-0">
+            <span class="text-[9.5px] font-extrabold uppercase text-[#6e7d8c] px-2">Decisión:</span>
+            <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', '')"
+                    class="px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition-colors ${!manualForced ? 'bg-[#222b36] text-white' : 'text-[#8c9baa] hover:text-white'}">
+              Auto
+            </button>
+            <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'A')" title="Forzar victoria Azul (ej: Hax)"
+                    class="px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition-colors ${manualForced === 'A' ? 'bg-[#40bcf4] text-black' : 'text-[#8c9baa] hover:text-[#40bcf4]'}">
+              Azul
+            </button>
+            <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'T')" title="Forzar Empate"
+                    class="px-2 py-1 rounded-lg text-[10.5px] font-extrabold transition-colors ${manualForced === 'T' ? 'bg-[#feca57] text-black' : 'text-[#8c9baa] hover:text-[#feca57]'}">
+              =
+            </button>
+            <button type="button" onclick="window.MVArenaVS.setManualWinner('${scope}', 'B')" title="Forzar victoria Roja (ej: Hax)"
+                    class="px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition-colors ${manualForced === 'B' ? 'bg-[#ff5252] text-white' : 'text-[#8c9baa] hover:text-[#ff5252]'}">
+              Roja
+            </button>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- Selector visual de Dificultad -->
+      ${winnerCode !== 'T' ? `
+        <div class="pt-3 border-t border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+            <span class="text-[10px] font-extrabold uppercase tracking-wider text-[#7c8a99] mr-1 flex-shrink-0">Dificultad:</span>
+            ${Object.keys(DIFF_META).map(diff => {
+              const meta = DIFF_META[diff];
+              const isAct = activeDiff === diff;
+              return `
+                <button type="button" onclick="window.MVArenaVS.setManualDiff('${scope}', '${diff}')"
+                        title="${esc(meta.desc)}"
+                        class="mv-vs24-diff-chip"
+                        style="${isAct ? `background:${meta.bg}; color:${meta.color}; border-color:${meta.color}; box-shadow:0 0 12px ${meta.bg};` : ''}">
+                  ${diff}
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <span class="text-[10.5px] text-[#8c9baa] italic hidden md:inline">${esc(diffInfo.desc)}</span>
+        </div>
+      ` : ''}
+
+      <!-- Nota argumental + Guardar en Historial -->
+      <div class="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+        <div class="relative flex-1">
+          <i class="fa-regular fa-comment-dots text-[#6e7d8c] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input type="text" value="${esc(currentNote)}"
+                 placeholder="Argumento o nota clave del duelo (ej: Ganó por velocidad o Hax de GER)..."
+                 onchange="window.MVArenaVS.setNote('${scope}', this.value)"
+                 class="w-full h-10 pl-9 pr-3 rounded-xl bg-[#0b0e13] border border-white/10 text-white text-xs placeholder:text-[#5c6a79] focus:outline-none focus:border-[#00e054]" />
+        </div>
+
+        <button type="button" onclick="window.MVArenaVS.saveMatch('${scope}')" ${isSaveDisabled ? 'disabled' : ''}
+                class="h-10 px-5 rounded-xl bg-[#00e054] hover:brightness-105 disabled:opacity-35 text-black text-xs font-black flex items-center justify-center gap-2 shadow-lg flex-shrink-0 transition-all">
+          <i class="fa-solid fa-trophy"></i>
+          <span>Registrar Veredicto</span>
+        </button>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. OBSERVADOR REACTIVO SOBRE #view-arena-vs
+   * ------------------------------------------------------------------------ */
+  let arenaObs = null;
+
+  function applyArenaUIUpgrade() {
+    const sec = document.getElementById('view-arena-vs');
+    if (!sec || sec.classList.contains('hidden')) return;
+    const sides = readFighterSidesFromDOM(sec);
+    upgradeAttributesAndQuickBoard(sec, sides);
+    upgradeVerdictPanel(sec, sides);
+  }
+
+  function initM24a() {
+    injectM24aStyles();
+    const sec = document.getElementById('view-arena-vs');
+    if (sec && !arenaObs) {
+      arenaObs = new MutationObserver(() => applyArenaUIUpgrade());
+      arenaObs.observe(sec, { childList: true, subtree: true });
+    }
+    applyArenaUIUpgrade();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM24a, 900));
+  } else {
+    setTimeout(initM24a, 900);
+  }
+  window.addEventListener('load', () => setTimeout(initM24a, 1350));
+})();
+</script>
+
 
 
 
