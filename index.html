@@ -23872,6 +23872,1211 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- MÓDULO 2: REWORK DE TIER LISTS — 5 DIVISIONES + IMPORTADOR DE RAMAS   -->
+<!--           Y PUENTE DIRECTO DESDE CARPETAS DE LA BÓVEDA                -->
+<!-- Pegar al final de index.html, justo debajo del último </script>       -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. LAS 5 DIVISIONES DE TIER LISTS Y ESTADO LOCAL
+   * ------------------------------------------------------------------------ */
+  const TL_DIVISIONS = [
+    { id: 'franchises', label: 'Franquicias / Obras', icon: 'fa-film',                color: '#00e054', desc: 'Rankea entregas de una saga o catálogos de juegos, anime, cine y manga.' },
+    { id: 'characters', label: 'Personajes',          icon: 'fa-user-astronaut',      color: '#feca57', desc: 'Rankea individuos, versiones específicas, formas o criaturas.' },
+    { id: 'armaments',  label: 'Armamento',           icon: 'fa-shield-halved',       color: '#40bcf4', desc: 'Rankea mechas / unidades autónomas, vehículos y armas portátiles.' },
+    { id: 'systems',    label: 'Sistemas',            icon: 'fa-wand-sparkles',       color: '#c084fc', desc: 'Rankea Stands, Frutas, Susanoos, magias o técnicas derivadas.' },
+    { id: 'codex',      label: 'Códice',              icon: 'fa-book-journal-whills', color: '#ff8000', desc: 'Rankea colecciones temáticas transversales (Vampiros, Usuarios de Fuego...).' }
+  ];
+
+  const DEFAULT_TIERS = [
+    { id: 'tr_s', label: 'S', color: '#ff5252' },
+    { id: 'tr_a', label: 'A', color: '#ff8000' },
+    { id: 'tr_b', label: 'B', color: '#feca57' },
+    { id: 'tr_c', label: 'C', color: '#00e054' },
+    { id: 'tr_d', label: 'D', color: '#40bcf4' }
+  ];
+
+  const stTL = {
+    division: 'franchises',
+    activeBoardIdByDiv: {},
+    selectedTokenId: null,  // Soporte clic-para-mover (cómodo en PC y Android)
+    dragTokenId: null,
+    importer: null          // { source: 'franchises'|'characters'|'armaments'|'systems'|'codex', folderId: null, includeSub: true, includeForms: false, includeDerivs: false, q: '' }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 2. ACCESO SEGURO A DATOS Y MIGRACIÓN DE TABLEROS EXISTENTES
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function cloneDefaultTiers() {
+    return DEFAULT_TIERS.map(t => ({ id: uid('row'), label: t.label, color: t.color, tokenIds: [] }));
+  }
+
+  function ensureTierStore() {
+    const app = getAppState();
+    if (!app) return null;
+    if (!app.settings) app.settings = {};
+
+    if (!app.settings.tierVaultV2 || typeof app.settings.tierVaultV2 !== 'object') {
+      app.settings.tierVaultV2 = { migrated: false, boards: [] };
+    }
+    const store = app.settings.tierVaultV2;
+    if (!Array.isArray(store.boards)) store.boards = [];
+
+    // Migrar listas previas si existían en appState.tierLists o appState.settings.tierLists
+    if (!store.migrated) {
+      store.migrated = true;
+      const legacy = Array.isArray(app.tierLists)
+        ? app.tierLists
+        : (Array.isArray(app.settings.tierLists) ? app.settings.tierLists : []);
+
+      legacy.forEach(old => {
+        if (!old || typeof old !== 'object') return;
+        const tokensMap = {};
+        const rows = Array.isArray(old.rows || old.tiers) ? (old.rows || old.tiers).map(r => {
+          const rowTokenIds = [];
+          (r.items || []).forEach(it => {
+            const tid = uid('tok');
+            const work = (typeof it === 'string') ? (app.items || []).find(w => w.id === it) : it;
+            if (work) {
+              tokensMap[tid] = {
+                id: tid,
+                refKey: `work::${work.id || tid}`,
+                name: work.title || work.name || 'Elemento',
+                sub: work.format || work.sub || '',
+                image: work.coverData || work.cover || work.image || ''
+              };
+              rowTokenIds.push(tid);
+            }
+          });
+          return {
+            id: uid('row'),
+            label: r.label || r.name || 'A',
+            color: r.color || '#feca57',
+            tokenIds: rowTokenIds
+          };
+        }) : cloneDefaultTiers();
+
+        store.boards.push({
+          id: uid('tlb'),
+          title: old.title || old.name || 'Tier List Migrada',
+          division: old.division || 'franchises',
+          rows,
+          poolIds: [],
+          tokens: tokensMap,
+          createdAt: Date.now()
+        });
+      });
+    }
+
+    return store;
+  }
+
+  function getBoardsByDivision(divId) {
+    const store = ensureTierStore();
+    return store ? store.boards.filter(b => b.division === divId) : [];
+  }
+
+  function getActiveBoard() {
+    const list = getBoardsByDivision(stTL.division);
+    if (!list.length) return null;
+    const wanted = stTL.activeBoardIdByDiv[stTL.division];
+    const found = wanted ? list.find(b => b.id === wanted) : null;
+    if (found) return found;
+    stTL.activeBoardIdByDiv[stTL.division] = list[0].id;
+    return list[0];
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. RECOLECTORES DE ELEMENTOS DESDE OBRAS / FRANQUICIAS Y LOS 4 PILARES
+   * ------------------------------------------------------------------------ */
+  function getVault() {
+    return getAppState()?.settings?.charVault || null;
+  }
+
+  function getDescendantFolders(pillar, rootId) {
+    const folders = (getVault()?.boveda?.folders || []).filter(f => f.pillar === pillar);
+    const set = new Set();
+    if (rootId) set.add(rootId);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      folders.forEach(f => {
+        if (f.parentId && set.has(f.parentId) && !set.has(f.id)) {
+          set.add(f.id);
+          changed = true;
+        }
+      });
+    }
+    return set;
+  }
+
+  function getFolderPathLabel(folderId) {
+    if (!folderId) return 'Raíz';
+    const all = getVault()?.boveda?.folders || [];
+    const names = [];
+    let cur = all.find(f => f.id === folderId);
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      names.unshift(cur.name);
+      cur = cur.parentId ? all.find(f => f.id === cur.parentId) : null;
+    }
+    return names.join(' / ') || 'Raíz';
+  }
+
+  /* Obtiene las franquicias registradas en la app (sea cual sea su propiedad base) */
+  function getShelfFranchises() {
+    const app = getAppState();
+    if (!app) return [];
+    if (Array.isArray(app.franchises)) return app.franchises;
+    if (Array.isArray(app.settings?.franchises)) return app.settings.franchises;
+    // Fallback agrupando por campo franchise/saga de los items si existe
+    const byName = new Map();
+    (app.items || []).forEach(it => {
+      const fName = (it.franchise || it.saga || '').trim();
+      if (!fName) return;
+      if (!byName.has(fName)) byName.set(fName, { id: `auto_${fName}`, name: fName, itemIds: [] });
+      byName.get(fName).itemIds.push(it.id);
+    });
+    return Array.from(byName.values());
+  }
+
+  /* Genera candidatos normalizados { refKey, name, sub, image } según fuente y carpeta */
+  function collectImportCandidates(opts) {
+    const app = getAppState();
+    const vault = getVault();
+    if (!app) return [];
+
+    const { source, folderId, includeSub = true, includeForms = false, includeDerivs = false, q = '' } = opts;
+    const query = q.trim().toLowerCase();
+    const out = [];
+
+    const matchQ = (name, sub) => !query || `${name || ''} ${sub || ''}`.toLowerCase().includes(query);
+
+    // 1. FRANQUICIAS Y OBRAS
+    if (source === 'franchises') {
+      const items = Array.isArray(app.items) ? app.items : [];
+      let filtered = items;
+      if (folderId && folderId !== 'all') {
+        if (folderId.startsWith('fmt::')) {
+          const fmt = folderId.slice(5);
+          filtered = items.filter(i => (i.category || i.format || '') === fmt);
+        } else {
+          const fr = getShelfFranchises().find(f => (f.id || f.name) === folderId);
+          if (fr) {
+            const idSet = new Set(fr.itemIds || (fr.entries || []).map(e => e.itemId || e.id));
+            filtered = items.filter(i => idSet.has(i.id) || i.franchiseId === fr.id || i.franchise === fr.name);
+          }
+        }
+      }
+      filtered.forEach(w => {
+        const sub = [w.format || w.category || '', w.gotyYear || ''].filter(Boolean).join(' · ');
+        if (!matchQ(w.title, sub)) return;
+        out.push({
+          refKey: `work::${w.id}`,
+          name: w.title || 'Obra',
+          sub,
+          image: w.coverData || w.cover || w.image || ''
+        });
+      });
+      return out;
+    }
+
+    if (!vault) return out;
+
+    const matchFolder = (pillar, itemFolderId) => {
+      if (!folderId || folderId === 'all') return true;
+      if (folderId === '__root__') return !itemFolderId;
+      if (includeSub) return getDescendantFolders(pillar, folderId).has(itemFolderId);
+      return itemFolderId === folderId;
+    };
+
+    // 2. PERSONAJES (ENCARNACIONES Y FORMAS OPCIONALES)
+    if (source === 'characters') {
+      (vault.masters || [])
+        .filter(m => m.bovedaPillar !== 'armaments' && matchFolder('characters', m.folderId))
+        .forEach(m => {
+          const versions = Array.isArray(m.versions) ? m.versions : [];
+          versions.forEach(v => {
+            const photos = Array.isArray(v.photos) ? v.photos : [];
+            const vImg = photos[v.avatarIdx || 0] || photos[0] || '';
+            const vSub = versions.length > 1 ? (v.label || 'Base') : (m.alias || (m.entityType === 'bestiary' ? 'Bestiario' : 'Personaje'));
+            if (matchQ(m.name, vSub)) {
+              out.push({
+                refKey: `char::${m.id}::${v.id}`,
+                name: versions.length > 1 ? `${m.name} (${v.label || 'Base'})` : m.name,
+                sub: vSub,
+                image: vImg
+              });
+            }
+            if (includeForms && Array.isArray(v.forms)) {
+              v.forms.forEach(f => {
+                const fName = `${m.name} — ${f.name}`;
+                if (matchQ(fName, v.label)) {
+                  out.push({
+                    refKey: `form::${m.id}::${v.id}::${f.id}`,
+                    name: fName,
+                    sub: v.label || 'Transformación',
+                    image: f.image || vImg
+                  });
+                }
+              });
+            }
+          });
+        });
+      return out;
+    }
+
+    // 3. ARMAMENTO (UNIDADES AUTÓNOMAS + EQUIPO PORTÁTIL)
+    if (source === 'armaments') {
+      // Unidades Autónomas (ej: Zaku II y sus variantes de chasis)
+      (vault.masters || [])
+        .filter(m => m.bovedaPillar === 'armaments' && matchFolder('armaments', m.folderId))
+        .forEach(m => {
+          const versions = Array.isArray(m.versions) ? m.versions : [];
+          versions.forEach(v => {
+            const photos = Array.isArray(v.photos) ? v.photos : [];
+            const vImg = photos[v.avatarIdx || 0] || photos[0] || '';
+            const title = versions.length > 1 ? `${m.name} (${v.label || 'Chasis'})` : m.name;
+            if (matchQ(title, 'Unidad / Mecha')) {
+              out.push({
+                refKey: `unit::${m.id}::${v.id}`,
+                name: title,
+                sub: v.label || 'Unidad Autónoma',
+                image: vImg
+              });
+            }
+          });
+        });
+
+      // Equipo portátil
+      const sysLegacy = new Set((vault.boveda?.systems || []).map(s => s.legacyArsenalId).filter(Boolean));
+      (vault.arsenal || [])
+        .filter(a => (!sysLegacy.has(a.id) || a.forceArmament) && matchFolder('armaments', a.folderId))
+        .forEach(a => {
+          if (matchQ(a.name, a.description)) {
+            out.push({
+              refKey: `gear::${a.id}`,
+              name: a.name || 'Arma',
+              sub: 'Equipo Portátil',
+              image: a.image || ''
+            });
+          }
+        });
+      return out;
+    }
+
+    // 4. SISTEMAS (RAÍZ + TÉCNICAS DERIVADAS OPCIONALES)
+    if (source === 'systems') {
+      (vault.boveda?.systems || [])
+        .filter(s => matchFolder('systems', s.folderId))
+        .forEach(s => {
+          if (matchQ(s.name, s.systemClass)) {
+            out.push({
+              refKey: `sys::${s.id}`,
+              name: s.name || 'Sistema',
+              sub: s.systemClass || 'Sistema Raíz',
+              image: s.image || ''
+            });
+          }
+          if (includeDerivs && Array.isArray(s.derivatives)) {
+            s.derivatives.forEach(d => {
+              const dTitle = `${d.name} (${s.name})`;
+              if (matchQ(dTitle, 'Derivada')) {
+                out.push({
+                  refKey: `deriv::${s.id}::${d.id}`,
+                  name: d.name,
+                  sub: `↳ ${s.name}`,
+                  image: s.image || ''
+                });
+              }
+            });
+          }
+        });
+      return out;
+    }
+
+    // 5. CÓDICE (COLECCIONES TRANSVERSALES)
+    if (source === 'codex') {
+      const codexFolders = (vault.boveda?.folders || []).filter(f => f.pillar === 'codex');
+      const validIds = (!folderId || folderId === 'all')
+        ? new Set(codexFolders.map(f => f.id))
+        : (includeSub ? getDescendantFolders('codex', folderId) : new Set([folderId]));
+
+      const seen = new Set();
+      codexFolders.filter(f => validIds.has(f.id)).forEach(f => {
+        (f.codexRefs || []).forEach(r => {
+          const res = window.MVBoveda?.resolveCodexRef ? window.MVBoveda.resolveCodexRef(r) : null;
+          if (!res || seen.has(res.refKey)) return;
+          if (!matchQ(res.name, res.sub)) return;
+          seen.add(res.refKey);
+          out.push({
+            refKey: `codex::${res.refKey}`,
+            name: res.name,
+            sub: `${f.name} · ${res.sub}`,
+            image: res.image || ''
+          });
+        });
+      });
+      return out;
+    }
+
+    return out;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. ESTILOS Y DETECCIÓN DEL CONTENEDOR DE TIER LISTS
+   * ------------------------------------------------------------------------ */
+  function injectM2Styles() {
+    if (document.getElementById('mv-m2-tl-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'mv-m2-tl-styles';
+    st.textContent = `
+      .mv-tl2-row {
+        display: grid;
+        grid-template-columns: 84px minmax(0, 1fr) auto;
+        min-height: 88px;
+        border-radius: 14px;
+        overflow: hidden;
+        background: #11151c;
+        border: 1px solid rgba(255,255,255,0.08);
+      }
+      @media (max-width: 639px) {
+        .mv-tl2-row { grid-template-columns: 64px minmax(0, 1fr) auto; }
+      }
+      .mv-tl2-dropzone.drag-over {
+        background: rgba(64, 188, 244, 0.12);
+        outline: 2px dashed #40bcf4;
+        outline-offset: -4px;
+      }
+      .mv-tl2-token {
+        width: 74px;
+        background: #171d26;
+        border: 2px solid rgba(255,255,255,0.1);
+        border-radius: 11px;
+        overflow: hidden;
+        cursor: grab;
+        user-select: none;
+        transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+        flex-shrink: 0;
+      }
+      .mv-tl2-token:hover {
+        transform: translateY(-2px);
+        border-color: rgba(255,255,255,0.32);
+      }
+      .mv-tl2-token.is-selected {
+        border-color: #00e054 !important;
+        box-shadow: 0 0 0 3px rgba(0, 224, 84, 0.28);
+        transform: translateY(-3px);
+      }
+      #mv-tl2-import-modal { backdrop-filter: blur(8px); }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function findTierListSection() {
+    const candidates = ['view-tierlist', 'view-tierlists', 'view-tier-lists', 'view-tiers'];
+    for (const id of candidates) {
+      const el = document.getElementById(id);
+      if (el) return el;
+    }
+    return document.querySelector('section[id*="tier"], div[id*="view-tier"]');
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. RENDER DE LA VISTA COMPLETA DE TIER LISTS (5 DIVISIONES)
+   * ------------------------------------------------------------------------ */
+  let tlRenderGuard = false;
+
+  function renderTierListsV2() {
+    const sec = findTierListSection();
+    const store = ensureTierStore();
+    if (!sec || !store || sec.classList.contains('hidden')) return;
+
+    tlRenderGuard = true;
+    try {
+      const divMeta = TL_DIVISIONS.find(d => d.id === stTL.division) || TL_DIVISIONS[0];
+      const divBoards = getBoardsByDivision(stTL.division);
+      const board = getActiveBoard();
+
+      sec.innerHTML = `
+        <div class="space-y-4">
+          <!-- Cabecera Principal -->
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/[0.08]">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
+                <i class="fa-solid fa-layer-group" style="color:${divMeta.color}"></i>
+                <span>Tier Lists</span>
+                <span class="px-2.5 py-0.5 rounded-full bg-white/[0.07] text-[10.5px] font-extrabold text-[#cbd5e1]">5 Divisiones</span>
+              </h1>
+              <p class="text-xs text-[#8c9baa] mt-1">${esc(divMeta.desc)}</p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" onclick="window.MVTierListsV2.createBoardPrompt()"
+                      class="h-9 px-4 rounded-xl text-black text-xs font-black flex items-center gap-1.5 shadow-lg"
+                      style="background:${divMeta.color}">
+                <i class="fa-solid fa-plus"></i>
+                <span>Nueva Lista en ${esc(divMeta.label.split(' ')[0])}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Selector de las 5 Divisiones -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            ${TL_DIVISIONS.map(d => {
+              const cnt = getBoardsByDivision(d.id).length;
+              const isAct = stTL.division === d.id;
+              return `
+                <button type="button" onclick="window.MVTierListsV2.setDivision('${d.id}')"
+                        class="p-3 rounded-2xl border text-left transition-all flex items-center gap-2.5 ${
+                          isAct ? 'bg-[#1a222d] text-white shadow-lg' : 'bg-[#12161c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                        }" style="${isAct ? `border-color:${d.color}99;` : ''}">
+                  <div class="w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0"
+                       style="background:${d.color}20; color:${d.color};">
+                    <i class="fa-solid ${d.icon} text-xs"></i>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-black truncate">${esc(d.label)}</div>
+                    <div class="text-[10px] text-[#7c8a99]">${cnt} tablero(s)</div>
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Cuerpo: Tablero activo o estado vacío -->
+          ${!board ? `
+            <div class="py-14 px-4 rounded-2xl bg-[#131820] border border-dashed border-white/15 text-center space-y-3">
+              <div class="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-lg"
+                   style="background:${divMeta.color}20; color:${divMeta.color};">
+                <i class="fa-solid ${divMeta.icon}"></i>
+              </div>
+              <div class="space-y-1">
+                <h3 class="text-sm font-black text-white">Aún no tienes Tier Lists en ${esc(divMeta.label)}</h3>
+                <p class="text-xs text-[#8c9baa]">Crea una lista y jala carpetas completas desde tu Bóveda o Franquicias en un clic.</p>
+              </div>
+              <button type="button" onclick="window.MVTierListsV2.createBoardPrompt()"
+                      class="h-9 px-4 rounded-xl text-black text-xs font-black inline-flex items-center gap-1.5"
+                      style="background:${divMeta.color}">
+                <i class="fa-solid fa-plus"></i><span>Crear Primera Tier List</span>
+              </button>
+            </div>
+          ` : renderActiveBoardHTML(board, divBoards, divMeta)}
+        </div>
+      `;
+    } finally {
+      setTimeout(() => { tlRenderGuard = false; }, 35);
+    }
+  }
+
+  function renderActiveBoardHTML(board, divBoards, divMeta) {
+    const tokens = board.tokens || {};
+    const poolIds = (board.poolIds || []).filter(id => !!tokens[id]);
+
+    return `
+      <!-- Barra de control del Tablero Activo -->
+      <div class="p-3.5 rounded-2xl bg-[#14181f] border border-white/10 flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+          <select onchange="window.MVTierListsV2.selectBoard(this.value)"
+                  class="h-9 px-3 rounded-xl bg-[#0d1117] border border-white/15 text-white text-xs font-black max-w-full sm:max-w-[280px]">
+            ${divBoards.map(b => `<option value="${b.id}" ${b.id === board.id ? 'selected' : ''}>${esc(b.title)}</option>`).join('')}
+          </select>
+
+          <button type="button" onclick="window.MVTierListsV2.renameBoard()" title="Renombrar lista"
+                  class="h-9 px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.14] text-[#cbd5e1] text-xs">
+            <i class="fa-solid fa-pen"></i>
+          </button>
+          <button type="button" onclick="window.MVTierListsV2.deleteBoard()" title="Eliminar esta Tier List"
+                  class="h-9 px-2.5 rounded-xl bg-red-500/12 hover:bg-red-500/25 text-red-300 text-xs">
+            <i class="fa-solid fa-trash-can"></i>
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" onclick="window.MVTierListsV2.openImporter()"
+                  class="h-9 px-3.5 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5">
+            <i class="fa-solid fa-folder-tree"></i>
+            <span>Importar Carpeta / Fichas</span>
+          </button>
+          <button type="button" onclick="window.MVTierListsV2.addRow()"
+                  class="h-9 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.15] text-white text-xs font-extrabold">
+            + Fila Tier
+          </button>
+          <button type="button" onclick="window.MVTierListsV2.resetAllToPool()"
+                  title="Devolver todas las fichas a la bandeja inferior"
+                  class="h-9 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.14] text-[#9ab] hover:text-white text-xs font-bold">
+            Vaciar Filas
+          </button>
+        </div>
+      </div>
+
+      ${stTL.selectedTokenId ? `
+        <div class="px-3.5 py-2 rounded-xl bg-[#00e054]/15 border border-[#00e054]/45 text-xs text-[#d1fae5] font-bold flex items-center justify-between">
+          <span>Ficha seleccionada: toca cualquier fila (S, A, B...) o la bandeja inferior para colocarla ahí.</span>
+          <button type="button" onclick="window.MVTierListsV2.clearSelection()" class="text-white underline text-[11px]">Cancelar</button>
+        </div>
+      ` : ''}
+
+      <!-- Filas S / A / B / C / D -->
+      <div class="space-y-2">
+        ${(board.rows || []).map((row, rIdx) => {
+          const rowToks = (row.tokenIds || []).filter(id => !!tokens[id]);
+          return `
+            <div class="mv-tl2-row">
+              <!-- Cabecera coloreada del Tier -->
+              <div onclick="window.MVTierListsV2.placeSelectedInto('row', '${row.id}')"
+                   style="background:${row.color};"
+                   class="p-2 flex flex-col items-center justify-center text-center cursor-pointer select-none">
+                <span class="text-base sm:text-lg font-black text-black leading-tight break-words max-w-full">${esc(row.label)}</span>
+              </div>
+
+              <!-- Zona de fichas -->
+              <div onclick="window.MVTierListsV2.handleZoneClick(event, 'row', '${row.id}')"
+                   ondragover="window.MVTierListsV2.onDragOver(event)"
+                   ondragleave="window.MVTierListsV2.onDragLeave(event)"
+                   ondrop="window.MVTierListsV2.onDrop(event, 'row', '${row.id}')"
+                   class="mv-tl2-dropzone p-2 flex flex-wrap items-start gap-2 min-h-[88px]">
+                ${rowToks.map(tid => renderTokenHTML(tokens[tid])).join('')}
+              </div>
+
+              <!-- Controles de fila -->
+              <div class="px-1.5 py-2 bg-[#0d1016] border-l border-white/[0.06] flex flex-col items-center justify-center gap-1">
+                <button type="button" onclick="window.MVTierListsV2.editRow('${row.id}')" title="Editar nombre o color"
+                        class="w-6 h-6 rounded hover:bg-white/10 text-[#8c9baa] hover:text-white text-[10px]">
+                  <i class="fa-solid fa-pen"></i>
+                </button>
+                <button type="button" onclick="window.MVTierListsV2.moveRow(${rIdx}, -1)" title="Subir fila"
+                        class="w-6 h-6 rounded hover:bg-white/10 text-[#8c9baa] hover:text-white text-[10px]">▲</button>
+                <button type="button" onclick="window.MVTierListsV2.moveRow(${rIdx}, 1)" title="Bajar fila"
+                        class="w-6 h-6 rounded hover:bg-white/10 text-[#8c9baa] hover:text-white text-[10px]">▼</button>
+                ${board.rows.length > 1 ? `
+                  <button type="button" onclick="window.MVTierListsV2.deleteRow('${row.id}')" title="Borrar fila"
+                          class="w-6 h-6 rounded hover:bg-red-500/20 text-[#6e7d8c] hover:text-red-400 text-[10px]">✕</button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <!-- Bandeja Inferior (Pool sin clasificar) -->
+      <div class="rounded-2xl bg-[#131820] border border-white/10 p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-black text-white">
+            Bandeja por clasificar (${poolIds.length})
+            <span class="text-[10.5px] font-normal text-[#8c9baa] ml-1">— arrastra o toca una ficha y luego toca la fila destino</span>
+          </span>
+        </div>
+
+        <div onclick="window.MVTierListsV2.handleZoneClick(event, 'pool', '')"
+             ondragover="window.MVTierListsV2.onDragOver(event)"
+             ondragleave="window.MVTierListsV2.onDragLeave(event)"
+             ondrop="window.MVTierListsV2.onDrop(event, 'pool', '')"
+             class="mv-tl2-dropzone min-h-[96px] p-2.5 rounded-xl bg-[#0c1015] border border-dashed border-white/12 flex flex-wrap gap-2">
+          ${poolIds.length === 0 ? `
+            <div class="w-full py-6 text-center text-xs text-[#6e7d8c]">
+              Bandeja vacía. Pulsa <strong>"Importar Carpeta / Fichas"</strong> arriba para traer ramas enteras de Bóveda o Franquicias.
+            </div>
+          ` : poolIds.map(tid => renderTokenHTML(tokens[tid])).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTokenHTML(tok) {
+    if (!tok) return '';
+    const isSel = stTL.selectedTokenId === tok.id;
+    return `
+      <div draggable="true"
+           data-token-id="${tok.id}"
+           ondragstart="window.MVTierListsV2.onDragStart(event, '${tok.id}')"
+           onclick="window.MVTierListsV2.toggleSelectToken(event, '${tok.id}')"
+           title="${esc(tok.name)}${tok.sub ? ` — ${esc(tok.sub)}` : ''}"
+           class="mv-tl2-token group relative ${isSel ? 'is-selected' : ''}">
+        <div class="h-[74px] bg-[#0e1218] relative overflow-hidden flex items-center justify-center">
+          ${tok.image
+            ? `<img src="${tok.image}" class="w-full h-full object-cover pointer-events-none" />`
+            : `<span class="text-[10px] font-black text-[#6e7d8c] px-1 text-center leading-tight">${esc(tok.name.slice(0, 18))}</span>`}
+          <button type="button"
+                  onclick="window.MVTierListsV2.removeToken(event, '${tok.id}')"
+                  title="Quitar del tablero"
+                  class="opacity-0 group-hover:opacity-100 absolute top-1 right-1 w-5 h-5 rounded bg-black/80 text-white hover:text-red-400 text-[10px] flex items-center justify-center transition-opacity">✕</button>
+        </div>
+        <div class="px-1.5 py-1 bg-[#141922] text-[9.5px] font-extrabold text-white truncate text-center">
+          ${esc(tok.name)}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. MODAL IMPORTADOR CONECTADO AL ÁRBOL DE CARPETAS Y FRANQUICIAS
+   * ------------------------------------------------------------------------ */
+  function openImporterModal(presetSource = null, presetFolderId = null) {
+    const board = getActiveBoard();
+    if (!board) return;
+    stTL.importer = {
+      source: presetSource || stTL.division,
+      folderId: presetFolderId || 'all',
+      includeSub: true,
+      includeForms: false,
+      includeDerivs: false,
+      q: ''
+    };
+    renderImporterModal();
+  }
+
+  function closeImporterModal() {
+    stTL.importer = null;
+    document.getElementById('mv-tl2-import-modal')?.remove();
+  }
+
+  function renderImporterModal() {
+    const imp = stTL.importer;
+    const board = getActiveBoard();
+    if (!imp || !board) return;
+
+    const vault = getVault();
+    const existingRefKeys = new Set(Object.values(board.tokens || {}).map(t => t.refKey));
+    const candidates = collectImportCandidates(imp);
+    const newCount = candidates.filter(c => !existingRefKeys.has(c.refKey)).length;
+
+    // Opciones del selector de carpetas/franquicias según la fuente activa
+    let folderOptionsHTML = `<option value="all">— Todo este pilar —</option>`;
+    if (imp.source === 'franchises') {
+      const frs = getShelfFranchises();
+      const fmts = Array.from(new Set((getAppState()?.items || []).map(i => i.category || i.format).filter(Boolean)));
+      if (frs.length) {
+        folderOptionsHTML += `<optgroup label="Por Franquicia">` +
+          frs.map(f => `<option value="${esc(f.id || f.name)}" ${imp.folderId === (f.id || f.name) ? 'selected' : ''}>${esc(f.name || f.title)}</option>`).join('') +
+          `</optgroup>`;
+      }
+      if (fmts.length) {
+        folderOptionsHTML += `<optgroup label="Por Formato">` +
+          fmts.map(fm => `<option value="fmt::${esc(fm)}" ${imp.folderId === `fmt::${fm}` ? 'selected' : ''}>Formato: ${esc(fm)}</option>`).join('') +
+          `</optgroup>`;
+      }
+    } else {
+      const folders = (vault?.boveda?.folders || []).filter(f => f.pillar === imp.source);
+      if (imp.source !== 'codex') {
+        folderOptionsHTML += `<option value="__root__" ${imp.folderId === '__root__' ? 'selected' : ''}>Solo en Raíz (sin carpeta)</option>`;
+      }
+      folderOptionsHTML += folders.map(f =>
+        `<option value="${f.id}" ${imp.folderId === f.id ? 'selected' : ''}>📁 ${esc(getFolderPathLabel(f.id))}</option>`
+      ).join('');
+    }
+
+    let modal = document.getElementById('mv-tl2-import-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-tl2-import-modal';
+      modal.className = 'fixed inset-0 z-[88] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeImporterModal(); };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-2xl max-h-[88vh] bg-[#181d24] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#13171d] border-b border-white/[0.08] flex items-center justify-between">
+          <div>
+            <h3 class="text-sm font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-folder-tree text-[#40bcf4]"></i>
+              <span>Importar a "${esc(board.title)}"</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">Importa una carpeta/rama entera en un clic o añade fichas puntuales.</p>
+          </div>
+          <button type="button" onclick="window.MVTierListsV2.closeImporter()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <!-- Controles de Fuente + Carpeta -->
+        <div class="p-4 bg-[#13171d]/75 border-b border-white/[0.07] space-y-3">
+          <div class="flex flex-wrap gap-1.5">
+            ${TL_DIVISIONS.map(d => `
+              <button type="button" onclick="window.MVTierListsV2.setImpSource('${d.id}')"
+                      class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${
+                        imp.source === d.id ? 'text-black' : 'bg-[#0d1117] text-[#8c9baa] hover:text-white'
+                      }" style="${imp.source === d.id ? `background:${d.color}` : ''}">
+                ${esc(d.label)}
+              </button>
+            `).join('')}
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select onchange="window.MVTierListsV2.setImpFolder(this.value)"
+                    class="h-9 px-3 rounded-xl bg-[#0d1117] border border-white/12 text-white text-xs font-bold">
+              ${folderOptionsHTML}
+            </select>
+
+            <input id="mv-tl2-imp-q" type="text" value="${esc(imp.q)}" placeholder="Filtrar por nombre..."
+                   oninput="window.MVTierListsV2.setImpQuery(this.value)"
+                   class="h-9 px-3 rounded-xl bg-[#0d1117] border border-white/12 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div class="flex flex-wrap items-center gap-3 text-[11px] text-[#cbd5e1] font-semibold">
+              ${imp.source !== 'franchises' ? `
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" ${imp.includeSub ? 'checked' : ''} onchange="window.MVTierListsV2.toggleImpOpt('includeSub', this.checked)" />
+                  <span>Incluir subcarpetas</span>
+                </label>
+              ` : ''}
+              ${imp.source === 'characters' ? `
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" ${imp.includeForms ? 'checked' : ''} onchange="window.MVTierListsV2.toggleImpOpt('includeForms', this.checked)" />
+                  <span>Incluir Transformaciones / Formas</span>
+                </label>
+              ` : ''}
+              ${imp.source === 'systems' ? `
+                <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" ${imp.includeDerivs ? 'checked' : ''} onchange="window.MVTierListsV2.toggleImpOpt('includeDerivs', this.checked)" />
+                  <span>Incluir Técnicas Derivadas</span>
+                </label>
+              ` : ''}
+            </div>
+
+            <button type="button" onclick="window.MVTierListsV2.importAllFiltered()" ${newCount === 0 ? 'disabled' : ''}
+                    class="h-8 px-3.5 rounded-xl bg-[#00e054] disabled:opacity-35 text-black text-[11px] font-black">
+              + Importar rama (${newCount} nuevas)
+            </button>
+          </div>
+        </div>
+
+        <!-- Lista de previsualización -->
+        <div class="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${candidates.length === 0 ? `
+            <div class="sm:col-span-2 py-10 text-center text-xs text-[#8c9baa]">No hay fichas en esta carpeta o filtro.</div>
+          ` : candidates.map((c, idx) => {
+            const added = existingRefKeys.has(c.refKey);
+            return `
+              <div onclick="window.MVTierListsV2.toggleSingleCandidate(${idx})"
+                   class="p-2 rounded-xl border cursor-pointer flex items-center gap-2.5 ${
+                     added ? 'bg-[#00e054]/12 border-[#00e054]/45' : 'bg-[#11151c] border-white/[0.07] hover:border-white/25'
+                   }">
+                <div class="w-9 h-11 rounded-lg overflow-hidden bg-[#19202a] flex items-center justify-center flex-shrink-0">
+                  ${c.image ? `<img src="${c.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-layer-group text-xs text-[#566473]"></i>`}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-black text-white truncate">${esc(c.name)}</div>
+                  <div class="text-[10px] text-[#8c9baa] truncate">${esc(c.sub || '')}</div>
+                </div>
+                <span class="px-2 py-0.5 rounded text-[10px] font-black ${added ? 'bg-[#00e054] text-black' : 'bg-white/10 text-[#cbd5e1]'}">
+                  ${added ? '✓ En lista' : '+ Añadir'}
+                </span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="px-5 py-3 bg-[#13171d] border-t border-white/[0.08] flex justify-end">
+          <button type="button" onclick="window.MVTierListsV2.closeImporter()"
+                  class="h-9 px-5 rounded-xl bg-[#40bcf4] text-black text-xs font-black">Cerrar</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. BOTÓN DIRECTO EN BÓVEDA: "ENVIAR ESTA CARPETA A TIER LIST"
+   * ------------------------------------------------------------------------ */
+  function injectSendToTierListInBoveda() {
+    const sec = document.getElementById('view-characters');
+    if (!sec || sec.classList.contains('hidden')) return;
+    const powerBtn = sec.querySelector('button[onclick*="MVBoveda.togglePowerView"]');
+    if (!powerBtn || sec.querySelector('#mv-bov-send-tl-btn')) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'mv-bov-send-tl-btn';
+    btn.type = 'button';
+    btn.className = 'h-8 px-3 rounded-xl bg-[#00e054]/15 hover:bg-[#00e054] text-[#00e054] hover:text-black border border-[#00e054]/40 text-[11px] font-extrabold flex items-center gap-1.5 transition-colors';
+    btn.innerHTML = `<i class="fa-solid fa-layer-group text-[10px]"></i><span>Enviar a Tier List</span>`;
+    btn.onclick = () => window.MVTierListsV2.sendCurrentBovedaFolderToTierList();
+    powerBtn.parentElement.insertBefore(btn, powerBtn);
+  }
+
+  /* ------------------------------------------------------------------------
+   * 8. API PÚBLICA Y MOVIMIENTO DE FICHAS
+   * ------------------------------------------------------------------------ */
+  function moveTokenToTarget(board, tokenId, targetType, rowId) {
+    if (!board || !tokenId || !board.tokens?.[tokenId]) return;
+    board.poolIds = (board.poolIds || []).filter(id => id !== tokenId);
+    (board.rows || []).forEach(r => {
+      r.tokenIds = (r.tokenIds || []).filter(id => id !== tokenId);
+    });
+
+    if (targetType === 'row') {
+      const row = (board.rows || []).find(r => r.id === rowId);
+      if (row) row.tokenIds.push(tokenId);
+      else board.poolIds.push(tokenId);
+    } else {
+      board.poolIds.push(tokenId);
+    }
+  }
+
+  function addCandidateToBoard(board, cand) {
+    if (!board.tokens) board.tokens = {};
+    if (!Array.isArray(board.poolIds)) board.poolIds = [];
+    const exists = Object.values(board.tokens).some(t => t.refKey === cand.refKey);
+    if (exists) return false;
+    const id = uid('tok');
+    board.tokens[id] = { id, refKey: cand.refKey, name: cand.name, sub: cand.sub || '', image: cand.image || '' };
+    board.poolIds.push(id);
+    return true;
+  }
+
+  window.MVTierListsV2 = {
+    render: renderTierListsV2,
+
+    setDivision(divId) {
+      stTL.division = divId;
+      stTL.selectedTokenId = null;
+      renderTierListsV2();
+    },
+
+    selectBoard(boardId) {
+      stTL.activeBoardIdByDiv[stTL.division] = boardId;
+      stTL.selectedTokenId = null;
+      renderTierListsV2();
+    },
+
+    async createBoardPrompt(defaultTitle = '', targetDiv = null, initialCandidates = null) {
+      const store = ensureTierStore();
+      if (!store) return;
+      const div = targetDiv || stTL.division;
+      const divMeta = TL_DIVISIONS.find(d => d.id === div) || TL_DIVISIONS[0];
+      const title = defaultTitle || window.prompt(`Nombre para la nueva Tier List (${divMeta.label}):`, `Top ${divMeta.label}`);
+      if (!title || !title.trim()) return;
+
+      const board = {
+        id: uid('tlb'),
+        title: title.trim(),
+        division: div,
+        rows: cloneDefaultTiers(),
+        poolIds: [],
+        tokens: {},
+        createdAt: Date.now()
+      };
+
+      if (Array.isArray(initialCandidates)) {
+        initialCandidates.forEach(c => addCandidateToBoard(board, c));
+      }
+
+      store.boards.unshift(board);
+      stTL.division = div;
+      stTL.activeBoardIdByDiv[div] = board.id;
+      await persist();
+      renderTierListsV2();
+      toast('Tier List creada');
+    },
+
+    async renameBoard() {
+      const board = getActiveBoard();
+      if (!board) return;
+      const next = window.prompt('Nuevo título de la Tier List:', board.title);
+      if (!next || !next.trim()) return;
+      board.title = next.trim();
+      await persist();
+      renderTierListsV2();
+    },
+
+    async deleteBoard() {
+      const store = ensureTierStore();
+      const board = getActiveBoard();
+      if (!store || !board || !window.confirm(`¿Eliminar la Tier List "${board.title}"?`)) return;
+      store.boards = store.boards.filter(b => b.id !== board.id);
+      delete stTL.activeBoardIdByDiv[stTL.division];
+      await persist();
+      renderTierListsV2();
+      toast('Tier List eliminada', 'info');
+    },
+
+    async addRow() {
+      const board = getActiveBoard();
+      if (!board) return;
+      const label = window.prompt('Etiqueta de la nueva fila (ej: SS, E, Favoritos):', 'E');
+      if (!label || !label.trim()) return;
+      board.rows.push({ id: uid('row'), label: label.trim(), color: '#94a3b8', tokenIds: [] });
+      await persist();
+      renderTierListsV2();
+    },
+
+    async editRow(rowId) {
+      const board = getActiveBoard();
+      const row = board?.rows?.find(r => r.id === rowId);
+      if (!row) return;
+      const label = window.prompt('Nombre del escalón:', row.label);
+      if (label && label.trim()) row.label = label.trim();
+      const col = window.prompt('Color HEX (ej: #ff5252, #00e054, #feca57, #c084fc):', row.color);
+      if (col && /^#[0-9a-fA-F]{3,8}$/.test(col.trim())) row.color = col.trim();
+      await persist();
+      renderTierListsV2();
+    },
+
+    async moveRow(idx, delta) {
+      const board = getActiveBoard();
+      if (!board) return;
+      const target = idx + delta;
+      if (target < 0 || target >= board.rows.length) return;
+      const [moved] = board.rows.splice(idx, 1);
+      board.rows.splice(target, 0, moved);
+      await persist();
+      renderTierListsV2();
+    },
+
+    async deleteRow(rowId) {
+      const board = getActiveBoard();
+      const row = board?.rows?.find(r => r.id === rowId);
+      if (!row || !window.confirm(`¿Quitar la fila "${row.label}"? Sus fichas regresarán a la bandeja.`)) return;
+      board.poolIds.push(...(row.tokenIds || []));
+      board.rows = board.rows.filter(r => r.id !== rowId);
+      await persist();
+      renderTierListsV2();
+    },
+
+    async resetAllToPool() {
+      const board = getActiveBoard();
+      if (!board || !window.confirm('¿Devolver todas las fichas clasificadas a la bandeja inferior?')) return;
+      board.rows.forEach(r => {
+        board.poolIds.push(...(r.tokenIds || []));
+        r.tokenIds = [];
+      });
+      await persist();
+      renderTierListsV2();
+    },
+
+    // Drag & Drop + Clic-para-mover
+    onDragStart(ev, tokenId) {
+      stTL.dragTokenId = tokenId;
+      if (ev.dataTransfer) ev.dataTransfer.setData('text/plain', tokenId);
+    },
+    onDragOver(ev) {
+      ev.preventDefault();
+      ev.currentTarget?.classList?.add('drag-over');
+    },
+    onDragLeave(ev) {
+      ev.currentTarget?.classList?.remove('drag-over');
+    },
+    async onDrop(ev, targetType, rowId) {
+      ev.preventDefault();
+      ev.currentTarget?.classList?.remove('drag-over');
+      const tokenId = stTL.dragTokenId || ev.dataTransfer?.getData('text/plain');
+      stTL.dragTokenId = null;
+      const board = getActiveBoard();
+      if (!board || !tokenId) return;
+      moveTokenToTarget(board, tokenId, targetType, rowId);
+      stTL.selectedTokenId = null;
+      await persist();
+      renderTierListsV2();
+    },
+
+    toggleSelectToken(ev, tokenId) {
+      ev.stopPropagation();
+      stTL.selectedTokenId = (stTL.selectedTokenId === tokenId) ? null : tokenId;
+      renderTierListsV2();
+    },
+    clearSelection() {
+      stTL.selectedTokenId = null;
+      renderTierListsV2();
+    },
+    async placeSelectedInto(targetType, rowId) {
+      if (!stTL.selectedTokenId) return;
+      const board = getActiveBoard();
+      if (!board) return;
+      moveTokenToTarget(board, stTL.selectedTokenId, targetType, rowId);
+      stTL.selectedTokenId = null;
+      await persist();
+      renderTierListsV2();
+    },
+    async handleZoneClick(ev, targetType, rowId) {
+      if (!stTL.selectedTokenId) return;
+      if (ev.target.closest('[data-token-id]')) return;
+      await this.placeSelectedInto(targetType, rowId);
+    },
+
+    async removeToken(ev, tokenId) {
+      ev.stopPropagation();
+      const board = getActiveBoard();
+      if (!board) return;
+      delete board.tokens[tokenId];
+      board.poolIds = (board.poolIds || []).filter(id => id !== tokenId);
+      board.rows.forEach(r => { r.tokenIds = (r.tokenIds || []).filter(id => id !== tokenId); });
+      if (stTL.selectedTokenId === tokenId) stTL.selectedTokenId = null;
+      await persist();
+      renderTierListsV2();
+    },
+
+    // Importador
+    openImporter: openImporterModal,
+    closeImporter: closeImporterModal,
+    setImpSource(src) {
+      if (!stTL.importer) return;
+      stTL.importer.source = src;
+      stTL.importer.folderId = 'all';
+      renderImporterModal();
+    },
+    setImpFolder(fid) {
+      if (!stTL.importer) return;
+      stTL.importer.folderId = fid;
+      renderImporterModal();
+    },
+    setImpQuery(val) {
+      if (!stTL.importer) return;
+      stTL.importer.q = val || '';
+      const pos = document.getElementById('mv-tl2-imp-q')?.selectionStart || stTL.importer.q.length;
+      renderImporterModal();
+      const inp = document.getElementById('mv-tl2-imp-q');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    toggleImpOpt(key, checked) {
+      if (!stTL.importer) return;
+      stTL.importer[key] = !!checked;
+      renderImporterModal();
+    },
+    async toggleSingleCandidate(idx) {
+      const board = getActiveBoard();
+      const imp = stTL.importer;
+      if (!board || !imp) return;
+      const list = collectImportCandidates(imp);
+      const cand = list[idx];
+      if (!cand) return;
+
+      const existing = Object.values(board.tokens || {}).find(t => t.refKey === cand.refKey);
+      if (existing) {
+        delete board.tokens[existing.id];
+        board.poolIds = (board.poolIds || []).filter(id => id !== existing.id);
+        board.rows.forEach(r => { r.tokenIds = (r.tokenIds || []).filter(id => id !== existing.id); });
+      } else {
+        addCandidateToBoard(board, cand);
+      }
+      await persist();
+      renderImporterModal();
+      renderTierListsV2();
+    },
+    async importAllFiltered() {
+      const board = getActiveBoard();
+      const imp = stTL.importer;
+      if (!board || !imp) return;
+      const list = collectImportCandidates(imp);
+      let added = 0;
+      list.forEach(c => { if (addCandidateToBoard(board, c)) added++; });
+      await persist();
+      closeImporterModal();
+      renderTierListsV2();
+      toast(`${added} ficha(s) importadas a la bandeja`);
+    },
+
+    // Puente 1-clic desde cualquier carpeta abierta en Bóveda hacia Tier Lists
+    async sendCurrentBovedaFolderToTierList() {
+      const bSec = document.getElementById('view-characters');
+      if (!bSec) return;
+      // Detectar pilar y carpeta activa desde el DOM de Bóveda
+      let pillar = 'characters';
+      ['characters', 'armaments', 'systems', 'codex'].forEach(p => {
+        const btn = bSec.querySelector(`button[onclick*="MVBoveda.setPillar('${p}')"]`);
+        if (btn && btn.className.includes('bg-[#1b222c]')) pillar = p;
+      });
+      const crumbBtns = Array.from(bSec.querySelectorAll('button[onclick*="MVBoveda.openFolder("]'));
+      const lastCrumb = crumbBtns[crumbBtns.length - 1];
+      const fMatch = (lastCrumb?.getAttribute('onclick') || '').match(/openFolder\(['"]([^'"]+)['"]\)/);
+      const folderId = fMatch ? fMatch[1] : 'all';
+
+      const cands = collectImportCandidates({ source: pillar, folderId, includeSub: true, includeForms: false, includeDerivs: false, q: '' });
+      if (!cands.length) {
+        toast('Esta carpeta aún no tiene fichas para enviar a Tier List', 'info');
+        return;
+      }
+
+      const folderLabel = folderId !== 'all' ? getFolderPathLabel(folderId) : TL_DIVISIONS.find(d => d.id === pillar)?.label;
+      await this.createBoardPrompt(`Tier List: ${folderLabel}`, pillar, cands);
+
+      // Cambiar automáticamente a la pestaña de Tier Lists
+      const tlSec = findTierListSection();
+      if (tlSec) {
+        const tabKey = tlSec.id.replace(/^view-/, '');
+        if (typeof window.switchTab === 'function') window.switchTab(tabKey);
+        const navBtn = document.querySelector(`[onclick*="switchTab('${tabKey}')"], [onclick*='switchTab("${tabKey}")']`);
+        if (navBtn && tlSec.classList.contains('hidden')) navBtn.click();
+        setTimeout(renderTierListsV2, 60);
+      }
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 9. CONTROLADOR RAÍZ SOBRE LA SECCIÓN DE TIER LISTS + BÓVEDA
+   * ------------------------------------------------------------------------ */
+  function initM2() {
+    injectM2Styles();
+    ensureTierStore();
+
+    const tlSec = findTierListSection();
+    if (tlSec && !tlSec.dataset.mvM2Observed) {
+      tlSec.dataset.mvM2Observed = '1';
+      const obs = new MutationObserver(() => {
+        if (tlRenderGuard || tlSec.classList.contains('hidden')) return;
+        if (!tlSec.querySelector('button[onclick*="MVTierListsV2.setDivision("]')) {
+          renderTierListsV2();
+        }
+      });
+      obs.observe(tlSec, { attributes: true, attributeFilter: ['class'], childList: true });
+      if (!tlSec.classList.contains('hidden')) renderTierListsV2();
+    }
+
+    const bovSec = document.getElementById('view-characters');
+    if (bovSec && !bovSec.dataset.mvM2BovObs) {
+      bovSec.dataset.mvM2BovObs = '1';
+      const bObs = new MutationObserver(() => injectSendToTierListInBoveda());
+      bObs.observe(bovSec, { childList: true, subtree: true });
+      injectSendToTierListInBoveda();
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('mv-tl2-import-modal')) closeImporterModal();
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM2, 1200));
+  } else {
+    setTimeout(initM2, 1200);
+  }
+  window.addEventListener('load', () => setTimeout(initM2, 1700));
+})();
+</script>
+
+
 
 
 
