@@ -20193,6 +20193,755 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- ENTREGA 2.4b: PERSONAJES MULTI-OBRA (SYNC MÚLTIPLE CON ESTANTERÍA)    -->
+<!--               + ELIMINACIÓN LIMPIA DEL SISTEMA DE CARTAS / CROMOS     -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 2.4a  -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. ACCESO SEGURO A DATOS Y MIGRACIÓN AUTOMÁTICA A sourceItemIds[]
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  function ensureVault() {
+    const st = getAppState();
+    return st?.settings?.charVault || null;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getShelfItems() {
+    const st = getAppState();
+    return (st && Array.isArray(st.items)) ? st.items : [];
+  }
+
+  function getWorkById(id) {
+    if (!id) return null;
+    return getShelfItems().find(i => i.id === id) || null;
+  }
+
+  function getMasterById(id) {
+    const v = ensureVault();
+    return (v && id) ? (v.masters || []).find(m => m.id === id) || null : null;
+  }
+
+  // Normaliza cualquier versión para garantizar version.sourceItemIds = [...] y version.linkedItemCharRefs = [...]
+  function normalizeVersionWorks(ver) {
+    if (!ver) return [];
+    const set = new Set();
+    if (Array.isArray(ver.sourceItemIds)) {
+      ver.sourceItemIds.forEach(id => { if (id && getWorkById(id)) set.add(id); });
+    }
+    if (ver.sourceItemId && getWorkById(ver.sourceItemId)) {
+      set.add(ver.sourceItemId);
+    }
+    const arr = Array.from(set);
+    ver.sourceItemIds = arr;
+    // Mantener sourceItemId apuntando a la primera obra para compatibilidad con vistas previas
+    ver.sourceItemId = arr[0] || '';
+
+    if (!Array.isArray(ver.linkedItemCharRefs)) {
+      ver.linkedItemCharRefs = [];
+      if (ver.linkedItemCharRef && ver.linkedItemCharRef.itemId && ver.linkedItemCharRef.charId) {
+        ver.linkedItemCharRefs.push({ ...ver.linkedItemCharRef });
+      }
+    }
+    return arr;
+  }
+
+  function migrateAllMastersToMultiWork() {
+    const vault = ensureVault();
+    if (!vault || !Array.isArray(vault.masters)) return;
+    vault.masters.forEach(m => {
+      (m.versions || []).forEach(v => normalizeVersionWorks(v));
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * 2. REMOVER EL ÁLBUM DE CARTAS / CROMOS DE TODA LA INTERFAZ
+   * ------------------------------------------------------------------------ */
+  function removeAlbumFeature() {
+    document.getElementById('mv-tcg-inspect-modal')?.remove();
+
+    // Ocultar y retirar cualquier botón de sub-pestaña que apunte a 'album'
+    const sec = document.getElementById('view-characters');
+    if (sec) {
+      sec.querySelectorAll(`button[onclick*="setSubTab('album')"], button[onclick*='setSubTab("album")']`).forEach(btn => {
+        btn.remove();
+      });
+      // Si por alguna razón el usuario estaba parado en 'album', devolverlo a 'characters'
+      if (sec.querySelector('.mv-tcg-card') && window.MVVault && typeof window.MVVault.setSubTab === 'function') {
+        window.MVVault.setSubTab('characters');
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. SINCRONIZACIÓN BIDIRECCIONAL MULTI-OBRA (1 VERSIÓN ↔ N OBRAS)
+   * ------------------------------------------------------------------------ */
+  let multiSyncLock = false;
+
+  async function syncMultiWorkVaultToShelf(shouldPersist = true) {
+    if (multiSyncLock) return false;
+    const vault = ensureVault();
+    const items = getShelfItems();
+    if (!vault || !items.length) return false;
+
+    multiSyncLock = true;
+    let changed = false;
+
+    try {
+      migrateAllMastersToMultiWork();
+      const validPairs = new Set(); // "itemId::charId" activos
+
+      (vault.masters || []).forEach(master => {
+        const versions = Array.isArray(master.versions) ? master.versions : [];
+
+        // Contar cuántas versiones del MISMO maestro participan en una misma obra
+        const workVerCount = {};
+        versions.forEach(v => {
+          normalizeVersionWorks(v).forEach(wId => {
+            workVerCount[wId] = (workVerCount[wId] || 0) + 1;
+          });
+        });
+
+        versions.forEach(v => {
+          const workIds = normalizeVersionWorks(v);
+          const vPhotos = Array.isArray(v.photos) ? v.photos : [];
+          const vAv = (v.avatarIdx >= 0 && v.avatarIdx < vPhotos.length) ? v.avatarIdx : 0;
+
+          // Limpiar referencias viejas de obras que se desmarcaron en esta versión
+          v.linkedItemCharRefs = (v.linkedItemCharRefs || []).filter(ref => {
+            if (!ref || !ref.itemId) return false;
+            if (workIds.includes(ref.itemId)) return true;
+            const oldWork = getWorkById(ref.itemId);
+            if (oldWork && Array.isArray(oldWork.characters)) {
+              const idx = oldWork.characters.findIndex(c =>
+                c.id === ref.charId && (c.syncedFromVault || c.vaultMasterId === master.id)
+              );
+              if (idx > -1) {
+                oldWork.characters.splice(idx, 1);
+                changed = true;
+              }
+            }
+            changed = true;
+            return false;
+          });
+
+          // Sincronizar con cada una de las obras vinculadas a esta versión
+          workIds.forEach(wId => {
+            const targetItem = getWorkById(wId);
+            if (!targetItem) return;
+            if (!Array.isArray(targetItem.characters)) targetItem.characters = [];
+
+            let ref = v.linkedItemCharRefs.find(r => r.itemId === wId) || null;
+            let shelfChar = ref ? targetItem.characters.find(c => c.id === ref.charId) : null;
+
+            if (!shelfChar) {
+              shelfChar = targetItem.characters.find(c =>
+                c.vaultMasterId === master.id && c.vaultVersionId === v.id
+              ) || null;
+            }
+            // Evitar duplicar si el personaje había sido creado antes en esa obra y luego promovido
+            if (!shelfChar && v.linkedItemCharRef && v.linkedItemCharRef.itemId === wId) {
+              shelfChar = targetItem.characters.find(c => c.id === v.linkedItemCharRef.charId) || null;
+            }
+
+            const desiredName = (workVerCount[wId] > 1 && v.label)
+              ? `${master.name} (${v.label})`
+              : master.name;
+
+            const desiredRole = [
+              master.entityType === 'bestiary' ? (master.threatTag || 'Bestiario') : '',
+              v.label && v.label !== targetItem.title ? v.label : '',
+              master.alias || ''
+            ].filter(Boolean).join(' · ');
+
+            if (!shelfChar) {
+              shelfChar = {
+                id: uid('chr'),
+                name: desiredName,
+                role: desiredRole,
+                avatarIdx: vAv,
+                photos: [...vPhotos],
+                syncedFromVault: true,
+                vaultMasterId: master.id,
+                vaultVersionId: v.id
+              };
+              targetItem.characters.push(shelfChar);
+              v.linkedItemCharRefs.push({ itemId: wId, charId: shelfChar.id });
+              changed = true;
+            } else {
+              if (!ref) {
+                v.linkedItemCharRefs.push({ itemId: wId, charId: shelfChar.id });
+                changed = true;
+              } else if (ref.charId !== shelfChar.id) {
+                ref.charId = shelfChar.id;
+                changed = true;
+              }
+              if (shelfChar.vaultMasterId !== master.id || shelfChar.vaultVersionId !== v.id) {
+                shelfChar.vaultMasterId = master.id;
+                shelfChar.vaultVersionId = v.id;
+                changed = true;
+              }
+              if (shelfChar.name !== desiredName) {
+                shelfChar.name = desiredName;
+                changed = true;
+              }
+              if (desiredRole && shelfChar.role !== desiredRole) {
+                shelfChar.role = desiredRole;
+                changed = true;
+              }
+
+              const sPhotos = Array.isArray(shelfChar.photos) ? shelfChar.photos : [];
+              if (vPhotos.length > 0 && (sPhotos.length !== vPhotos.length || sPhotos[0] !== vPhotos[0] || shelfChar.avatarIdx !== vAv)) {
+                shelfChar.photos = [...vPhotos];
+                shelfChar.avatarIdx = vAv;
+                changed = true;
+              } else if (vPhotos.length === 0 && sPhotos.length > 0) {
+                v.photos = [...sPhotos];
+                v.avatarIdx = shelfChar.avatarIdx || 0;
+                changed = true;
+              }
+            }
+
+            validPairs.add(`${wId}::${shelfChar.id}`);
+          });
+
+          v.linkedItemCharRef = v.linkedItemCharRefs[0] || null;
+        });
+      });
+
+      // Limpiar personajes auto-sincronizados huérfanos en todas las obras
+      items.forEach(item => {
+        if (!Array.isArray(item.characters)) return;
+        const before = item.characters.length;
+        item.characters = item.characters.filter(ch => {
+          if (!ch.syncedFromVault) return true;
+          return validPairs.has(`${item.id}::${ch.id}`);
+        });
+        if (item.characters.length !== before) changed = true;
+      });
+
+      if (changed && shouldPersist) {
+        await persist();
+      }
+    } finally {
+      multiSyncLock = false;
+    }
+    return changed;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. REEMPLAZO VISUAL EN FICHA DE PERSONAJE: SELECTOR MULTI-OBRA + HERO
+   * ------------------------------------------------------------------------ */
+  const mwState = {
+    pickerTarget: null, // { masterId, versionId }
+    search: ''
+  };
+
+  function injectM24bStyles() {
+    if (document.getElementById('mv-m24b-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'mv-m24b-styles';
+    st.textContent = `
+      /* Ocultar de inmediato cualquier rastro residual de botón Álbum */
+      #view-characters button[onclick*="setSubTab('album')"],
+      #view-characters button[onclick*='setSubTab("album")'] {
+        display: none !important;
+      }
+      #mv-multiwork-modal {
+        backdrop-filter: blur(8px);
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function detectOpenModalContext(modal) {
+    const delBtn = modal.querySelector('button[onclick*="MVArsenal.deleteMaster("]');
+    const mMatch = (delBtn?.getAttribute('onclick') || '').match(/deleteMaster\(['"]([^'"]+)['"]\)/);
+    if (!mMatch) return null;
+    const master = getMasterById(mMatch[1]);
+    if (!master) return null;
+
+    const activePill = modal.querySelector('.mv-ver-pill-card.is-active');
+    const vMatch = (activePill?.getAttribute('onclick') || '').match(/selectVersion\(['"]([^'"]+)['"]\)/);
+    const versions = Array.isArray(master.versions) ? master.versions : [];
+    const version = (vMatch ? versions.find(v => v.id === vMatch[1]) : null) || versions[0] || null;
+    if (!version) return null;
+
+    return { master, version };
+  }
+
+  function upgradeModalToMultiWork() {
+    const modal = document.getElementById('mv-vault-modal');
+    if (!modal) return;
+    const ctx = detectOpenModalContext(modal);
+    if (!ctx) return;
+
+    const { master, version } = ctx;
+    const workIds = normalizeVersionWorks(version);
+    const linkedWorks = workIds.map(id => getWorkById(id)).filter(Boolean);
+
+    // A. Actualizar píldora de obras en el Hero Banner si tiene 2+ obras
+    const heroBookIcon = modal.querySelector('.mv-hero-banner .fa-book-open');
+    const heroPill = heroBookIcon ? heroBookIcon.closest('span') : null;
+    if (heroPill && linkedWorks.length > 1 && heroPill.dataset.mvMwUpdated !== workIds.join(',')) {
+      heroPill.dataset.mvMwUpdated = workIds.join(',');
+      const extra = linkedWorks.length - 1;
+      heroPill.title = linkedWorks.map(w => w.title).join(' • ');
+      heroPill.innerHTML = `
+        <i class="fa-solid fa-book-open text-[#40bcf4] text-[9.5px] mr-1"></i>
+        <span>${esc(linkedWorks[0].title)}</span>
+        <span class="ml-1 px-1.5 py-0.2 rounded bg-[#40bcf4]/20 text-[#40bcf4] text-[9.5px] font-black">+${extra} más</span>
+      `;
+    }
+
+    // B. Reemplazar el <select> simple de "Obra en tu Estantería" por el bloque Multi-Obra
+    const oldSelect = modal.querySelector('select[onchange*="MVArsenal.updateVersionWork("]');
+    if (!oldSelect) return;
+    const fieldWrapper = oldSelect.parentElement;
+    if (!fieldWrapper) return;
+
+    fieldWrapper.innerHTML = `
+      <div class="flex items-center justify-between mb-1.5">
+        <label class="block text-[10px] font-bold uppercase text-[#8c9baa]">
+          Obras en tu Estantería (${linkedWorks.length})
+        </label>
+        <button type="button"
+                onclick="window.MVMultiWork.openPicker('${esc(master.id)}', '${esc(version.id)}')"
+                class="px-2 py-0.5 rounded-lg bg-[#40bcf4]/15 hover:bg-[#40bcf4] text-[#40bcf4] hover:text-black border border-[#40bcf4]/35 text-[10px] font-extrabold transition-colors">
+          <i class="fa-solid fa-plus mr-0.5 text-[8.5px]"></i>Vincular obras
+        </button>
+      </div>
+
+      ${linkedWorks.length === 0 ? `
+        <button type="button"
+                onclick="window.MVMultiWork.openPicker('${esc(master.id)}', '${esc(version.id)}')"
+                class="w-full min-h-[36px] px-3 py-1.5 rounded-xl bg-[#181e26] hover:bg-[#1e2630] border border-dashed border-white/15 text-[#7c8a99] hover:text-white text-xs text-left flex items-center justify-between transition-colors">
+          <span>— Sin obras vinculadas —</span>
+          <span class="text-[10.5px] font-bold text-[#40bcf4]">Elegir</span>
+        </button>
+      ` : `
+        <div class="p-2 rounded-xl bg-[#181e26] border border-white/10 flex flex-wrap gap-1.5">
+          ${linkedWorks.map(w => `
+            <span class="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 rounded-lg bg-[#101419] border border-[#40bcf4]/35 text-[11px] font-bold text-white max-w-full">
+              <i class="fa-solid fa-book-open text-[#40bcf4] text-[9px] flex-shrink-0"></i>
+              <span class="truncate max-w-[155px]" title="${esc(w.title)}">${esc(w.title)}</span>
+              ${w.gotyYear ? `<span class="text-[9.5px] text-[#8c9baa]">(${esc(w.gotyYear)})</span>` : ''}
+              <button type="button"
+                      onclick="window.MVMultiWork.removeWork('${esc(master.id)}', '${esc(version.id)}', '${esc(w.id)}')"
+                      title="Desvincular de ${esc(w.title)}"
+                      class="text-[#7c8a99] hover:text-red-400 text-[10px] ml-0.5">✕</button>
+            </span>
+          `).join('')}
+        </div>
+      `}
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. MODAL SELECTOR MULTI-OBRA CON BUSCADOR Y CASILLAS
+   * ------------------------------------------------------------------------ */
+  function openMultiWorkPicker(masterId, versionId) {
+    mwState.pickerTarget = { masterId, versionId };
+    mwState.search = '';
+    renderMultiWorkPicker();
+  }
+
+  function closeMultiWorkPicker() {
+    mwState.pickerTarget = null;
+    document.getElementById('mv-multiwork-modal')?.remove();
+  }
+
+  function renderMultiWorkPicker() {
+    if (!mwState.pickerTarget) return;
+    const { masterId, versionId } = mwState.pickerTarget;
+    const master = getMasterById(masterId);
+    const version = (master?.versions || []).find(v => v.id === versionId);
+    if (!master || !version) { closeMultiWorkPicker(); return; }
+
+    const selectedSet = new Set(normalizeVersionWorks(version));
+    const q = mwState.search.trim().toLowerCase();
+
+    const works = getShelfItems()
+      .filter(it => !q || `${it.title || ''} ${it.gotyYear || ''} ${it.format || ''}`.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const sa = selectedSet.has(a.id) ? 0 : 1;
+        const sb = selectedSet.has(b.id) ? 0 : 1;
+        if (sa !== sb) return sa - sb;
+        return (a.title || '').localeCompare(b.title || '');
+      });
+
+    let modal = document.getElementById('mv-multiwork-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mv-multiwork-modal';
+      modal.className = 'fixed inset-0 z-[78] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      modal.onclick = (e) => { if (e.target === modal) closeMultiWorkPicker(); };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div class="w-full max-w-xl max-h-[86vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between gap-2 flex-shrink-0">
+          <div class="min-w-0">
+            <h3 class="text-sm font-black text-white truncate flex items-center gap-2">
+              <i class="fa-solid fa-layer-group text-[#40bcf4]"></i>
+              <span>Obras de ${esc(master.name)} (${esc(version.label || 'Versión')})</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">Marca todas las obras donde aparece esta versión; se sincronizará en cada una.</p>
+          </div>
+          <button type="button" onclick="window.MVMultiWork.closePicker()"
+                  class="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.15] text-[#9ab] hover:text-white flex items-center justify-center">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c]/70 border-b border-white/[0.06] flex-shrink-0">
+          <input id="mv-mw-search-inp" type="text" value="${esc(mwState.search)}"
+                 placeholder="Buscar obra por título, formato o año..."
+                 oninput="window.MVMultiWork.setSearch(this.value)"
+                 class="w-full h-9 px-3 rounded-xl bg-[#101418] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4 space-y-1.5">
+          ${works.length === 0 ? `
+            <div class="py-10 text-center text-xs text-[#8c9baa]">No se encontraron obras en tu Estantería con ese filtro.</div>
+          ` : works.map(w => {
+            const isOn = selectedSet.has(w.id);
+            const cov = w.coverData || w.cover || w.image || '';
+            return `
+              <div onclick="window.MVMultiWork.toggleWork('${esc(w.id)}')"
+                   class="p-2 rounded-xl border cursor-pointer transition-all flex items-center gap-3 ${
+                     isOn
+                       ? 'bg-[#40bcf4]/12 border-[#40bcf4]/55'
+                       : 'bg-[#12161b] border-white/[0.07] hover:border-white/25'
+                   }">
+                <div class="w-8 h-11 rounded overflow-hidden bg-[#1a2028] flex items-center justify-center flex-shrink-0 border border-white/10">
+                  ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-[10px] text-[#53606e]"></i>`}
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-xs font-extrabold text-white truncate">${esc(w.title)}</div>
+                  <div class="text-[10px] text-[#8c9baa]">
+                    ${esc([w.format || '', w.gotyYear || ''].filter(Boolean).join(' · ') || 'Obra en Estantería')}
+                  </div>
+                </div>
+                <span class="w-6 h-6 rounded-lg border flex items-center justify-center text-xs font-black flex-shrink-0 ${
+                  isOn ? 'bg-[#00e054] text-black border-[#00e054]' : 'bg-black/50 text-transparent border-white/25'
+                }">✓</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex items-center justify-between flex-shrink-0">
+          <span class="text-xs text-[#9ab]">Vinculadas: <strong class="text-white">${selectedSet.size}</strong> obra(s)</span>
+          <button type="button" onclick="window.MVMultiWork.closePicker()"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. FILTRO GLOBAL "TODAS LAS OBRAS" COMPATIBLE CON MULTI-OBRA
+   *    (Permite que en Personajes y Bestiario salgan las fichas aunque la obra
+   *     filtrada sea su 2.ª, 3.ª o 4.ª aparición)
+   * ------------------------------------------------------------------------ */
+  let activeVaultWorkFilter = 'all';
+
+  function refreshGlobalWorkDropdownAndCards() {
+    const sec = document.getElementById('view-characters');
+    const vault = ensureVault();
+    if (!sec || !vault) return;
+
+    // 1. Asegurar que el <select> de obras en Personajes / Bestiario incluya también las obras secundarias
+    const workSel = sec.querySelector('select[onchange*="setWorkFilter("], select[onchange*="setBestiaryWork("]');
+    if (workSel) {
+      const isBestiaryTab = (workSel.getAttribute('onchange') || '').includes('setBestiaryWork');
+      const relevantMasters = (vault.masters || []).filter(m =>
+        isBestiaryTab ? m.entityType === 'bestiary' : (!m.entityType || m.entityType === 'character')
+      );
+
+      const existingOpts = new Set(Array.from(workSel.options).map(o => o.value));
+      relevantMasters.forEach(m => {
+        (m.versions || []).forEach(v => {
+          normalizeVersionWorks(v).forEach(wId => {
+            if (!existingOpts.has(wId)) {
+              const w = getWorkById(wId);
+              if (w) {
+                const opt = document.createElement('option');
+                opt.value = wId;
+                opt.textContent = w.title;
+                workSel.appendChild(opt);
+                existingOpts.add(wId);
+              }
+            }
+          });
+        });
+      });
+
+      if (activeVaultWorkFilter !== 'all' && existingOpts.has(activeVaultWorkFilter)) {
+        workSel.value = activeVaultWorkFilter;
+      }
+    }
+  }
+
+  /* Conmutación temporal de sourceItemId antes de renderizar cuando hay un filtro de obra activo:
+     así el render nativo de 1.1 y 1.2 muestra automáticamente al personaje si CUALQUIERA de sus obras coincide */
+  function alignPrimaryWorkForFilter(workId) {
+    if (!workId || workId === 'all') return;
+    const vault = ensureVault();
+    if (!vault) return;
+    (vault.masters || []).forEach(m => {
+      (m.versions || []).forEach(v => {
+        const ids = normalizeVersionWorks(v);
+        if (ids.includes(workId)) {
+          v.sourceItemId = workId;
+        } else {
+          v.sourceItemId = ids[0] || '';
+        }
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. API PÚBLICA Y HOOKS LIMPIOS
+   * ------------------------------------------------------------------------ */
+  async function updateVersionWorksList(masterId, versionId, nextIds) {
+    const master = getMasterById(masterId);
+    const version = (master?.versions || []).find(v => v.id === versionId);
+    if (!master || !version) return;
+
+    version.sourceItemIds = Array.from(new Set(nextIds.filter(id => !!getWorkById(id))));
+    version.sourceItemId = version.sourceItemIds[0] || '';
+
+    const worksTitles = version.sourceItemIds.map(id => getWorkById(id)?.title).filter(Boolean);
+    if (worksTitles.length > 0) {
+      version.sourceTitle = worksTitles.join(' · ');
+      const firstWork = getWorkById(version.sourceItemIds[0]);
+      if (!version.year && firstWork?.gotyYear) version.year = firstWork.gotyYear;
+    }
+
+    await persist();
+    await syncMultiWorkVaultToShelf(true);
+
+    // Refrescar modal de personaje y vista de fondo
+    if (window.MVArsenal && document.getElementById('mv-vault-modal')) {
+      window.MVArsenal.selectVersion(version.id);
+    }
+    window.MVVault?.render();
+  }
+
+  window.MVMultiWork = {
+    openPicker: openMultiWorkPicker,
+    closePicker: closeMultiWorkPicker,
+    syncNow: () => syncMultiWorkVaultToShelf(true),
+    getVersionWorkIds: normalizeVersionWorks,
+
+    setSearch(val) {
+      mwState.search = val || '';
+      const pos = document.getElementById('mv-mw-search-inp')?.selectionStart || mwState.search.length;
+      renderMultiWorkPicker();
+      const inp = document.getElementById('mv-mw-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+
+    async toggleWork(workId) {
+      if (!mwState.pickerTarget) return;
+      const { masterId, versionId } = mwState.pickerTarget;
+      const master = getMasterById(masterId);
+      const version = (master?.versions || []).find(v => v.id === versionId);
+      if (!version) return;
+
+      const list = normalizeVersionWorks(version).slice();
+      const idx = list.indexOf(workId);
+      if (idx > -1) list.splice(idx, 1);
+      else list.push(workId);
+
+      await updateVersionWorksList(masterId, versionId, list);
+      renderMultiWorkPicker();
+    },
+
+    async removeWork(masterId, versionId, workId) {
+      const master = getMasterById(masterId);
+      const version = (master?.versions || []).find(v => v.id === versionId);
+      if (!version) return;
+      const list = normalizeVersionWorks(version).filter(id => id !== workId);
+      await updateVersionWorksList(masterId, versionId, list);
+      toast('Obra desvinculada de esta versión', 'info');
+    }
+  };
+
+  function initM24b() {
+    injectM24bStyles();
+    migrateAllMastersToMultiWork();
+    removeAlbumFeature();
+
+    // 1. Redirigir la sincronización del 1.3 hacia la sincronización Multi-Obra
+    if (window.MVCardBridge) {
+      window.MVCardBridge.syncNow = () => syncMultiWorkVaultToShelf(true);
+      window.MVCardBridge.inspectCard = () => {};
+    }
+
+    // 2. Interceptar filtros de obra y getUnlinkedShelfCharacters en MVVault
+    if (window.MVVault && !window.MVVault._m24bHooked) {
+      window.MVVault._m24bHooked = true;
+
+      // Evitar que personajes ya sincronizados en obras múltiples salgan duplicados como "Desde Obras"
+      window.MVVault.getUnlinkedShelfCharacters = function () {
+        const vault = ensureVault();
+        const linked = new Set();
+        (vault?.masters || []).forEach(m => {
+          (m.versions || []).forEach(v => {
+            if (v.linkedItemCharRef?.itemId && v.linkedItemCharRef?.charId) {
+              linked.add(`${v.linkedItemCharRef.itemId}::${v.linkedItemCharRef.charId}`);
+            }
+            (v.linkedItemCharRefs || []).forEach(r => {
+              if (r?.itemId && r?.charId) linked.add(`${r.itemId}::${r.charId}`);
+            });
+          });
+        });
+
+        const list = [];
+        getShelfItems().forEach(item => {
+          (item.characters || []).forEach(ch => {
+            if (ch.syncedFromVault || ch.vaultMasterId) return;
+            const key = `${item.id}::${ch.id}`;
+            if (linked.has(key)) return;
+            const photos = Array.isArray(ch.photos) ? ch.photos : [];
+            const avIdx = (ch.avatarIdx >= 0 && ch.avatarIdx < photos.length) ? ch.avatarIdx : 0;
+            list.push({
+              key,
+              itemId: item.id,
+              itemTitle: item.title || 'Sin título',
+              itemYear: item.gotyYear || '',
+              itemFormat: item.format || '',
+              charId: ch.id,
+              name: ch.name || 'Personaje',
+              role: ch.role || '',
+              avatar: photos[avIdx] || photos[0] || '',
+              photos
+            });
+          });
+        });
+        return list;
+      };
+
+      const origSetWork = window.MVVault.setWorkFilter;
+      if (typeof origSetWork === 'function') {
+        window.MVVault.setWorkFilter = function (workId) {
+          activeVaultWorkFilter = workId || 'all';
+          alignPrimaryWorkForFilter(activeVaultWorkFilter);
+          return origSetWork.apply(this, arguments);
+        };
+      }
+
+      const origSetSubTab = window.MVVault.setSubTab;
+      if (typeof origSetSubTab === 'function') {
+        window.MVVault.setSubTab = function (tabId) {
+          if (tabId === 'album') tabId = 'characters';
+          return origSetSubTab.call(this, tabId);
+        };
+      }
+
+      const origRender = window.MVVault.render;
+      if (typeof origRender === 'function') {
+        window.MVVault.render = function () {
+          alignPrimaryWorkForFilter(activeVaultWorkFilter);
+          const res = origRender.apply(this, arguments);
+          removeAlbumFeature();
+          refreshGlobalWorkDropdownAndCards();
+          return res;
+        };
+      }
+    }
+
+    if (window.MVBestiaryEvo && !window.MVBestiaryEvo._m24bHooked) {
+      window.MVBestiaryEvo._m24bHooked = true;
+      const origBWork = window.MVBestiaryEvo.setBestiaryWork;
+      if (typeof origBWork === 'function') {
+        window.MVBestiaryEvo.setBestiaryWork = function (workId) {
+          activeVaultWorkFilter = workId || 'all';
+          alignPrimaryWorkForFilter(activeVaultWorkFilter);
+          return origBWork.apply(this, arguments);
+        };
+      }
+    }
+
+    // 3. Al abrir la ficha de cualquier obra de la Estantería, asegurar sync multi-obra previo
+    const origOpenDetails = window.openDetailsModal;
+    if (typeof origOpenDetails === 'function' && !origOpenDetails._m24bHooked) {
+      const wrapped = function () {
+        syncMultiWorkVaultToShelf(true);
+        return origOpenDetails.apply(this, arguments);
+      };
+      wrapped._m24bHooked = true;
+      window.openDetailsModal = wrapped;
+    }
+
+    // 4. Observar el modal de Personaje/Bestiario para inyectar siempre el selector Multi-Obra
+    if (!document.body.dataset.mvM24bObs) {
+      document.body.dataset.mvM24bObs = '1';
+      const obs = new MutationObserver(() => {
+        removeAlbumFeature();
+        if (document.getElementById('mv-vault-modal')) {
+          upgradeModalToMultiWork();
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+
+    // Ejecutar migración y primera sincronización limpia
+    syncMultiWorkVaultToShelf(true);
+    if (window.MVVault) window.MVVault.render();
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('mv-multiwork-modal')) {
+      closeMultiWorkPicker();
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM24b, 950));
+  } else {
+    setTimeout(initM24b, 950);
+  }
+  window.addEventListener('load', () => setTimeout(initM24b, 1450));
+})();
+</script>
+
 
 
 
