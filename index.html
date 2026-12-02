@@ -20942,6 +20942,1732 @@
 })();
 </script>
 
+<!-- ===================================================================== -->
+<!-- MÓDULO 1A: REWORK A "BÓVEDA" — MOTOR DE CARPETAS JERÁRQUICAS Y        -->
+<!--            4 PILARES (PERSONAJES · ARMAMENTO · SISTEMAS · CÓDICE)     -->
+<!-- Pegar al final de index.html, justo debajo del cierre </script> 2.4b  -->
+<!-- ===================================================================== -->
+<script>
+(function () {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+   * 1. CONFIGURACIÓN DE LOS 4 PILARES Y ESTADO EN MEMORIA
+   * ------------------------------------------------------------------------ */
+  const PILLARS = [
+    { id: 'characters', label: 'Personajes', icon: 'fa-user-astronaut', color: '#feca57', desc: 'Individuos, Bestiario, Kaijus y Jefes organizados por carpetas.' },
+    { id: 'armaments',  label: 'Armamento',  icon: 'fa-shield-halved',  color: '#40bcf4', desc: 'Mechas / Unidades autónomas combatientes y equipo portátil.' },
+    { id: 'systems',    label: 'Sistemas',   icon: 'fa-wand-sparkles',  color: '#c084fc', desc: 'Sistemas de poder (Stands, Frutas, Susanoo, Hamon) y técnicas derivadas.' },
+    { id: 'codex',      label: 'Códice',     icon: 'fa-book-journal-whills', color: '#00e054', desc: 'Colecciones transversales (Vampiros, Usuarios de Fuego...) que jalan fichas sin duplicar.' }
+  ];
+
+  const stBoveda = {
+    mode: 'pillar',          // 'pillar' | 'legacy' (para abrir Organizaciones / Escala Global)
+    pillar: 'characters',    // 'characters' | 'armaments' | 'systems' | 'codex'
+    folderByPillar: { characters: null, armaments: null, systems: null, codex: null },
+    flatView: false,
+    powerView: false,        // Ranking de poder filtrado a la carpeta actual
+    search: '',
+    entityFilter: 'all',     // En Personajes: 'all' | 'character' | 'bestiary'
+    armFilter: 'all',        // En Armamento: 'all' | 'unit' | 'gear'
+    modal: null              // Estado de modales propios de 1A
+  };
+
+  /* ------------------------------------------------------------------------
+   * 2. ACCESO A DATOS, HELPERS Y MIGRACIÓN NO DESTRUCTIVA
+   * ------------------------------------------------------------------------ */
+  function getAppState() {
+    try { if (typeof appState !== 'undefined' && appState) return appState; } catch (e) {}
+    return window.appState || null;
+  }
+
+  async function persist() {
+    try { if (typeof saveStateToDB === 'function') { await saveStateToDB(); return; } } catch (e) {}
+    if (typeof window.saveStateToDB === 'function') await window.saveStateToDB();
+  }
+
+  function toast(msg, type = 'success') {
+    try { if (typeof showToast === 'function') { showToast(msg, type); return; } } catch (e) {}
+    if (typeof window.showToast === 'function') window.showToast(msg, type);
+  }
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function fileToCompressedDataURL(file, maxSide = 760, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Error leyendo imagen'));
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Imagen inválida'));
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (w > maxSide || h > maxSide) {
+            if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+            else { w = Math.round((w * maxSide) / h); h = maxSide; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(c.toDataURL('image/webp', quality));
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function ensureBovedaData() {
+    const app = getAppState();
+    if (!app) return null;
+    if (!app.settings) app.settings = {};
+    if (!app.settings.charVault) {
+      app.settings.charVault = { masters: [], arsenal: [], organizations: [], evolutions: [] };
+    }
+    const v = app.settings.charVault;
+    if (!Array.isArray(v.masters)) v.masters = [];
+    if (!Array.isArray(v.arsenal)) v.arsenal = [];
+    if (!Array.isArray(v.organizations)) v.organizations = [];
+
+    if (!v.boveda || typeof v.boveda !== 'object') {
+      v.boveda = {
+        migratedV1: false,
+        folders: [],      // { id, pillar, parentId, name, icon, color, codexRefs: [] }
+        systems: []       // { id, name, folderId, image, originMasterId, systemClass, description, derivatives: [], versionLinks: [] }
+      };
+    }
+    if (!Array.isArray(v.boveda.folders)) v.boveda.folders = [];
+    if (!Array.isArray(v.boveda.systems)) v.boveda.systems = [];
+
+    // Migración automática inicial de categorías previas (Arsenal -> Armamento o Sistemas)
+    if (!v.boveda.migratedV1) {
+      v.boveda.migratedV1 = true;
+      const sysCats = new Set(['ability', 'power', 'transformation', 'stand', 'magic']);
+      v.arsenal.forEach(item => {
+        if (sysCats.has(item.category)) {
+          const already = v.boveda.systems.some(s => s.legacyArsenalId === item.id);
+          if (!already) {
+            v.boveda.systems.push({
+              id: uid('sys'),
+              legacyArsenalId: item.id,
+              name: item.name || 'Sistema / Poder',
+              folderId: null,
+              image: item.image || '',
+              originMasterId: item.originMasterId || '',
+              originOwnerName: item.originOwnerName || '',
+              systemClass: item.category === 'transformation' ? 'Transformación / Estado' : 'Habilidad / Sistema',
+              description: item.description || '',
+              derivatives: [],
+              createdAt: item.createdAt || Date.now()
+            });
+          }
+        }
+      });
+    }
+
+    return v;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 3. LÓGICA DEL ÁRBOL DE CARPETAS Y CONTEO RECURSIVO
+   * ------------------------------------------------------------------------ */
+  function getFolders(pillar = null) {
+    const v = ensureBovedaData();
+    if (!v) return [];
+    return pillar ? v.boveda.folders.filter(f => f.pillar === pillar) : v.boveda.folders;
+  }
+
+  function getFolderById(id) {
+    return id ? (getFolders().find(f => f.id === id) || null) : null;
+  }
+
+  function getChildFolders(pillar, parentId) {
+    return getFolders(pillar)
+      .filter(f => (f.parentId || null) === (parentId || null))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  }
+
+  function getBreadcrumb(folderId) {
+    const trail = [];
+    let cur = getFolderById(folderId);
+    const guard = new Set();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      trail.unshift(cur);
+      cur = cur.parentId ? getFolderById(cur.parentId) : null;
+    }
+    return trail;
+  }
+
+  function getDescendantFolderIds(pillar, rootFolderId) {
+    const set = new Set();
+    if (rootFolderId) set.add(rootFolderId);
+    const all = getFolders(pillar);
+    let added = true;
+    while (added) {
+      added = false;
+      all.forEach(f => {
+        if (f.parentId && set.has(f.parentId) && !set.has(f.id)) {
+          set.add(f.id);
+          added = true;
+        }
+      });
+    }
+    return set;
+  }
+
+  function formatFolderPath(folderId) {
+    if (!folderId) return 'Raíz (Sin carpeta)';
+    return getBreadcrumb(folderId).map(f => f.name).join(' / ') || 'Raíz';
+  }
+
+  /* Clasificación de fichas entre Personajes y Armamento (Unidades Autónomas vs Equipo) */
+  function isAutonomousUnitMaster(m) {
+    return !!(m && m.bovedaPillar === 'armaments');
+  }
+
+  function getCharacterMasters() {
+    const v = ensureBovedaData();
+    return (v?.masters || []).filter(m => !isAutonomousUnitMaster(m));
+  }
+
+  function getArmamentItems() {
+    const v = ensureBovedaData();
+    if (!v) return [];
+    // 1. Unidades Autónomas Combatientes (viven en v.masters para funcionar nativamente en Arena VS y Niveles de Poder)
+    const units = v.masters.filter(m => isAutonomousUnitMaster(m)).map(m => {
+      const defV = (m.versions || []).find(ver => ver.id === m.definitiveVersionId) || (m.versions || [])[0] || {};
+      const photos = Array.isArray(defV.photos) ? defV.photos : [];
+      const av = photos[defV.avatarIdx || 0] || photos[0] || '';
+      return {
+        kind: 'unit',
+        id: m.id,
+        name: m.name || 'Unidad',
+        sub: m.unitModelCode || defV.label || 'Unidad Autónoma (Combatiente)',
+        image: av,
+        folderId: m.folderId || null,
+        variantsCount: (m.versions || []).length,
+        raw: m
+      };
+    });
+
+    // 2. Equipo Portátil (vive en v.arsenal)
+    const sysLegacyIds = new Set(v.boveda.systems.map(s => s.legacyArsenalId).filter(Boolean));
+    const gears = v.arsenal
+      .filter(a => !sysLegacyIds.has(a.id) || a.forceArmament)
+      .map(a => ({
+        kind: 'gear',
+        id: a.id,
+        name: a.name || 'Arma / Equipo',
+        sub: a.originOwnerName || (a.originMasterId ? (v.masters.find(m => m.id === a.originMasterId)?.name || 'Equipable') : 'Equipo Portátil'),
+        image: a.image || '',
+        folderId: a.folderId || null,
+        variantsCount: 0,
+        raw: a
+      }));
+
+    return [...units, ...gears];
+  }
+
+  function getSystemItems() {
+    const v = ensureBovedaData();
+    return v?.boveda?.systems || [];
+  }
+
+  /* Resuelve cualquier referencia jalada en una carpeta de Códice */
+  function resolveCodexRef(ref) {
+    const v = ensureBovedaData();
+    if (!v || !ref) return null;
+
+    if (ref.kind === 'character' || ref.kind === 'unit') {
+      const m = v.masters.find(x => x.id === ref.id);
+      if (!m) return null;
+      const ver = (ref.versionId ? (m.versions || []).find(x => x.id === ref.versionId) : null)
+        || (m.versions || []).find(x => x.id === m.definitiveVersionId)
+        || (m.versions || [])[0] || null;
+      const photos = Array.isArray(ver?.photos) ? ver.photos : [];
+      const img = photos[ver?.avatarIdx || 0] || photos[0] || '';
+      return {
+        refKey: `${ref.kind}::${m.id}::${ver?.id || ''}`,
+        kind: isAutonomousUnitMaster(m) ? 'unit' : 'character',
+        badge: isAutonomousUnitMaster(m) ? 'Unidad / Mecha' : (m.entityType === 'bestiary' ? 'Bestiario' : 'Personaje'),
+        badgeCol: isAutonomousUnitMaster(m) ? '#40bcf4' : (m.entityType === 'bestiary' ? '#ff8000' : '#feca57'),
+        masterId: m.id,
+        versionId: ver?.id || null,
+        name: m.name,
+        sub: ver?.label || 'Base',
+        image: img
+      };
+    }
+
+    if (ref.kind === 'gear') {
+      const a = v.arsenal.find(x => x.id === ref.id);
+      if (!a) return null;
+      return {
+        refKey: `gear::${a.id}::`,
+        kind: 'gear',
+        badge: 'Armamento',
+        badgeCol: '#40bcf4',
+        id: a.id,
+        name: a.name,
+        sub: a.description || 'Equipo portátil',
+        image: a.image || ''
+      };
+    }
+
+    if (ref.kind === 'system') {
+      const s = v.boveda.systems.find(x => x.id === ref.id);
+      if (!s) return null;
+      return {
+        refKey: `system::${s.id}::`,
+        kind: 'system',
+        badge: 'Sistema',
+        badgeCol: '#c084fc',
+        id: s.id,
+        name: s.name,
+        sub: `${(s.derivatives || []).length} técnica(s) derivada(s)`,
+        image: s.image || ''
+      };
+    }
+    return null;
+  }
+
+  function countItemsInFolderTree(pillar, folderId) {
+    const validIds = getDescendantFolderIds(pillar, folderId);
+    if (pillar === 'characters') {
+      return getCharacterMasters().filter(m => validIds.has(m.folderId)).length;
+    }
+    if (pillar === 'armaments') {
+      return getArmamentItems().filter(a => validIds.has(a.folderId)).length;
+    }
+    if (pillar === 'systems') {
+      return getSystemItems().filter(s => validIds.has(s.folderId)).length;
+    }
+    if (pillar === 'codex') {
+      const seen = new Set();
+      getFolders('codex').filter(f => validIds.has(f.id)).forEach(f => {
+        (f.codexRefs || []).forEach(r => {
+          const res = resolveCodexRef(r);
+          if (res) seen.add(res.refKey);
+        });
+      });
+      return seen.size;
+    }
+    return 0;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. ESTILOS Y RENOMBRADO DEL BOTÓN SUPERIOR A "BÓVEDA"
+   * ------------------------------------------------------------------------ */
+  function injectM1AStyles() {
+    if (document.getElementById('mv-m1a-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'mv-m1a-styles';
+    st.textContent = `
+      .mv-bov-folder {
+        background: linear-gradient(145deg, #171d26 0%, #12171e 100%);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 15px;
+        transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      }
+      .mv-bov-folder:hover {
+        transform: translateY(-2px);
+        border-color: rgba(255,255,255,0.22);
+        box-shadow: 0 10px 24px rgba(0,0,0,0.38);
+      }
+      .mv-bov-card {
+        background: #14181f;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 14px;
+        overflow: hidden;
+        transition: transform 0.16s ease, border-color 0.16s ease;
+      }
+      .mv-bov-card:hover {
+        transform: translateY(-2px);
+        border-color: rgba(255,255,255,0.24);
+      }
+      #mv-boveda-modal {
+        backdrop-filter: blur(8px);
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function renameTopNavToBoveda() {
+    const btn = document.getElementById('mv-nav-characters-btn');
+    if (btn && !btn.dataset.mvRenamedBoveda) {
+      btn.dataset.mvRenamedBoveda = '1';
+      btn.innerHTML = `<i class="fa-solid fa-vault text-[#feca57]"></i><span>Bóveda</span>`;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. RENDER PRINCIPAL DE LA NUEVA BÓVEDA (4 PILARES + CARPETAS)
+   * ------------------------------------------------------------------------ */
+  function renderBoveda() {
+    renameTopNavToBoveda();
+    const sec = document.getElementById('view-characters');
+    const v = ensureBovedaData();
+    if (!sec || !v || stBoveda.mode === 'legacy') return;
+
+    const pInfo = PILLARS.find(p => p.id === stBoveda.pillar) || PILLARS[0];
+    const curFolderId = stBoveda.folderByPillar[stBoveda.pillar] || null;
+    const curFolder = getFolderById(curFolderId);
+    const breadcrumb = getBreadcrumb(curFolderId);
+    const childFolders = stBoveda.flatView ? [] : getChildFolders(stBoveda.pillar, curFolderId);
+
+    const counts = {
+      characters: getCharacterMasters().length,
+      armaments: getArmamentItems().length,
+      systems: getSystemItems().length,
+      codex: getFolders('codex').length
+    };
+
+    sec.innerHTML = `
+      <!-- CABECERA GLOBAL DE LA BÓVEDA -->
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+        <div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2">
+              <i class="fa-solid fa-vault text-[#feca57]"></i>
+              <span>Bóveda</span>
+            </h1>
+            <span class="px-2.5 py-0.5 rounded-full bg-white/[0.06] text-[#9ab] text-[10.5px] font-extrabold">
+              Explorador por Capas
+            </span>
+          </div>
+          <p class="text-xs text-[#8c9baa] mt-1">${esc(pInfo.desc)}</p>
+        </div>
+
+        <!-- Accesos discretos a Organizaciones y Escala Global (2.2) + Acción Primaria -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="window.MVBoveda.openLegacyTab('organizations')"
+                  class="h-9 px-3 rounded-xl bg-[#14181c] hover:bg-[#1f2630] border border-white/10 text-[#dce4ec] text-xs font-bold flex items-center gap-1.5">
+            <i class="fa-solid fa-people-group text-[#00e054] text-[11px]"></i>
+            <span>Organizaciones (${v.organizations.length})</span>
+          </button>
+          <button type="button" onclick="window.MVBoveda.openLegacyTab('power')"
+                  class="h-9 px-3 rounded-xl bg-[#14181c] hover:bg-[#1f2630] border border-white/10 text-[#dce4ec] text-xs font-bold flex items-center gap-1.5">
+            <i class="fa-solid fa-ranking-star text-[#ff5252] text-[11px]"></i>
+            <span>Escala Global</span>
+          </button>
+          ${renderPrimaryCreateButtonHTML()}
+        </div>
+      </div>
+
+      <!-- PESTAÑAS DE LOS 4 PILARES -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        ${PILLARS.map(p => {
+          const act = stBoveda.pillar === p.id;
+          return `
+            <button type="button" onclick="window.MVBoveda.setPillar('${p.id}')"
+                    class="p-3 rounded-2xl border text-left transition-all flex items-center justify-between gap-2 ${
+                      act ? 'bg-[#1b222c] text-white shadow-lg' : 'bg-[#12161c] text-[#8c9baa] border-white/[0.07] hover:text-white'
+                    }" style="${act ? `border-color:${p.color}88;` : ''}">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-8 h-8 rounded-xl flex items-center justify-center flex-shrink-0"
+                     style="background:${p.color}1f; color:${p.color};">
+                  <i class="fa-solid ${p.icon} text-xs"></i>
+                </div>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-black truncate">${p.label}</div>
+                  <div class="text-[10px] text-[#7c8a99]">${counts[p.id]} ${p.id === 'codex' ? 'colecciones' : 'registros'}</div>
+                </div>
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <!-- BARRA DE RUTA (MIGAS DE PAN), BUSCADOR Y HERRAMIENTAS DE CARPETA -->
+      <div class="rounded-2xl bg-[#14181c] border border-white/[0.08] p-3.5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <!-- Migas de pan -->
+          <div class="flex items-center gap-1 flex-wrap text-xs font-extrabold">
+            <button type="button" onclick="window.MVBoveda.openFolder(null)"
+                    class="px-2.5 py-1 rounded-lg ${!curFolderId ? 'bg-white/12 text-white' : 'text-[#8c9baa] hover:text-white hover:bg-white/[0.06]'} flex items-center gap-1.5">
+              <i class="fa-solid fa-folder-tree text-[11px]" style="color:${pInfo.color}"></i>
+              <span>Raíz ${pInfo.label}</span>
+            </button>
+            ${breadcrumb.map((f, idx) => {
+              const last = idx === breadcrumb.length - 1;
+              return `
+                <span class="text-[#566370]">/</span>
+                <button type="button" onclick="window.MVBoveda.openFolder('${f.id}')"
+                        class="px-2.5 py-1 rounded-lg ${last ? 'bg-white/12 text-white' : 'text-[#8c9baa] hover:text-white hover:bg-white/[0.06]'}">
+                  ${esc(f.name)}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Botones de carpeta actual -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" onclick="window.MVBoveda.openFolderModal(null, '${curFolderId || ''}')"
+                    class="h-8 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 text-white text-[11px] font-extrabold flex items-center gap-1.5">
+              <i class="fa-solid fa-folder-plus text-[10px]" style="color:${pInfo.color}"></i>
+              <span>${curFolderId ? '+ Subcarpeta' : '+ Nueva Carpeta'}</span>
+            </button>
+
+            ${curFolder ? `
+              <button type="button" onclick="window.MVBoveda.openFolderModal('${curFolder.id}', null)" title="Renombrar o mover esta carpeta"
+                      class="h-8 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.14] text-[#cbd5e1] text-[11px] font-bold">
+                <i class="fa-solid fa-pen text-[10px]"></i>
+              </button>
+              <button type="button" onclick="window.MVBoveda.deleteFolder('${curFolder.id}')" title="Eliminar carpeta (conserva las fichas)"
+                      class="h-8 px-2.5 rounded-xl bg-red-500/12 hover:bg-red-500/25 text-red-300 text-[11px] font-bold">
+                <i class="fa-solid fa-trash-can text-[10px]"></i>
+              </button>
+            ` : ''}
+
+            <button type="button" onclick="window.MVBoveda.togglePowerView()"
+                    class="h-8 px-3 rounded-xl border text-[11px] font-extrabold flex items-center gap-1.5 transition-colors ${
+                      stBoveda.powerView
+                        ? 'bg-[#ff5252] text-white border-[#ff5252]'
+                        : 'bg-[#0f1318] text-[#9ab] border-white/10 hover:text-white'
+                    }">
+              <i class="fa-solid fa-ranking-star text-[10px]"></i>
+              <span>Escala de esta rama</span>
+            </button>
+
+            <button type="button" onclick="window.MVBoveda.toggleFlatView()"
+                    class="h-8 px-3 rounded-xl border text-[11px] font-bold ${
+                      stBoveda.flatView ? 'bg-[#262f3a] text-white border-white/25' : 'bg-[#0f1318] text-[#8c9baa] border-white/10 hover:text-white'
+                    }">
+              ${stBoveda.flatView ? 'Ver por Carpetas' : 'Vista Plana'}
+            </button>
+          </div>
+        </div>
+
+        <!-- Buscador + subfiltros rápidos -->
+        <div class="flex flex-col sm:flex-row gap-2">
+          <div class="relative flex-1">
+            <i class="fa-solid fa-magnifying-glass text-[#6c7a89] text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input id="mv-bov-search-inp" type="text" value="${esc(stBoveda.search)}"
+                   placeholder="Buscar en ${pInfo.label.toLowerCase()}..."
+                   oninput="window.MVBoveda.setSearch(this.value)"
+                   class="w-full h-9 pl-9 pr-3 rounded-xl bg-[#0e1217] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          ${stBoveda.pillar === 'characters' ? `
+            <div class="inline-flex bg-[#0e1217] p-1 rounded-xl border border-white/10">
+              ${[
+                { id: 'all', label: 'Todos' },
+                { id: 'character', label: 'Individuos' },
+                { id: 'bestiary', label: 'Bestiario / Kaijus' }
+              ].map(f => `
+                <button type="button" onclick="window.MVBoveda.setEntityFilter('${f.id}')"
+                        class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${stBoveda.entityFilter === f.id ? 'bg-[#252e39] text-white' : 'text-[#8c9baa]'}">${f.label}</button>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${stBoveda.pillar === 'armaments' ? `
+            <div class="inline-flex bg-[#0e1217] p-1 rounded-xl border border-white/10">
+              ${[
+                { id: 'all', label: 'Todo' },
+                { id: 'unit', label: 'Unidades / Mechas' },
+                { id: 'gear', label: 'Equipo Portátil' }
+              ].map(f => `
+                <button type="button" onclick="window.MVBoveda.setArmFilter('${f.id}')"
+                        class="px-2.5 py-1 rounded-lg text-[10.5px] font-bold ${stBoveda.armFilter === f.id ? 'bg-[#252e39] text-white' : 'text-[#8c9baa]'}">${f.label}</button>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${stBoveda.pillar === 'codex' && curFolder ? `
+            <button type="button" onclick="window.MVBoveda.openCodexPullModal('${curFolder.id}')"
+                    class="h-9 px-3.5 rounded-xl bg-[#00e054] text-black text-xs font-black flex items-center gap-1.5 flex-shrink-0">
+              <i class="fa-solid fa-magnet"></i>
+              <span>Jalar Fichas a "${esc(curFolder.name)}"</span>
+            </button>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- SUBCARPETAS DEL NIVEL ACTUAL -->
+      ${childFolders.length > 0 ? `
+        <div class="space-y-2">
+          <div class="text-[10.5px] font-extrabold uppercase tracking-wider text-[#7c8a99]">
+            Carpetas en este nivel (${childFolders.length})
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+            ${childFolders.map(f => {
+              const totalInside = countItemsInFolderTree(stBoveda.pillar, f.id);
+              const subCount = getChildFolders(stBoveda.pillar, f.id).length;
+              const col = f.color || pInfo.color;
+              return `
+                <div onclick="window.MVBoveda.openFolder('${f.id}')"
+                     class="mv-bov-folder p-3 cursor-pointer flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0"
+                       style="background:${col}1f; color:${col}; border:1px solid ${col}44;">
+                    <i class="fa-solid ${f.icon || 'fa-folder'} text-sm"></i>
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="text-xs font-black text-white truncate">${esc(f.name)}</div>
+                    <div class="text-[10px] text-[#8c9baa] truncate">
+                      ${totalInside} ficha(s)${subCount ? ` · ${subCount} sub.` : ''}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- CONTENIDO DEL PILAR O ESCALA DE PODER DE LA RAMA -->
+      ${stBoveda.powerView
+        ? renderFolderPowerScaleHTML(curFolderId, pInfo)
+        : renderActivePillarItemsHTML(curFolderId, pInfo)}
+    `;
+  }
+
+  function renderPrimaryCreateButtonHTML() {
+    if (stBoveda.pillar === 'characters') {
+      return `
+        <button type="button" onclick="window.MVBoveda.createCharacterFlow(false)"
+                class="h-9 px-3.5 rounded-xl bg-[#feca57] hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5">
+          <i class="fa-solid fa-plus"></i><span>Nuevo Personaje</span>
+        </button>
+        <button type="button" onclick="window.MVBoveda.createCharacterFlow(true)"
+                class="h-9 px-3 rounded-xl bg-[#ff8000]/20 hover:bg-[#ff8000] text-[#ff8000] hover:text-black border border-[#ff8000]/40 text-xs font-extrabold flex items-center gap-1.5 transition-colors">
+          <i class="fa-solid fa-dragon"></i><span>+ Criatura</span>
+        </button>
+      `;
+    }
+    if (stBoveda.pillar === 'armaments') {
+      return `
+        <button type="button" onclick="window.MVBoveda.openUnitCreateModal()"
+                class="h-9 px-3.5 rounded-xl bg-[#40bcf4] hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5">
+          <i class="fa-solid fa-robot"></i><span>+ Unidad / Mecha</span>
+        </button>
+        <button type="button" onclick="window.MVBoveda.createGearFlow()"
+                class="h-9 px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white text-xs font-extrabold flex items-center gap-1.5">
+          <i class="fa-solid fa-gavel text-[#40bcf4]"></i><span>+ Arma / Equipo</span>
+        </button>
+      `;
+    }
+    if (stBoveda.pillar === 'systems') {
+      return `
+        <button type="button" onclick="window.MVBoveda.openSystemModal(null)"
+                class="h-9 px-4 rounded-xl bg-[#c084fc] hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5">
+          <i class="fa-solid fa-wand-sparkles"></i><span>+ Nuevo Sistema / Poder</span>
+        </button>
+      `;
+    }
+    return `
+      <button type="button" onclick="window.MVBoveda.openFolderModal(null, '${stBoveda.folderByPillar.codex || ''}')"
+              class="h-9 px-4 rounded-xl bg-[#00e054] hover:brightness-105 text-black text-xs font-black flex items-center gap-1.5">
+        <i class="fa-solid fa-book-medical"></i><span>+ Colección de Códice</span>
+      </button>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 6. RENDER DE FICHAS POR PILAR Y ESCALA DE PODER DE LA RAMA
+   * ------------------------------------------------------------------------ */
+  function renderActivePillarItemsHTML(curFolderId, pInfo) {
+    const q = stBoveda.search.trim().toLowerCase();
+    const useFlat = stBoveda.flatView || !!q;
+    const treeSet = useFlat ? getDescendantFolderIds(stBoveda.pillar, curFolderId) : null;
+
+    const matchFolder = (itemFolderId) => {
+      if (useFlat) return !curFolderId || treeSet.has(itemFolderId);
+      return (itemFolderId || null) === (curFolderId || null);
+    };
+
+    // PILAR 1: PERSONAJES Y CRIATURAS
+    if (stBoveda.pillar === 'characters') {
+      const list = getCharacterMasters().filter(m => {
+        const isB = m.entityType === 'bestiary';
+        if (stBoveda.entityFilter === 'character' && isB) return false;
+        if (stBoveda.entityFilter === 'bestiary' && !isB) return false;
+        if (!matchFolder(m.folderId)) return false;
+        if (q && !`${m.name || ''} ${m.alias || ''} ${m.threatTag || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      }).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+      if (!list.length) return renderEmptySlotHTML('No hay personajes o criaturas en este nivel.');
+
+      return `
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+          ${list.map(m => {
+            const av = window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(m) : '';
+            const isB = m.entityType === 'bestiary';
+            const verCount = (m.versions || []).length;
+            return `
+              <div class="mv-bov-card group relative flex flex-col">
+                <div onclick="window.MVVault.openMasterModal('${m.id}')" class="aspect-[3/4] bg-[#0d1116] relative overflow-hidden cursor-pointer flex items-center justify-center">
+                  ${av ? `<img src="${av}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />` : `<i class="fa-solid ${isB ? 'fa-dragon' : 'fa-user-astronaut'} text-3xl text-[#3c4856]"></i>`}
+                  <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 text-[9.5px] font-extrabold ${isB ? 'text-[#ff8000]' : 'text-[#feca57]'}">
+                    ${isB ? 'Bestiario' : `${verCount} ver.`}
+                  </span>
+                </div>
+                <div class="p-2.5 flex items-center justify-between gap-1.5">
+                  <div onclick="window.MVVault.openMasterModal('${m.id}')" class="min-w-0 flex-1 cursor-pointer">
+                    <div class="text-xs font-black text-white truncate">${esc(m.name)}</div>
+                    <div class="text-[10px] text-[#8c9baa] truncate">${esc(useFlat && m.folderId ? formatFolderPath(m.folderId) : (m.alias || (isB ? 'Criatura' : 'Personaje')))}</div>
+                  </div>
+                  <button type="button" onclick="window.MVBoveda.openMoveItemModal('character', '${m.id}')" title="Mover a carpeta"
+                          class="w-7 h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.15] text-[#8c9baa] hover:text-white text-[10px] flex items-center justify-center flex-shrink-0">
+                    <i class="fa-solid fa-folder-open"></i>
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    // PILAR 2: ARMAMENTO (UNIDADES AUTÓNOMAS + EQUIPO PORTÁTIL)
+    if (stBoveda.pillar === 'armaments') {
+      const list = getArmamentItems().filter(it => {
+        if (stBoveda.armFilter !== 'all' && it.kind !== stBoveda.armFilter) return false;
+        if (!matchFolder(it.folderId)) return false;
+        if (q && !`${it.name} ${it.sub}`.toLowerCase().includes(q)) return false;
+        return true;
+      }).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+      if (!list.length) return renderEmptySlotHTML('Esta carpeta de Armamento está vacía. Añade un Mecha/Unidad Autónoma o un Arma portátil.');
+
+      return `
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          ${list.map(it => {
+            const isUnit = it.kind === 'unit';
+            const openFn = isUnit ? `window.MVVault.openMasterModal('${it.id}')` : `window.MVArsenal.openArsenalItemModal('${it.id}')`;
+            return `
+              <div class="mv-bov-card group flex flex-col">
+                <div onclick="${openFn}" class="aspect-[4/3] bg-[#0d1116] relative overflow-hidden cursor-pointer flex items-center justify-center">
+                  ${it.image ? `<img src="${it.image}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />` : `<i class="fa-solid ${isUnit ? 'fa-robot text-[#40bcf4]' : 'fa-shield-halved text-[#6e7d8c]'} text-3xl"></i>`}
+                  <span class="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[9.5px] font-black border ${
+                    isUnit ? 'bg-[#40bcf4]/20 text-[#40bcf4] border-[#40bcf4]/45' : 'bg-black/75 text-[#cbd5e1] border-white/15'
+                  }">
+                    ${isUnit ? `Combatiente · ${it.variantsCount} chasis` : 'Equipable'}
+                  </span>
+                </div>
+                <div class="p-2.5 flex items-center justify-between gap-1.5">
+                  <div onclick="${openFn}" class="min-w-0 flex-1 cursor-pointer">
+                    <div class="text-xs font-black text-white truncate">${esc(it.name)}</div>
+                    <div class="text-[10px] text-[#8c9baa] truncate">${esc(it.sub)}</div>
+                  </div>
+                  <button type="button" onclick="window.MVBoveda.openMoveItemModal('${it.kind}', '${it.id}')" title="Mover a carpeta"
+                          class="w-7 h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.15] text-[#8c9baa] hover:text-white text-[10px] flex items-center justify-center flex-shrink-0">
+                    <i class="fa-solid fa-folder-open"></i>
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    // PILAR 3: SISTEMAS DE PODER (RAÍZ -> DERIVADAS)
+    if (stBoveda.pillar === 'systems') {
+      const list = getSystemItems().filter(s => {
+        if (!matchFolder(s.folderId)) return false;
+        const derivTxt = (s.derivatives || []).map(d => d.name).join(' ');
+        if (q && !`${s.name} ${s.description || ''} ${derivTxt}`.toLowerCase().includes(q)) return false;
+        return true;
+      }).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+      if (!list.length) return renderEmptySlotHTML('Sin Sistemas en este nivel. Crea aquí Stands, Frutas, Susanoos, Hamon o Magias con sus técnicas derivadas.');
+
+      return `
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          ${list.map(s => {
+            const derivs = Array.isArray(s.derivatives) ? s.derivatives : [];
+            const v = ensureBovedaData();
+            const owner = s.originMasterId ? (v.masters.find(m => m.id === s.originMasterId)?.name || '') : (s.originOwnerName || '');
+            return `
+              <div class="mv-bov-card p-3.5 flex flex-col justify-between gap-3">
+                <div class="flex items-start gap-3">
+                  <div onclick="window.MVBoveda.openSystemModal('${s.id}')"
+                       class="w-16 h-16 rounded-xl overflow-hidden bg-[#0d1116] border border-[#c084fc]/30 flex items-center justify-center flex-shrink-0 cursor-pointer">
+                    ${s.image ? `<img src="${s.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-wand-sparkles text-xl text-[#c084fc]"></i>`}
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-start justify-between gap-2">
+                      <div onclick="window.MVBoveda.openSystemModal('${s.id}')" class="min-w-0 cursor-pointer">
+                        <span class="text-[9.5px] font-extrabold uppercase tracking-wider text-[#c084fc]">${esc(s.systemClass || 'Sistema Raíz')}</span>
+                        <h3 class="text-sm font-black text-white truncate">${esc(s.name)}</h3>
+                      </div>
+                      <div class="flex items-center gap-1 flex-shrink-0">
+                        <button type="button" onclick="window.MVBoveda.openMoveItemModal('system', '${s.id}')" title="Mover a carpeta"
+                                class="w-7 h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.14] text-[#8c9baa] hover:text-white text-[10px] flex items-center justify-center">
+                          <i class="fa-solid fa-folder-open"></i>
+                        </button>
+                        <button type="button" onclick="window.MVBoveda.openSystemModal('${s.id}')" title="Editar Sistema y Derivadas"
+                                class="w-7 h-7 rounded-lg bg-[#c084fc]/15 hover:bg-[#c084fc] text-[#d8b4fe] hover:text-black text-[10px] flex items-center justify-center">
+                          <i class="fa-solid fa-pen"></i>
+                        </button>
+                      </div>
+                    </div>
+                    ${owner ? `<div class="text-[10.5px] text-[#40bcf4] font-bold truncate mt-0.5">Usuario / Raíz: ${esc(owner)}</div>` : ''}
+                    ${s.description ? `<p class="text-[11px] text-[#8c9baa] line-clamp-2 mt-1">${esc(s.description)}</p>` : ''}
+                  </div>
+                </div>
+
+                <!-- Sub-técnicas derivadas -->
+                <div class="pt-2.5 border-t border-white/[0.07] space-y-1.5">
+                  <div class="flex items-center justify-between text-[10px] font-extrabold text-[#9ab]">
+                    <span>Técnicas derivadas (${derivs.length})</span>
+                    <button type="button" onclick="window.MVBoveda.openSystemModal('${s.id}')" class="text-[#c084fc] hover:underline">+ Gestionar</button>
+                  </div>
+                  ${derivs.length === 0 ? `
+                    <div class="text-[10.5px] text-[#5e6c7a]">Sin técnicas derivadas registradas aún.</div>
+                  ` : `
+                    <div class="flex flex-wrap gap-1">
+                      ${derivs.slice(0, 6).map(d => `
+                        <span class="px-2 py-0.5 rounded-md bg-[#0e1218] border border-[#c084fc]/25 text-[#e9d5ff] text-[10px] font-bold">
+                          ↳ ${esc(d.name)}
+                        </span>
+                      `).join('')}
+                      ${derivs.length > 6 ? `<span class="text-[10px] text-[#8c9baa] font-bold px-1">+${derivs.length - 6}</span>` : ''}
+                    </div>
+                  `}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    // PILAR 4: CÓDICE (CARPETAS QUE JALAN FICHAS SIN DUPLICAR)
+    if (!curFolderId && !useFlat) {
+      return renderEmptySlotHTML('Crea o abre arriba una carpeta del Códice (ej: "Vampiros" o "Usuarios de Fuego") para jalar personajes, mechas o sistemas de toda tu Bóveda.');
+    }
+
+    const folderObj = getFolderById(curFolderId);
+    const refsSource = useFlat
+      ? Array.from(treeSet).flatMap(fid => (getFolderById(fid)?.codexRefs || []).map(r => ({ ...r, _fid: fid })))
+      : (folderObj?.codexRefs || []).map(r => ({ ...r, _fid: curFolderId }));
+
+    const resolvedMap = new Map();
+    refsSource.forEach(r => {
+      const res = resolveCodexRef(r);
+      if (!res) return;
+      if (q && !`${res.name} ${res.sub} ${res.badge}`.toLowerCase().includes(q)) return;
+      if (!resolvedMap.has(res.refKey)) resolvedMap.set(res.refKey, { ...res, rawRef: r });
+    });
+    const codexItems = Array.from(resolvedMap.values());
+
+    if (!codexItems.length) {
+      return renderEmptySlotHTML('Esta colección del Códice aún no tiene fichas jaladas. Pulsa el botón verde "Jalar Fichas" arriba.');
+    }
+
+    return `
+      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+        ${codexItems.map(item => {
+          const clickFn = (item.kind === 'character' || item.kind === 'unit')
+            ? `window.MVVault.openMasterModal('${item.masterId}')`
+            : item.kind === 'gear'
+              ? `window.MVArsenal.openArsenalItemModal('${item.id}')`
+              : `window.MVBoveda.openSystemModal('${item.id}')`;
+          return `
+            <div class="mv-bov-card group relative flex flex-col">
+              <div onclick="${clickFn}" class="aspect-[3/4] bg-[#0d1116] relative overflow-hidden cursor-pointer flex items-center justify-center">
+                ${item.image ? `<img src="${item.image}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />` : `<i class="fa-solid fa-sparkles text-2xl text-[#465362]"></i>`}
+                <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/80 text-[9.5px] font-black" style="color:${item.badgeCol}">
+                  ${esc(item.badge)}
+                </span>
+              </div>
+              <div class="p-2.5 flex items-center justify-between gap-1">
+                <div onclick="${clickFn}" class="min-w-0 flex-1 cursor-pointer">
+                  <div class="text-xs font-black text-white truncate">${esc(item.name)}</div>
+                  <div class="text-[10px] text-[#8c9baa] truncate">${esc(item.sub)}</div>
+                </div>
+                ${curFolderId ? `
+                  <button type="button" onclick="window.MVBoveda.removeCodexRef('${curFolderId}', '${item.refKey}')" title="Quitar de esta colección"
+                          class="text-[#6e7d8c] hover:text-red-400 text-xs px-1">✕</button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  /* Ranking automático de poder filtrado únicamente a los miembros de la carpeta/rama actual */
+  function renderFolderPowerScaleHTML(curFolderId, pInfo) {
+    const tree = getDescendantFolderIds(stBoveda.pillar, curFolderId);
+    const candidates = []; // { masterId, versionId, name, sub, image }
+
+    if (stBoveda.pillar === 'characters') {
+      getCharacterMasters()
+        .filter(m => !curFolderId || tree.has(m.folderId))
+        .forEach(m => {
+          const defV = (m.versions || []).find(v => v.id === m.definitiveVersionId) || (m.versions || [])[0];
+          candidates.push({
+            masterId: m.id,
+            versionId: defV?.id || null,
+            name: m.name,
+            sub: defV?.label || 'Base',
+            image: window.MVVault?.getMasterAvatar ? window.MVVault.getMasterAvatar(m) : ''
+          });
+        });
+    } else if (stBoveda.pillar === 'armaments') {
+      getArmamentItems()
+        .filter(a => a.kind === 'unit' && (!curFolderId || tree.has(a.folderId)))
+        .forEach(u => {
+          candidates.push({ masterId: u.id, versionId: null, name: u.name, sub: u.sub, image: u.image });
+        });
+    } else if (stBoveda.pillar === 'codex') {
+      const seen = new Set();
+      getFolders('codex')
+        .filter(f => !curFolderId || tree.has(f.id))
+        .forEach(f => {
+          (f.codexRefs || []).forEach(r => {
+            const res = resolveCodexRef(r);
+            if (res && (res.kind === 'character' || res.kind === 'unit') && !seen.has(res.refKey)) {
+              seen.add(res.refKey);
+              candidates.push({ masterId: res.masterId, versionId: res.versionId, name: res.name, sub: res.sub, image: res.image });
+            }
+          });
+        });
+    }
+
+    const v = ensureBovedaData();
+    const tiers = v?.powerScale?.tiers || [];
+    const entries = v?.powerScale?.entries || [];
+
+    const ranked = [];
+    const unranked = [];
+
+    candidates.forEach(c => {
+      const pEntry = entries.find(e => e.masterId === c.masterId && (!c.versionId || !e.versionId || e.versionId === c.versionId))
+        || entries.find(e => e.masterId === c.masterId);
+      if (pEntry) {
+        const tIdx = tiers.findIndex(t => t.id === pEntry.tierId);
+        const tier = tiers[tIdx] || { name: 'Clasificado', color: '#feca57' };
+        ranked.push({ ...c, tier, tierIndex: tIdx === -1 ? 999 : tIdx, order: pEntry.order ?? 999, note: pEntry.note || '' });
+      } else {
+        unranked.push(c);
+      }
+    });
+
+    ranked.sort((a, b) => (a.tierIndex - b.tierIndex) || (a.order - b.order));
+
+    return `
+      <div class="rounded-2xl bg-[#14181c] border border-white/10 p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/[0.07]">
+          <div>
+            <h3 class="text-sm font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-ranking-star text-[#ff5252]"></i>
+              <span>Escala de Poder en: ${esc(curFolderId ? formatFolderPath(curFolderId) : `Todo ${pInfo.label}`)}</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">Ordenado automáticamente según los escalones asignados en tu Escala Global.</p>
+          </div>
+          <button type="button" onclick="window.MVBoveda.openLegacyTab('power')"
+                  class="h-8 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.15] text-white text-[11px] font-bold">
+            Editar Escalones Globales →
+          </button>
+        </div>
+
+        ${ranked.length === 0 ? `
+          <div class="py-8 text-center text-xs text-[#8c9baa]">
+            Ningún integrante de esta rama tiene escalón asignado todavía en la Escala Global.
+          </div>
+        ` : `
+          <div class="space-y-2">
+            ${ranked.map((r, idx) => `
+              <div onclick="window.MVVault.openMasterModal('${r.masterId}')"
+                   class="p-2.5 rounded-xl bg-[#0e1217] border border-white/[0.07] hover:border-white/25 cursor-pointer flex items-center gap-3">
+                <div class="w-8 text-center text-sm font-black ${idx === 0 ? 'text-[#feca57]' : idx === 1 ? 'text-[#cbd5e1]' : idx === 2 ? 'text-[#f59e0b]' : 'text-[#6e7d8c]'}">
+                  #${idx + 1}
+                </div>
+                <div class="w-10 h-12 rounded-lg overflow-hidden bg-[#181e26] flex items-center justify-center flex-shrink-0">
+                  ${r.image ? `<img src="${r.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-xs text-[#465362]"></i>`}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-black text-white truncate">${esc(r.name)}</div>
+                  <div class="text-[10.5px] text-[#8c9baa] truncate">${esc(r.sub)}${r.note ? ` · "${esc(r.note)}"` : ''}</div>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg text-[10.5px] font-black border flex-shrink-0"
+                      style="color:${r.tier.color}; border-color:${r.tier.color}55; background:${r.tier.color}18;">
+                  ${esc(r.tier.name)}
+                </span>
+              </div>
+            `).join('')}
+          </div>
+        `}
+
+        ${unranked.length > 0 ? `
+          <div class="pt-3 border-t border-white/[0.06]">
+            <div class="text-[10px] font-extrabold uppercase text-[#6e7d8c] mb-2">Sin escalón asignado (${unranked.length})</div>
+            <div class="flex flex-wrap gap-1.5">
+              ${unranked.map(u => `
+                <span class="px-2.5 py-1 rounded-lg bg-[#0e1217] border border-white/[0.07] text-[11px] text-[#9ab] font-semibold">
+                  ${esc(u.name)}
+                </span>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  function renderEmptySlotHTML(msg) {
+    return `
+      <div class="py-12 px-4 text-center rounded-2xl bg-[#14181c]/70 border border-dashed border-white/12 text-xs text-[#8c9baa]">
+        ${esc(msg)}
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 7. MODALES: CARPETAS, MOVER FICHA, UNIDAD AUTÓNOMA (ZAKU), SISTEMA RAÍZ Y CÓDICE
+   * ------------------------------------------------------------------------ */
+  function closeBovedaModal() {
+    stBoveda.modal = null;
+    document.getElementById('mv-boveda-modal')?.remove();
+  }
+
+  function ensureModalShell() {
+    let m = document.getElementById('mv-boveda-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'mv-boveda-modal';
+      m.className = 'fixed inset-0 z-[79] bg-black/85 flex items-end sm:items-center justify-center sm:p-4';
+      m.onclick = (e) => { if (e.target === m) closeBovedaModal(); };
+      document.body.appendChild(m);
+    }
+    return m;
+  }
+
+  // A. Crear / Editar Carpeta
+  function openFolderModal(folderId = null, parentId = null) {
+    const existing = folderId ? getFolderById(folderId) : null;
+    const pillar = existing ? existing.pillar : stBoveda.pillar;
+    const pInfo = PILLARS.find(p => p.id === pillar) || PILLARS[0];
+    const allFolders = getFolders(pillar).filter(f => f.id !== folderId);
+
+    const m = ensureModalShell();
+    m.innerHTML = `
+      <div class="w-full max-w-md bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">${existing ? 'Editar Carpeta' : `Nueva Carpeta en ${pInfo.label}`}</h3>
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="space-y-3">
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de la carpeta</label>
+            <input id="mv-bf-name" type="text" value="${esc(existing?.name || '')}"
+                   placeholder="Ej: Universo Gundam, Serie Zaku, Vampiros, Stands..."
+                   class="w-full h-10 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Ubicación (Carpeta Padre)</label>
+            <select id="mv-bf-parent" class="w-full h-10 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold">
+              <option value="">— Raíz de ${esc(pInfo.label)} —</option>
+              ${allFolders.map(f => `
+                <option value="${f.id}" ${(existing ? existing.parentId : parentId) === f.id ? 'selected' : ''}>
+                  ${esc(formatFolderPath(f.id))}
+                </option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Color distintivo</label>
+            <input id="mv-bf-color" type="color" value="${esc(existing?.color || pInfo.color)}"
+                   class="h-9 w-20 rounded-lg bg-[#101419] border border-white/15 cursor-pointer" />
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-[#cbd5e1] text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="window.MVBoveda.saveFolder('${existing?.id || ''}', '${pillar}')"
+                  class="h-9 px-4 rounded-xl bg-[#00e054] text-black text-xs font-black">Guardar</button>
+        </div>
+      </div>
+    `;
+    setTimeout(() => document.getElementById('mv-bf-name')?.focus(), 40);
+  }
+
+  // B. Mover cualquier ficha a una carpeta de su pilar
+  function openMoveItemModal(kind, itemId) {
+    const v = ensureBovedaData();
+    if (!v) return;
+    const pillar = kind === 'character' ? 'characters' : (kind === 'system' ? 'systems' : 'armaments');
+    let curFolderId = null;
+    let itemName = '';
+
+    if (kind === 'character' || kind === 'unit') {
+      const m = v.masters.find(x => x.id === itemId);
+      if (!m) return;
+      curFolderId = m.folderId || '';
+      itemName = m.name;
+    } else if (kind === 'gear') {
+      const a = v.arsenal.find(x => x.id === itemId);
+      if (!a) return;
+      curFolderId = a.folderId || '';
+      itemName = a.name;
+    } else if (kind === 'system') {
+      const s = v.boveda.systems.find(x => x.id === itemId);
+      if (!s) return;
+      curFolderId = s.folderId || '';
+      itemName = s.name;
+    }
+
+    const folders = getFolders(pillar);
+    const m = ensureModalShell();
+    m.innerHTML = `
+      <div class="w-full max-w-md bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl p-5 space-y-4 shadow-2xl">
+        <h3 class="text-sm font-black text-white">Ubicar "${esc(itemName)}" en carpeta</h3>
+        <select id="mv-move-sel" class="w-full h-10 px-3 rounded-xl bg-[#101419] border border-white/15 text-white text-xs font-bold">
+          <option value="">— Raíz (Sin carpeta) —</option>
+          ${folders.map(f => `<option value="${f.id}" ${curFolderId === f.id ? 'selected' : ''}>${esc(formatFolderPath(f.id))}</option>`).join('')}
+        </select>
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-xs font-bold text-[#cbd5e1]">Cancelar</button>
+          <button type="button" onclick="window.MVBoveda.confirmMoveItem('${kind}', '${itemId}')"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-black">Mover</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // C. Crear Unidad Autónoma / Mecha (Ej: MS-06 Zaku II) en Armamento (apta para Arena VS)
+  function openUnitCreateModal() {
+    const curFolderId = stBoveda.folderByPillar.armaments || '';
+    const folders = getFolders('armaments');
+    const m = ensureModalShell();
+    m.innerHTML = `
+      <div class="w-full max-w-md bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="text-sm font-black text-white flex items-center gap-2">
+              <i class="fa-solid fa-robot text-[#40bcf4]"></i><span>Nueva Unidad Autónoma / Mecha</span>
+            </h3>
+            <p class="text-[11px] text-[#8c9baa]">No requiere piloto fijo; entra directo a Arena VS y soporta variantes de chasis.</p>
+          </div>
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="space-y-3">
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre de la Unidad</label>
+            <input id="mv-unit-name" type="text" placeholder="Ej: MS-06 Zaku II, Metal Gear REX, AT-ST..."
+                   class="w-full h-10 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]" />
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Modelo / Variante inicial</label>
+              <input id="mv-unit-model" type="text" value="Modelo Estándar"
+                     class="w-full h-9 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Carpeta en Armamento</label>
+              <select id="mv-unit-folder" class="w-full h-9 px-2.5 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold">
+                <option value="">— Raíz —</option>
+                ${folders.map(f => `<option value="${f.id}" ${curFolderId === f.id ? 'selected' : ''}>${esc(formatFolderPath(f.id))}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-xs font-bold text-[#cbd5e1]">Cancelar</button>
+          <button type="button" onclick="window.MVBoveda.saveNewUnit()"
+                  class="h-9 px-4 rounded-xl bg-[#40bcf4] text-black text-xs font-black">Crear y Abrir Ficha</button>
+        </div>
+      </div>
+    `;
+    setTimeout(() => document.getElementById('mv-unit-name')?.focus(), 40);
+  }
+
+  // D. Modal de Sistema de Poder (Raíz + Técnicas Derivadas)
+  function openSystemModal(sysId = null) {
+    const v = ensureBovedaData();
+    if (!v) return;
+    const existing = sysId ? v.boveda.systems.find(s => s.id === sysId) : null;
+    stBoveda.modal = {
+      kind: 'system',
+      id: existing?.id || '',
+      name: existing?.name || '',
+      systemClass: existing?.systemClass || 'Stand / Espíritu',
+      folderId: existing ? (existing.folderId || '') : (stBoveda.folderByPillar.systems || ''),
+      originMasterId: existing?.originMasterId || '',
+      image: existing?.image || '',
+      description: existing?.description || '',
+      derivatives: existing?.derivatives ? JSON.parse(JSON.stringify(existing.derivatives)) : []
+    };
+    renderSystemModal();
+  }
+
+  function renderSystemModal() {
+    const d = stBoveda.modal;
+    if (!d || d.kind !== 'system') return;
+    const v = ensureBovedaData();
+    const folders = getFolders('systems');
+    const masters = (v?.masters || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+    const m = ensureModalShell();
+    m.innerHTML = `
+      <div class="w-full max-w-xl max-h-[88vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <h3 class="text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-wand-sparkles text-[#c084fc]"></i>
+            <span>${d.id ? 'Editar Sistema y Técnicas Derivadas' : 'Nuevo Sistema de Poder'}</span>
+          </h3>
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-5 space-y-4">
+          <div class="flex items-start gap-3.5">
+            <label class="w-20 h-20 rounded-2xl overflow-hidden bg-[#101419] border border-dashed border-[#c084fc]/50 flex flex-col items-center justify-center cursor-pointer flex-shrink-0 hover:border-[#c084fc]">
+              ${d.image ? `<img src="${d.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-camera text-[#c084fc]"></i><span class="text-[9px] text-[#9ab] mt-1">Imagen</span>`}
+              <input type="file" accept="image/*" class="hidden" onchange="window.MVBoveda.uploadSystemImg(this)" />
+            </label>
+            <div class="flex-1 space-y-2.5">
+              <input type="text" value="${esc(d.name)}" placeholder="Nombre raíz (ej: Star Platinum, Hamon, Susanoo, Mera Mera no Mi)..."
+                     oninput="window.MVBoveda.syncSysField('name', this.value)"
+                     class="w-full h-10 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-black focus:outline-none focus:border-[#c084fc]" />
+              <div class="grid grid-cols-2 gap-2">
+                <input type="text" value="${esc(d.systemClass)}" placeholder="Tipo (Stand, Fruta, Magia...)"
+                       oninput="window.MVBoveda.syncSysField('systemClass', this.value)"
+                       class="h-9 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs" />
+                <select onchange="window.MVBoveda.syncSysField('folderId', this.value)"
+                        class="h-9 px-2.5 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold">
+                  <option value="">— Carpeta Raíz —</option>
+                  ${folders.map(f => `<option value="${f.id}" ${d.folderId === f.id ? 'selected' : ''}>${esc(formatFolderPath(f.id))}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Portador / Usuario Principal (Opcional)</label>
+            <select onchange="window.MVBoveda.syncSysField('originMasterId', this.value)"
+                    class="w-full h-9 px-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs font-bold">
+              <option value="">— Sistema compartido / Sin usuario único —</option>
+              ${masters.map(ms => `<option value="${ms.id}" ${d.originMasterId === ms.id ? 'selected' : ''}>${esc(ms.name)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Reglas / Descripción del Sistema</label>
+            <textarea rows="2" oninput="window.MVBoveda.syncSysField('description', this.value)"
+                      placeholder="Funcionamiento, alcance o condición principal..."
+                      class="w-full p-3 rounded-xl bg-[#101419] border border-white/12 text-white text-xs focus:outline-none">${esc(d.description)}</textarea>
+          </div>
+
+          <!-- Técnicas derivadas -->
+          <div class="p-3.5 rounded-2xl bg-[#11151b] border border-[#c084fc]/25 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-black text-[#e9d5ff]">Técnicas / Movimientos Derivados (${d.derivatives.length})</span>
+            </div>
+            <div class="flex gap-2">
+              <input id="mv-deriv-name" type="text" placeholder="Ej: Zoom Punch, Sunlight Yellow Overdrive, Star Finger..."
+                     class="flex-1 h-9 px-3 rounded-xl bg-[#181e26] border border-white/10 text-white text-xs" />
+              <button type="button" onclick="window.MVBoveda.addDerivative()"
+                      class="h-9 px-3.5 rounded-xl bg-[#c084fc] text-black text-xs font-black flex-shrink-0">+ Añadir</button>
+            </div>
+            ${d.derivatives.length > 0 ? `
+              <div class="space-y-1.5 pt-1">
+                ${d.derivatives.map((dv, idx) => `
+                  <div class="px-3 py-2 rounded-xl bg-[#171d25] border border-white/[0.07] flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-white truncate">↳ ${esc(dv.name)}</span>
+                    <button type="button" onclick="window.MVBoveda.removeDerivative(${idx})" class="text-[#7c8a99] hover:text-red-400 text-xs">✕</button>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="px-5 py-3.5 bg-[#14181c] border-t border-white/[0.08] flex items-center justify-between">
+          ${d.id ? `
+            <button type="button" onclick="window.MVBoveda.deleteSystem('${d.id}')" class="h-9 px-3 rounded-xl bg-red-500/15 text-red-300 text-xs font-bold">Eliminar</button>
+          ` : `<span></span>`}
+          <div class="flex gap-2">
+            <button type="button" onclick="window.MVBoveda.closeModal()" class="h-9 px-4 rounded-xl bg-white/[0.06] text-[#cbd5e1] text-xs font-bold">Cancelar</button>
+            <button type="button" onclick="window.MVBoveda.saveSystem()" class="h-9 px-5 rounded-xl bg-[#00e054] text-black text-xs font-black">Guardar Sistema</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // E. Modal para Jalar Fichas al Códice (sin duplicar datos)
+  function openCodexPullModal(folderId) {
+    const folder = getFolderById(folderId);
+    if (!folder) return;
+    stBoveda.modal = { kind: 'codex-pull', folderId, tab: 'characters', q: '' };
+    renderCodexPullModal();
+  }
+
+  function renderCodexPullModal() {
+    const md = stBoveda.modal;
+    if (!md || md.kind !== 'codex-pull') return;
+    const folder = getFolderById(md.folderId);
+    if (!folder) return;
+    if (!Array.isArray(folder.codexRefs)) folder.codexRefs = [];
+
+    const activeKeys = new Set(folder.codexRefs.map(r => resolveCodexRef(r)?.refKey).filter(Boolean));
+    const q = md.q.trim().toLowerCase();
+
+    let rows = [];
+    if (md.tab === 'characters') {
+      getCharacterMasters().forEach(m => {
+        (m.versions || []).forEach(ver => {
+          if (q && !`${m.name} ${ver.label || ''}`.toLowerCase().includes(q)) return;
+          rows.push({
+            kind: 'character', id: m.id, versionId: ver.id,
+            key: `character::${m.id}::${ver.id}`,
+            title: m.name, sub: ver.label || 'Versión Base'
+          });
+        });
+      });
+    } else if (md.tab === 'armaments') {
+      getArmamentItems().forEach(a => {
+        if (q && !`${a.name} ${a.sub}`.toLowerCase().includes(q)) return;
+        const k = a.kind === 'unit' ? `unit::${a.id}::${(a.raw.versions?.[0]?.id || '')}` : `gear::${a.id}::`;
+        rows.push({
+          kind: a.kind, id: a.id, versionId: a.kind === 'unit' ? (a.raw.versions?.[0]?.id || '') : '',
+          key: k, title: a.name, sub: a.sub
+        });
+      });
+    } else {
+      getSystemItems().forEach(s => {
+        if (q && !s.name.toLowerCase().includes(q)) return;
+        rows.push({ kind: 'system', id: s.id, versionId: '', key: `system::${s.id}::`, title: s.name, sub: s.systemClass || 'Sistema' });
+      });
+    }
+
+    const m = ensureModalShell();
+    m.innerHTML = `
+      <div class="w-full max-w-xl max-h-[86vh] bg-[#181d23] border border-white/12 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div class="px-5 py-3.5 bg-[#14181c] border-b border-white/[0.08] flex items-center justify-between">
+          <div>
+            <h3 class="text-sm font-black text-white">Jalar fichas a "${esc(folder.name)}"</h3>
+            <p class="text-[11px] text-[#8c9baa]">Marca versiones exactas, unidades o sistemas sin duplicar fichas.</p>
+          </div>
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div class="p-3.5 bg-[#14181c]/70 border-b border-white/[0.06] space-y-2.5">
+          <div class="flex gap-1.5">
+            ${[
+              { id: 'characters', label: 'Personajes (por Versión)' },
+              { id: 'armaments', label: 'Armamento / Mechas' },
+              { id: 'systems', label: 'Sistemas' }
+            ].map(t => `
+              <button type="button" onclick="window.MVBoveda.setCodexPullTab('${t.id}')"
+                      class="px-3 py-1 rounded-lg text-[11px] font-bold ${md.tab === t.id ? 'bg-[#00e054] text-black' : 'bg-[#0e1217] text-[#8c9baa]'}">${t.label}</button>
+            `).join('')}
+          </div>
+          <input id="mv-cp-q" type="text" value="${esc(md.q)}" placeholder="Filtrar por nombre o versión..."
+                 oninput="window.MVBoveda.setCodexPullQ(this.value)"
+                 class="w-full h-9 px-3 rounded-xl bg-[#0e1217] border border-white/10 text-white text-xs focus:outline-none" />
+        </div>
+
+        <div class="flex-1 overflow-y-auto p-4 space-y-1.5">
+          ${rows.length === 0 ? `<div class="py-8 text-center text-xs text-[#8c9baa]">Sin resultados en este pilar.</div>` : rows.map(r => {
+            const on = activeKeys.has(r.key);
+            return `
+              <div onclick="window.MVBoveda.toggleCodexRef('${r.kind}', '${r.id}', '${r.versionId || ''}', '${r.key}')"
+                   class="p-2.5 rounded-xl border cursor-pointer flex items-center justify-between gap-2 ${
+                     on ? 'bg-[#00e054]/12 border-[#00e054]/50' : 'bg-[#12161c] border-white/[0.07] hover:border-white/25'
+                   }">
+                <div class="min-w-0">
+                  <div class="text-xs font-black text-white truncate">${esc(r.title)}</div>
+                  <div class="text-[10.5px] text-[#8c9baa] truncate">${esc(r.sub)}</div>
+                </div>
+                <span class="w-6 h-6 rounded-lg border flex items-center justify-center text-xs font-black flex-shrink-0 ${
+                  on ? 'bg-[#00e054] text-black border-[#00e054]' : 'border-white/25 text-transparent'
+                }">✓</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+
+        <div class="px-5 py-3 bg-[#14181c] border-t border-white/[0.08] flex justify-end">
+          <button type="button" onclick="window.MVBoveda.closeModal()" class="h-9 px-5 rounded-xl bg-[#00e054] text-black text-xs font-black">Listo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 8. API PÚBLICA DE BÓVEDA Y ENGANCHE CON MVVault
+   * ------------------------------------------------------------------------ */
+  let pendingCreateFolder = null;
+
+  window.MVBoveda = {
+    render: renderBoveda,
+    closeModal: closeBovedaModal,
+    getFolders,
+    getFolderById,
+    resolveCodexRef,
+    isAutonomousUnitMaster,
+
+    setPillar(p) {
+      stBoveda.mode = 'pillar';
+      stBoveda.pillar = p;
+      stBoveda.powerView = false;
+      stBoveda.search = '';
+      renderBoveda();
+    },
+
+    openFolder(folderId) {
+      stBoveda.folderByPillar[stBoveda.pillar] = folderId || null;
+      stBoveda.flatView = false;
+      renderBoveda();
+    },
+
+    toggleFlatView() { stBoveda.flatView = !stBoveda.flatView; renderBoveda(); },
+    togglePowerView() { stBoveda.powerView = !stBoveda.powerView; renderBoveda(); },
+    setEntityFilter(f) { stBoveda.entityFilter = f; renderBoveda(); },
+    setArmFilter(f) { stBoveda.armFilter = f; renderBoveda(); },
+
+    setSearch(val) {
+      stBoveda.search = val || '';
+      const pos = document.getElementById('mv-bov-search-inp')?.selectionStart || stBoveda.search.length;
+      renderBoveda();
+      const inp = document.getElementById('mv-bov-search-inp');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+
+    openLegacyTab(tabId) {
+      stBoveda.mode = 'legacy';
+      if (window.MVVault && typeof window.MVVault._origSetSubTab1A === 'function') {
+        window.MVVault._origSetSubTab1A(tabId);
+      }
+      // Inyectar botón de retorno rápido a los 4 pilares
+      setTimeout(() => {
+        const sec = document.getElementById('view-characters');
+        if (sec && !document.getElementById('mv-back-to-boveda')) {
+          const bar = document.createElement('div');
+          bar.id = 'mv-back-to-boveda';
+          bar.className = 'mb-3';
+          bar.innerHTML = `
+            <button type="button" onclick="window.MVBoveda.returnToPillars()"
+                    class="h-9 px-3.5 rounded-xl bg-[#feca57] text-black text-xs font-black flex items-center gap-2 shadow">
+              <i class="fa-solid fa-arrow-left"></i><span>Volver a los 4 Pilares de Bóveda</span>
+            </button>
+          `;
+          sec.prepend(bar);
+        }
+      }, 30);
+    },
+
+    returnToPillars() {
+      stBoveda.mode = 'pillar';
+      renderBoveda();
+    },
+
+    openFolderModal,
+    async saveFolder(existingId, pillar) {
+      const v = ensureBovedaData();
+      const name = (document.getElementById('mv-bf-name')?.value || '').trim();
+      const parentId = document.getElementById('mv-bf-parent')?.value || null;
+      const color = document.getElementById('mv-bf-color')?.value || '#feca57';
+      if (!name) { toast('Escribe un nombre para la carpeta', 'info'); return; }
+
+      if (existingId) {
+        const f = getFolderById(existingId);
+        if (f) {
+          f.name = name;
+          if (parentId !== f.id) f.parentId = parentId;
+          f.color = color;
+        }
+      } else {
+        const created = { id: uid('fld'), pillar, parentId, name, color, icon: 'fa-folder', codexRefs: [] };
+        v.boveda.folders.push(created);
+        if (pillar === 'codex') stBoveda.folderByPillar.codex = created.id;
+      }
+      await persist();
+      closeBovedaModal();
+      renderBoveda();
+      toast('Carpeta guardada');
+    },
+
+    async deleteFolder(folderId) {
+      const v = ensureBovedaData();
+      const f = getFolderById(folderId);
+      if (!v || !f) return;
+      if (!window.confirm(`¿Eliminar la carpeta "${f.name}"? Las fichas de adentro no se borrarán (subirán a la carpeta anterior).`)) return;
+
+      const fallbackParent = f.parentId || null;
+      v.boveda.folders.forEach(ch => { if (ch.parentId === f.id) ch.parentId = fallbackParent; });
+      v.masters.forEach(m => { if (m.folderId === f.id) m.folderId = fallbackParent; });
+      v.arsenal.forEach(a => { if (a.folderId === f.id) a.folderId = fallbackParent; });
+      v.boveda.systems.forEach(s => { if (s.folderId === f.id) s.folderId = fallbackParent; });
+      v.boveda.folders = v.boveda.folders.filter(x => x.id !== f.id);
+
+      if (stBoveda.folderByPillar[stBoveda.pillar] === f.id) {
+        stBoveda.folderByPillar[stBoveda.pillar] = fallbackParent;
+      }
+      await persist();
+      renderBoveda();
+      toast('Carpeta eliminada', 'info');
+    },
+
+    openMoveItemModal,
+    async confirmMoveItem(kind, itemId) {
+      const v = ensureBovedaData();
+      const targetFolder = document.getElementById('mv-move-sel')?.value || null;
+      if (kind === 'character' || kind === 'unit') {
+        const m = v.masters.find(x => x.id === itemId);
+        if (m) m.folderId = targetFolder;
+      } else if (kind === 'gear') {
+        const a = v.arsenal.find(x => x.id === itemId);
+        if (a) a.folderId = targetFolder;
+      } else if (kind === 'system') {
+        const s = v.boveda.systems.find(x => x.id === itemId);
+        if (s) s.folderId = targetFolder;
+      }
+      await persist();
+      closeBovedaModal();
+      renderBoveda();
+      toast('Ubicación actualizada');
+    },
+
+    // Crear Personaje o Criatura heredando automáticamente la carpeta actual
+    createCharacterFlow(isBestiary) {
+      pendingCreateFolder = { type: 'master', folderId: stBoveda.folderByPillar.characters || null };
+      if (isBestiary && window.MVBestiaryEvo?.openCreateBestiaryModal) {
+        window.MVBestiaryEvo.openCreateBestiaryModal();
+      } else if (window.MVVault?.openCreateMasterModal) {
+        window.MVVault.openCreateMasterModal();
+      }
+    },
+
+    createGearFlow() {
+      pendingCreateFolder = { type: 'gear', folderId: stBoveda.folderByPillar.armaments || null };
+      window.MVArsenal?.openArsenalItemModal(null);
+    },
+
+    openUnitCreateModal,
+    async saveNewUnit() {
+      const v = ensureBovedaData();
+      const name = (document.getElementById('mv-unit-name')?.value || '').trim();
+      const model = (document.getElementById('mv-unit-model')?.value || 'Modelo Estándar').trim();
+      const folderId = document.getElementById('mv-unit-folder')?.value || null;
+      if (!name) { toast('Indica el nombre de la unidad', 'info'); return; }
+
+      const verId = uid('ver');
+      const unitMaster = {
+        id: uid('mst'),
+        name,
+        alias: 'Unidad Autónoma / Armamento',
+        entityType: 'bestiary',        // Compatible con selectores de entidades
+        bovedaPillar: 'armaments',     // Lo ubica en el Pilar 2 (Armamento)
+        unitModelCode: model,
+        folderId,
+        definitiveVersionId: verId,
+        versions: [{
+          id: verId,
+          label: model || 'Chasis Base',
+          sourceItemId: '',
+          sourceItemIds: [],
+          photos: [],
+          avatarIdx: 0,
+          arsenalIds: [],
+          notes: ''
+        }],
+        createdAt: Date.now()
+      };
+      v.masters.unshift(unitMaster);
+      await persist();
+      closeBovedaModal();
+      renderBoveda();
+      window.MVVault?.openMasterModal(unitMaster.id);
+      toast('Unidad Autónoma creada (lista para Arena VS y variantes)');
+    },
+
+    // Sistemas
+    openSystemModal,
+    syncSysField(k, val) { if (stBoveda.modal) stBoveda.modal[k] = val; },
+    async uploadSystemImg(input) {
+      const file = input?.files?.[0];
+      if (!file || !stBoveda.modal) return;
+      stBoveda.modal.image = await fileToCompressedDataURL(file);
+      renderSystemModal();
+    },
+    addDerivative() {
+      if (!stBoveda.modal) return;
+      const inp = document.getElementById('mv-deriv-name');
+      const name = (inp?.value || '').trim();
+      if (!name) return;
+      stBoveda.modal.derivatives.push({ id: uid('drv'), name });
+      renderSystemModal();
+    },
+    removeDerivative(idx) {
+      if (!stBoveda.modal) return;
+      stBoveda.modal.derivatives.splice(idx, 1);
+      renderSystemModal();
+    },
+    async saveSystem() {
+      const v = ensureBovedaData();
+      const d = stBoveda.modal;
+      if (!v || !d || !d.name.trim()) { toast('Escribe el nombre del Sistema', 'info'); return; }
+
+      if (d.id) {
+        const s = v.boveda.systems.find(x => x.id === d.id);
+        if (s) Object.assign(s, {
+          name: d.name.trim(),
+          systemClass: d.systemClass.trim(),
+          folderId: d.folderId || null,
+          originMasterId: d.originMasterId || '',
+          image: d.image || '',
+          description: d.description.trim(),
+          derivatives: d.derivatives
+        });
+      } else {
+        v.boveda.systems.unshift({
+          id: uid('sys'),
+          name: d.name.trim(),
+          systemClass: d.systemClass.trim(),
+          folderId: d.folderId || null,
+          originMasterId: d.originMasterId || '',
+          image: d.image || '',
+          description: d.description.trim(),
+          derivatives: d.derivatives,
+          createdAt: Date.now()
+        });
+      }
+      await persist();
+      closeBovedaModal();
+      renderBoveda();
+      toast('Sistema guardado');
+    },
+    async deleteSystem(sysId) {
+      const v = ensureBovedaData();
+      if (!v || !window.confirm('¿Eliminar este Sistema y sus técnicas derivadas?')) return;
+      v.boveda.systems = v.boveda.systems.filter(s => s.id !== sysId);
+      await persist();
+      closeBovedaModal();
+      renderBoveda();
+      toast('Sistema eliminado', 'info');
+    },
+
+    // Códice
+    openCodexPullModal,
+    setCodexPullTab(t) { if (stBoveda.modal) { stBoveda.modal.tab = t; renderCodexPullModal(); } },
+    setCodexPullQ(val) {
+      if (!stBoveda.modal) return;
+      stBoveda.modal.q = val || '';
+      const pos = document.getElementById('mv-cp-q')?.selectionStart || stBoveda.modal.q.length;
+      renderCodexPullModal();
+      const inp = document.getElementById('mv-cp-q');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    },
+    async toggleCodexRef(kind, id, versionId, key) {
+      const md = stBoveda.modal;
+      const folder = md ? getFolderById(md.folderId) : null;
+      if (!folder) return;
+      if (!Array.isArray(folder.codexRefs)) folder.codexRefs = [];
+
+      const existingIdx = folder.codexRefs.findIndex(r => resolveCodexRef(r)?.refKey === key);
+      if (existingIdx > -1) folder.codexRefs.splice(existingIdx, 1);
+      else folder.codexRefs.push({ kind, id, versionId: versionId || '' });
+
+      await persist();
+      renderCodexPullModal();
+      renderBoveda();
+    },
+    async removeCodexRef(folderId, refKey) {
+      const folder = getFolderById(folderId);
+      if (!folder || !Array.isArray(folder.codexRefs)) return;
+      folder.codexRefs = folder.codexRefs.filter(r => resolveCodexRef(r)?.refKey !== refKey);
+      await persist();
+      renderBoveda();
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 9. HOOKS DE INTEGRACIÓN CON MVVault Y AUTO-ASIGNACIÓN DE CARPETA
+   * ------------------------------------------------------------------------ */
+  function hookMVVaultForBoveda() {
+    ensureBovedaData();
+    renameTopNavToBoveda();
+
+    if (window.MVVault && !window.MVVault._m1aHooked) {
+      window.MVVault._m1aHooked = true;
+      window.MVVault._origRender1A = window.MVVault.render;
+      window.MVVault._origSetSubTab1A = window.MVVault.setSubTab;
+      window.MVVault._origOpen1A = window.MVVault.open;
+
+      window.MVVault.open = function (subTab) {
+        if (subTab === 'organizations' || subTab === 'power') {
+          stBoveda.mode = 'legacy';
+        } else {
+          stBoveda.mode = 'pillar';
+          if (subTab && PILLARS.some(p => p.id === subTab)) stBoveda.pillar = subTab;
+        }
+        const res = window.MVVault._origOpen1A.apply(this, arguments);
+        if (stBoveda.mode === 'pillar') renderBoveda();
+        return res;
+      };
+
+      window.MVVault.render = function () {
+        // Si acabamos de crear un Personaje o Arma desde dentro de una carpeta, asignarle esa carpeta automáticamente
+        if (pendingCreateFolder) {
+          const v = ensureBovedaData();
+          if (pendingCreateFolder.type === 'master' && v?.masters?.[0] && !v.masters[0].folderId) {
+            v.masters[0].folderId = pendingCreateFolder.folderId;
+            persist();
+          } else if (pendingCreateFolder.type === 'gear' && v?.arsenal?.[0] && !v.arsenal[0].folderId) {
+            v.arsenal[0].folderId = pendingCreateFolder.folderId;
+            v.arsenal[0].forceArmament = true;
+            persist();
+          }
+          pendingCreateFolder = null;
+        }
+
+        if (stBoveda.mode === 'legacy') {
+          return window.MVVault._origRender1A.apply(this, arguments);
+        }
+        renderBoveda();
+      };
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('mv-boveda-modal')) closeBovedaModal();
+  });
+
+  function initM1A() {
+    injectM1AStyles();
+    hookMVVaultForBoveda();
+    const sec = document.getElementById('view-characters');
+    if (sec && !sec.classList.contains('hidden') && stBoveda.mode === 'pillar') {
+      renderBoveda();
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initM1A, 1050));
+  } else {
+    setTimeout(initM1A, 1050);
+  }
+  window.addEventListener('load', () => setTimeout(initM1A, 1550));
+})();
+</script>
+
+
 
 
 
