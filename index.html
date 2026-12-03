@@ -321,8 +321,9 @@
       </button>
 
       <!-- Centro: 3 Pestañas Principales -->
-      <nav class="flex items-center bg-lb-surface p-1 rounded-xl border border-lb-border order-3 md:order-2 w-full md:w-auto justify-center gap-0.5">
-        <button id="nav-catalog" onclick="switchMainTab('catalog', true)" class="flex-1 md:flex-initial justify-center px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 bg-lb-elevated text-white shadow">
+      <nav class="flex items-center justify-start md:justify-center gap-1 bg-lb-surface p-1 rounded-xl border border-lb-border order-3 md:order-2 w-full md:w-auto max-w-full min-w-0 overflow-x-auto flex-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>button]:shrink-0 [&>button]:whitespace-nowrap"
+        <button id="nav-catalog" onclick="switchMainTab('catalog', true)" class="shrink-0 whitespace-nowrap
+ justify-center px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 bg-lb-elevated text-white shadow">
           <i class="fa-solid fa-layer-group text-lb-green"></i>
           <span>Estantería</span>
         </button>
@@ -19088,7 +19089,7 @@
             return `
               <div onclick="window.MVArenaVS.toggleDuelGearPick('${a.id}')"
                    class="relative rounded-xl overflow-hidden border-2 cursor-pointer bg-[#12161c] ${on ? 'border-[#00e054] ring-2 ring-[#00e054]/25' : 'border-white/10 hover:border-white/30'}">
-                <div class="aspect-square bg-[#0e1116] flex items-center justify-center overflow-hidden">
+                <div class="aspect-square bg-[#0e1116] flex items-center -hidden">
                   ${a.image ? `<img src="${a.image}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-bolt text-2xl text-[#c084fc]/50"></i>`}
                 </div>
                 <span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black border ${on ? 'bg-[#00e054] text-black border-[#00e054]' : 'bg-black/70 text-transparent border-white/30'}">✓</span>
