@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="MediaVault" />
-  <title>MediaVault — Backlog, Bóveda &amp; Arena</title>
+  <title>MediaVault — Backlog, Franquicias &amp; Premios</title>
 
   <link rel="manifest" href="./manifest.json" />
   <script>
@@ -53,12 +53,12 @@
 </head>
 <body class="min-h-screen flex flex-col selection:bg-lb-green selection:text-black">
 
-  <!-- BARRA DE NAVEGACIÓN SUPERIOR DESLIZABLE -->
+  <!-- BARRA DE NAVEGACIÓN SUPERIOR DESLIZABLE (5 PESTAÑAS) -->
   <header class="sticky top-0 z-40 w-full bg-[#14181c]/95 backdrop-blur-md border-b border-lb-border">
-    <div class="max-w-[1200px] mx-auto w-full px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
+    <div class="max-w-[1160px] mx-auto w-full px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
 
       <!-- Logo -->
-      <button onclick="App.switchTab('catalog', true)" class="flex items-center gap-2 text-left group focus:outline-none min-w-0">
+      <button type="button" onclick="App.switchTab('catalog', true)" class="flex items-center gap-2 text-left group focus:outline-none min-w-0">
         <div class="flex items-center -space-x-1.5 flex-shrink-0">
           <span class="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-lb-orange inline-block ring-2 ring-[#14181c]"></span>
           <span class="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-lb-green inline-block ring-2 ring-[#14181c]"></span>
@@ -67,37 +67,31 @@
         <span class="font-extrabold tracking-tight text-white text-base sm:text-lg group-hover:text-lb-green transition-colors truncate">MediaVault</span>
       </button>
 
-      <!-- Pestañas Principales (Táctil + Arrastre con Mouse + Rueda) -->
-      <nav id="top-nav-strip" class="mv-nav-scroll-strip bg-lb-surface p-1 rounded-xl border border-lb-border order-3 lg:order-2 w-full lg:w-auto lg:max-w-[680px]">
-        <button id="nav-catalog" onclick="App.switchTab('catalog', true)" data-tab="catalog" class="mv-top-tab is-active">
+      <!-- 5 Pestañas Principales -->
+      <nav id="top-nav-strip" class="mv-nav-scroll-strip bg-lb-surface p-1 rounded-xl border border-lb-border order-3 lg:order-2 w-full lg:w-auto">
+        <button type="button" id="nav-catalog" onclick="App.switchTab('catalog', true)" data-tab="catalog" class="mv-top-tab is-active">
           <i class="fa-solid fa-layer-group text-lb-green"></i><span>Estantería</span>
         </button>
-        <button id="nav-franchises" onclick="App.switchTab('franchises', true)" data-tab="franchises" class="mv-top-tab">
+        <button type="button" id="nav-franchises" onclick="App.switchTab('franchises', true)" data-tab="franchises" class="mv-top-tab">
           <i class="fa-solid fa-sitemap text-lb-orange"></i><span>Franquicias</span>
         </button>
-        <button id="nav-tierlists" onclick="App.switchTab('tierlists', true)" data-tab="tierlists" class="mv-top-tab">
+        <button type="button" id="nav-tierlists" onclick="App.switchTab('tierlists', true)" data-tab="tierlists" class="mv-top-tab">
           <i class="fa-solid fa-ranking-star text-lb-blue"></i><span>Tier Lists</span>
         </button>
-        <button id="nav-goty" onclick="App.switchTab('goty', true)" data-tab="goty" class="mv-top-tab">
+        <button type="button" id="nav-goty" onclick="App.switchTab('goty', true)" data-tab="goty" class="mv-top-tab">
           <i class="fa-solid fa-trophy text-amber-400"></i><span>El GOTY</span>
         </button>
-        <button id="nav-consumed" onclick="App.switchTab('consumed', true)" data-tab="consumed" class="mv-top-tab">
+        <button type="button" id="nav-consumed" onclick="App.switchTab('consumed', true)" data-tab="consumed" class="mv-top-tab">
           <i class="fa-solid fa-calendar-check text-[#40bcf4]"></i><span>Mi Año</span>
-        </button>
-        <button id="nav-boveda" onclick="App.switchTab('boveda', true)" data-tab="boveda" class="mv-top-tab">
-          <i class="fa-solid fa-vault text-[#feca57]"></i><span>Bóveda</span>
-        </button>
-        <button id="nav-arena" onclick="App.switchTab('arena', true)" data-tab="arena" class="mv-top-tab">
-          <i class="fa-solid fa-hand-fist text-[#ff5252]"></i><span>Arena VS</span>
         </button>
       </nav>
 
       <!-- Acciones Rápidas -->
       <div class="flex items-center gap-1.5 sm:gap-2 order-2 lg:order-3 flex-shrink-0">
-        <button onclick="App.openAddWork()" class="bg-lb-green hover:bg-[#00c84b] text-black font-extrabold text-xs px-3 py-2 rounded-xl shadow-lg shadow-lb-green/10 flex items-center gap-1.5 transition-transform active:scale-95">
+        <button type="button" onclick="App.openAddWork()" class="bg-lb-green hover:bg-[#00c84b] text-black font-extrabold text-xs px-3 py-2 rounded-xl shadow-lg shadow-lb-green/10 flex items-center gap-1.5 transition-transform active:scale-95">
           <i class="fa-solid fa-plus"></i><span>Agregar Obra</span>
         </button>
-        <button onclick="App.openBackup()" title="Respaldo Offline y Estadísticas" class="p-2 sm:px-3 sm:py-2 rounded-xl bg-lb-surface hover:bg-lb-elevated text-lb-text hover:text-white border border-lb-border text-xs font-semibold transition-colors flex items-center gap-1.5">
+        <button type="button" onclick="App.openBackup()" title="Respaldo Offline y Estadísticas" class="p-2 sm:px-3 sm:py-2 rounded-xl bg-lb-surface hover:bg-lb-elevated text-lb-text hover:text-white border border-lb-border text-xs font-semibold transition-colors flex items-center gap-1.5">
           <i class="fa-solid fa-database text-lb-blue"></i><span class="hidden sm:inline">Respaldo</span>
         </button>
       </div>
@@ -105,22 +99,19 @@
     </div>
   </header>
 
-  <!-- VISTAS PRINCIPALES (1 CONTROLADOR POR SECCIÓN) -->
-  <main class="flex-1 max-w-[1200px] w-full mx-auto px-3 sm:px-5 py-5 overflow-x-hidden">
+  <!-- CONTENEDOR PRINCIPAL -->
+  <main class="flex-1 max-w-[1160px] w-full mx-auto px-3 sm:px-5 py-5 overflow-x-hidden">
     <section id="view-catalog" class="space-y-5 w-full"></section>
     <section id="view-franchises" class="hidden space-y-5 w-full"></section>
     <section id="view-tierlists" class="hidden space-y-5 w-full pb-20"></section>
     <section id="view-goty" class="hidden space-y-5 w-full"></section>
     <section id="view-consumed" class="hidden space-y-5 w-full"></section>
-    <section id="view-boveda" class="hidden space-y-5 w-full"></section>
-    <section id="view-arena" class="hidden space-y-5 w-full"></section>
   </main>
 
-  <!-- CAPAS JERÁRQUICAS DE MODALES Y BARRAS FLOTANTES -->
+  <!-- CAPAS JERÁRQUICAS DE MODALES -->
   <div id="floating-bars-root"></div>
   <div id="modal-search" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto overflow-x-hidden"></div>
   <div id="modal-details" class="fixed inset-0 z-50 hidden mv-ui-modal bg-black/80 backdrop-blur-sm flex"></div>
-  <div id="modal-dossier" class="fixed inset-0 z-[60] hidden bg-black/82 backdrop-blur-md flex items-center justify-center sm:p-4"></div>
   <div id="modal-sub" class="fixed inset-0 z-[70] hidden bg-black/82 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"></div>
   <div id="modal-picker" class="fixed inset-0 z-[75] hidden bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"></div>
   <div id="modal-lightbox" class="fixed inset-0 z-[80] hidden bg-black/92 backdrop-blur-md flex flex-col items-center justify-center p-4"></div>
