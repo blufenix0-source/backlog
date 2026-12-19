@@ -55,9 +55,6 @@ export function backToShelfHome() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-/* --------------------------------------------------------------------------
- * 1. PORTADA DE ESTANTERÍA (6 FORMATOS + BUSCADOR GLOBAL SIN PERDER FOCO)
- * -------------------------------------------------------------------------- */
 function renderHomeFormats(host) {
   const gStats = computeProgressStats(appState.items);
 
@@ -72,24 +69,24 @@ function renderHomeFormats(host) {
           <div class="flex items-center gap-1">
             <span class="w-2 h-2 rounded-full bg-lb-blue"></span>
             <span class="text-lb-text">En espera:</span>
-            <strong class="text-white">${gStats.backlog}</strong>
+            <strong class="text-white mv-tabular">${gStats.backlog}</strong>
           </div>
           <span class="text-lb-border">|</span>
           <div class="flex items-center gap-1">
             <span class="w-2 h-2 rounded-full bg-lb-orange"></span>
             <span class="text-lb-text">En curso:</span>
-            <strong class="text-white">${gStats.playing}</strong>
+            <strong class="text-white mv-tabular">${gStats.playing}</strong>
           </div>
           <span class="text-lb-border">|</span>
           <div class="flex items-center gap-1">
             <span class="w-2 h-2 rounded-full bg-lb-green"></span>
             <span class="text-lb-text">Completadas:</span>
-            <strong class="text-white">${gStats.completed}</strong>
+            <strong class="text-white mv-tabular">${gStats.completed}</strong>
           </div>
           <span class="text-lb-border">|</span>
           <div class="flex items-center gap-1">
             <span class="text-lb-text">Total:</span>
-            <strong class="text-white">${gStats.total}</strong>
+            <strong class="text-white mv-tabular">${gStats.total}</strong>
           </div>
         </div>
       </div>
@@ -99,10 +96,10 @@ function renderHomeFormats(host) {
                type="text"
                value="${esc(homeSearchQuery)}"
                oninput="ShelfCatalog.onGlobalSearch(this.value)"
-               placeholder="Buscar cualquier obra por título, año, plataforma, edición o notas..."
+               placeholder="Buscar cualquier obra por título, año, plataforma, edición, idioma o notas..."
                class="w-full h-9 pl-9 pr-8 rounded-xl bg-[#14181c]/90 border border-lb-border text-white text-xs sm:text-sm placeholder:text-lb-text/60 focus:outline-none focus:border-lb-green" />
         <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-lb-text text-xs"></i>
-        <button id="home-global-search-clear"
+        <button type="button" id="home-global-search-clear"
                 onclick="ShelfCatalog.clearGlobalSearch()"
                 class="${homeSearchQuery.trim() ? '' : 'hidden'} absolute right-2.5 top-2 text-lb-text hover:text-white text-xs px-1">✕</button>
       </div>
@@ -174,6 +171,7 @@ function updateGlobalSearchResults() {
     (it.title || '').toLowerCase().includes(q) ||
     (it.platform || '').toLowerCase().includes(q) ||
     (it.version || '').toLowerCase().includes(q) ||
+    (it.language || '').toLowerCase().includes(q) ||
     (it.gotyYear || '').toLowerCase().includes(q) ||
     (it.notes || '').toLowerCase().includes(q)
   );
@@ -193,9 +191,6 @@ function updateGlobalSearchResults() {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * 2. INTERIOR DE FORMATO (FILTROS DE ESTADO + AÑO + SAGAS UNIFICADAS)
- * -------------------------------------------------------------------------- */
 export function getOrderedFormatItems(formatId) {
   return appState.items
     .filter((i) => i.format === formatId)
@@ -240,7 +235,6 @@ function renderFormatInterior(host) {
     dropped: stats.dropped
   };
 
-  // Años disponibles en este formato para el selector de año
   const yearSet = new Set();
   let hasNoYear = false;
   baseItems.forEach((it) => {
@@ -273,7 +267,6 @@ function renderFormatInterior(host) {
     !appState.settings.hideOrganizedInFormatGrid;
 
   host.innerHTML = `
-    <!-- Cabecera del Formato -->
     <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 border-b border-lb-border">
       <div class="flex items-center gap-2 flex-wrap min-w-0">
         <button type="button" onclick="ShelfCatalog.backHome()"
@@ -306,7 +299,6 @@ function renderFormatInterior(host) {
       </div>
     </div>
 
-    <!-- Progreso del Formato -->
     <div class="bg-lb-surface/80 p-3 rounded-2xl border border-lb-border space-y-1.5 w-full">
       <div class="flex items-center justify-between gap-2 text-xs">
         <span class="text-lb-text font-medium truncate">${stats.backlog} en espera · ${stats.playing} en curso · ${stats.completed} completadas</span>
@@ -317,7 +309,6 @@ function renderFormatInterior(host) {
       </div>
     </div>
 
-    <!-- Barra de Filtros: Estados + Año + Ocultar Agrupadas -->
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 w-full">
       <div class="flex flex-wrap items-center gap-1.5">
         ${Object.entries(STATUS_MAP).map(([key, cfg]) => {
@@ -353,7 +344,6 @@ function renderFormatInterior(host) {
       </label>
     </div>
 
-    <!-- Sección Plegable de Sagas / Franquicias en este Formato -->
     <div class="bg-lb-surface/65 rounded-2xl p-3 sm:p-4 border border-lb-border/80 space-y-3 w-full">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <button type="button" onclick="ShelfCatalog.toggleSagasCollapsed()" class="flex items-center gap-2 text-left group focus:outline-none">
@@ -378,7 +368,6 @@ function renderFormatInterior(host) {
       `}
     </div>
 
-    <!-- Cuadrícula de Pósters Letterboxd -->
     <div class="space-y-2 w-full">
       <div class="flex items-center justify-between text-[11px] text-lb-text px-0.5">
         <span>${displayed.length === 1 ? 'Mostrando 1 obra' : `Mostrando ${displayed.length} obras`}</span>
@@ -391,7 +380,7 @@ function renderFormatInterior(host) {
             <i class="fa-solid fa-images text-base"></i>
           </div>
           <h4 class="text-sm font-bold text-white">No hay portadas visibles con estos filtros</h4>
-          <p class="text-xs text-lb-text max-w-md mx-auto">Cambia el filtro de estado/año o agrega una nueva obra para elegir su portada offline.</p>
+          <p class="text-xs text-lb-text max-w-md mx-auto">Cambia el filtro de estado/año o agrega una nueva obra subiendo tu portada.</p>
           <div class="flex flex-wrap justify-center gap-2 pt-1">
             ${(uiState.formatStatusFilter !== 'all' || uiState.formatYearFilter !== 'all') ? `
               <button type="button" onclick="ShelfCatalog.resetFilters()" class="px-3.5 py-2 rounded-xl bg-lb-elevated hover:bg-lb-border text-white font-bold text-xs">
@@ -399,7 +388,7 @@ function renderFormatInterior(host) {
               </button>
             ` : ''}
             <button type="button" onclick="ShelfCatalog.addWorkInCurrentFormat()" class="px-4 py-2 rounded-xl bg-lb-green text-black font-extrabold text-xs inline-flex items-center gap-1.5">
-              <i class="fa-solid fa-magnifying-glass"></i><span>Buscar y elegir portada</span>
+              <i class="fa-solid fa-plus"></i><span>Agregar obra y portada</span>
             </button>
           </div>
         </div>
@@ -442,7 +431,7 @@ function renderFormatFranchiseMiniCard(fr, fmtObj) {
           </span>
         </div>
         <div class="flex items-center justify-between gap-1 text-[10px]">
-          <span class="text-lb-text truncate">${stats.total} ${stats.total === 1 ? 'obra' : 'obras'}</span>
+          <span class="text-lb-text truncate">${stats.total}${stats.total === 1 ? 'obra' : 'obras'}</span>
           <span class="font-extrabold text-lb-green flex-shrink-0">${stats.percent}%</span>
         </div>
         <div class="progress-track">
@@ -453,9 +442,6 @@ function renderFormatFranchiseMiniCard(fr, fmtObj) {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * 3. TARJETA LETTERBOXD UNIFICADA (10 ESTRELLAS + AÑO INLINE + TROFEO PODIO)
- * -------------------------------------------------------------------------- */
 export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
   const statusCfg = STATUS_MAP[item.status] || STATUS_MAP.backlog;
   const stars10Html = build10StarsHTML(item.rating);
@@ -464,6 +450,7 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
   const tagParts = [];
   if (item.platform) tagParts.push(item.platform);
   if (item.version) tagParts.push(item.version);
+  if (item.language) tagParts.push(item.language);
   const metaTag = tagParts.join(' · ');
 
   const year = cleanYear(item.gotyYear);
@@ -518,11 +505,10 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
         ${(hasNotes || metaTag) ? `
           <div class="flex items-center flex-wrap gap-1.5 min-w-0">
             ${hasNotes ? `<i class="fa-solid fa-align-left text-[9px] text-lb-text flex-shrink-0" title="Tiene notas o reseña"></i>` : ''}
-            ${metaTag ? `<span class="text-[9px] sm:text-[10px] font-semibold px-1.5 py-[1px] rounded bg-lb-surface text-lb-text border border-lb-border truncate max-w-full">${esc(metaTag)}</span>` : ''}
+            ${metaTag ? `<span class="text-[9px] sm:text-[10px] font-semibold px-1.5 py-[1px] rounded bg-lb-surface text-lb-text border border-lb-border truncate max-w-full" title="${esc(metaTag)}">${esc(metaTag)}</span>` : ''}
           </div>
         ` : ''}
 
-        <!-- Fila de Año GOTY + Trofeo Podio + Progreso de Extras/Personajes -->
         ${isEditingYear ? `
           <div class="flex items-center gap-1 w-full pt-0.5" onclick="event.stopPropagation()">
             <input id="mv-inline-year-inp-${item.id}" type="number" min="1900" max="2100"
@@ -544,21 +530,21 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
 
             ${podium ? `
               <span class="mv-podium-trophy ${podium.rank === 1 ? 'mv-podium-gold' : podium.rank === 2 ? 'mv-podium-silver' : 'mv-podium-bronze'}"
-                    title="El GOTY ${esc(podium.year)} · #${podium.rank} en ${esc(podium.label)}">
+                    title="El GOTY ${esc(podium.year)} · #${podium.rank} en${esc(podium.label)}">
                 <i class="fa-solid fa-trophy text-[8.5px]"></i><span>#${podium.rank}</span>
               </span>
             ` : ''}
 
             ${extras.length > 0 ? `
               <span class="mv-extra-pill ${allExtrasDone ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/30' : 'bg-white/[0.06] text-[#9ab] border border-white/[0.08]'}"
-                    title="${doneExtras} de ${extras.length} elementos adicionales completados">
+                    title="${doneExtras} de${extras.length} elementos adicionales completados">
                 <i class="fa-solid fa-layer-group text-[8px]"></i><span>${doneExtras}/${extras.length}</span>
               </span>
             ` : ''}
 
             ${charsCount > 0 ? `
               <span class="mv-extra-pill bg-white/[0.05] text-[#9ab] border border-white/[0.08]"
-                    title="${charsCount} ${charsCount === 1 ? 'personaje' : 'personajes'}">
+                    title="${charsCount}${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}">
                 <i class="fa-solid fa-users text-[8px]"></i><span>${charsCount}</span>
               </span>
             ` : ''}
@@ -569,9 +555,6 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * 4. REORDENAMIENTO Y MODAL RÁPIDO DE NUEVA SAGA
- * -------------------------------------------------------------------------- */
 async function reorderFormatItems(fromId, toId) {
   if (!fromId || !toId || fromId === toId || !uiState.currentFormatId) return;
   const ordered = getOrderedFormatItems(uiState.currentFormatId);
@@ -594,7 +577,7 @@ function openQuickSagaModal() {
   if (!host) return;
 
   host.innerHTML = `
-    <div class="bg-lb-surface border border-lb-border rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+    <div class="mv-anim-in bg-lb-surface border border-lb-border rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
       <div class="flex items-center justify-between">
         <h3 class="text-base font-extrabold text-white">Nueva Saga o Franquicia</h3>
         <button type="button" onclick="ShelfCatalog.closeQuickSagaModal()" class="text-lb-text hover:text-white"><i class="fa-solid fa-xmark"></i></button>
@@ -696,7 +679,6 @@ export const ShelfCatalog = {
     openDetailsModal(itemId);
   },
 
-  // Edición rápida de año en la tarjeta
   startInlineYear(e, itemId) {
     e.stopPropagation();
     e.preventDefault();
@@ -730,7 +712,6 @@ export const ShelfCatalog = {
     else updateGlobalSearchResults();
   },
 
-  // Reordenamiento por botones ◀ ▶, Mouse Drag y Touch Long-Press 250ms
   async moveStep(itemId, delta) {
     if (!uiState.currentFormatId) return;
     const ordered = getOrderedFormatItems(uiState.currentFormatId);
@@ -817,7 +798,6 @@ export const ShelfCatalog = {
     }, 80);
   },
 
-  // Sagas / Franquicias conectadas a franchiseHubV3
   openQuickSagaModal,
   closeQuickSagaModal,
   async confirmQuickSaga() {
@@ -827,8 +807,7 @@ export const ShelfCatalog = {
       showToast('Escribe un nombre para la saga o franquicia.', 'info');
       return;
     }
-    const list = appState.settings.franchiseHubV3.list;
-    list.unshift({
+    appState.settings.franchiseHubV3.list.unshift({
       id: uid('frn'),
       name,
       subtitle: '',
@@ -837,7 +816,6 @@ export const ShelfCatalog = {
       formatScope: scope,
       notes: '',
       entries: [],
-      vaultLinks: { characterIds: [], unitIds: [], gearIds: [], systemIds: [], orgIds: [] },
       createdAt: Date.now()
     });
     syncFranchiseMirrors();
@@ -847,9 +825,7 @@ export const ShelfCatalog = {
     showToast(`"${name}" creada con éxito`);
   },
   openFranchise(frId) {
-    if (window.App?.openFranchiseHub) {
-      window.App.openFranchiseHub(frId);
-    }
+    window.App?.openFranchiseHub?.(frId);
   }
 };
 
