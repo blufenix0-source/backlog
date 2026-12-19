@@ -1,7 +1,7 @@
 {
-  "name": "MediaVault — Backlog, Bóveda & Arena",
+  "name": "MediaVault — Backlog, Franquicias & Premios",
   "short_name": "MediaVault",
-  "description": "Gestor offline de catálogo multimedia, franquicias, tier lists, premios anuales, bóveda de personajes y arena VS.",
+  "description": "Gestor offline de catálogo multimedia, franquicias, tier lists y premios anuales y mensuales.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
