@@ -82,7 +82,8 @@ export function seedInitialDemoCatalog() {
         gotyYear: '1897',
         platform: 'Físico',
         version: 'Original',
-        notes: 'Edición clásica ilustrada.',
+        language: 'Español',
+        notes: 'Edición clásica ilustrada. Toca "Cambiar Portada" para buscar carátulas reales.',
         createdAt: Date.now() - 40000
       },
       {
@@ -95,8 +96,10 @@ export function seedInitialDemoCatalog() {
         date: '2026-01-20',
         gotyYear: '1997',
         consumptionYear: '2026',
+        consumptionMonth: '01',
         platform: 'PS1 / Emulador',
         version: 'Original',
+        language: 'Voces JP / Texto ES',
         notes: 'Castillo invertido completado al 200.6%.',
         createdAt: Date.now() - 30000
       }
@@ -146,7 +149,7 @@ export function importFullDatabaseJson(file, onSuccessRender) {
         await saveStateToDB();
         closeBackupModal();
         if (onSuccessRender) onSuccessRender();
-        showToast('Base de datos restaurada con éxito');
+        showToast('Catálogo restaurado con éxito');
       } else {
         showToast('El archivo JSON no tiene un formato válido.', 'error');
       }
@@ -163,13 +166,12 @@ export function openBackupModal(onImportDone) {
   const rawJson = JSON.stringify(appState);
   const kb = Math.round(rawJson.length / 1024);
   const sizeLabel = kb > 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${kb} KB`;
-  const vault = appState.settings?.charVault || {};
-  const mastersCount = (vault.masters || []).length;
   const frCount = (appState.settings?.franchiseHubV3?.list || []).length;
-  const tlCount = (appState.settings?.tierVaultV2?.boards || []).length;
+  const tlCount = (appState.tierLists || []).length;
+  const customImgCount = (appState.settings?.tierCustomImages || []).length;
 
   host.innerHTML = `
-    <div class="bg-lb-surface border border-lb-border rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
+    <div class="mv-anim-in bg-lb-surface border border-lb-border rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
       <div class="flex items-center justify-between border-b border-lb-border pb-3">
         <div class="flex items-center gap-2">
           <i class="fa-solid fa-shield-halved text-lb-blue text-lg"></i>
@@ -184,20 +186,20 @@ export function openBackupModal(onImportDone) {
           <span class="font-bold text-lb-green">${DB_CONFIG.NAME} (v${DB_CONFIG.VERSION})</span>
         </div>
         <div class="flex items-center justify-between">
-          <span class="text-lb-text">Obras en Estantería:</span>
+          <span class="text-lb-text">Obras guardadas:</span>
           <span class="font-bold text-white">${appState.items.length}</span>
         </div>
         <div class="flex items-center justify-between">
-          <span class="text-lb-text">Franquicias / Universos:</span>
+          <span class="text-lb-text">Franquicias / Sagas:</span>
           <span class="font-bold text-white">${frCount}</span>
         </div>
         <div class="flex items-center justify-between">
-          <span class="text-lb-text">Fichas Maestras en Bóveda:</span>
-          <span class="font-bold text-white">${mastersCount}</span>
+          <span class="text-lb-text">Tier Lists (${(appState.settings?.tierGroups || []).length} categorías):</span>
+          <span class="font-bold text-white">${tlCount}</span>
         </div>
         <div class="flex items-center justify-between">
-          <span class="text-lb-text">Tableros de Tier Lists:</span>
-          <span class="font-bold text-white">${tlCount}</span>
+          <span class="text-lb-text">Imágenes propias en Tier Lists:</span>
+          <span class="font-bold text-white">${customImgCount}</span>
         </div>
         <div class="flex items-center justify-between pt-1.5 border-t border-lb-border/60">
           <span class="text-lb-text">Peso total en tu dispositivo:</span>
