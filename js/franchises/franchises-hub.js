@@ -14,6 +14,15 @@ import {
 import { openDetailsModal } from '../shelf/work-modal.js';
 import { openSearchModal } from '../shelf/cover-search.js';
 
+const SHORT_FMT_LABELS = {
+  libros:      { one: 'Libro', two: 'Libros' },
+  videojuegos: { one: 'Juego', two: 'Juegos' },
+  peliculas:   { one: 'Peli',  two: 'Pelis' },
+  series:      { one: 'Serie', two: 'Series' },
+  anime:       { one: 'Anime', two: 'Anime' },
+  comics:      { one: 'Cómic', two: 'Cómics' }
+};
+
 const stFR = {
   activeFranchiseId: null,
   sortMode: 'release',    // 'release' | 'chrono'
@@ -42,7 +51,8 @@ function isWorkDone(work) {
 }
 
 function computeFranchiseStats(fr) {
-  const validEntries = (fr.entries || []).filter((e) => !!getWorkById(e.itemId));
+  const workMap = new Map((appState.items || []).map((i) => [i.id, i]));
+  const validEntries = (fr.entries || []).filter((e) => workMap.has(e.itemId));
   const countable = validEntries.filter((e) => e.editionRule !== 'redundant');
   const omittedCount = validEntries.length - countable.length;
 
@@ -52,7 +62,7 @@ function computeFranchiseStats(fr) {
 
   const sortedRelease = countable.slice().sort((a, b) => (a.releaseOrder || 0) - (b.releaseOrder || 0));
   sortedRelease.forEach((e) => {
-    const w = getWorkById(e.itemId);
+    const w = workMap.get(e.itemId);
     const done = e.manualDone || isWorkDone(w);
     if (done) completedCount++;
     else if (!nextEntry) nextEntry = { entry: e, work: w };
@@ -62,8 +72,20 @@ function computeFranchiseStats(fr) {
   });
 
   const uniqueWorks = Array.from(new Set(validEntries.map((e) => e.itemId)))
-    .map((id) => getWorkById(id))
+    .map((id) => workMap.get(id))
     .filter(Boolean);
+
+  const fmtCounts = {};
+  uniqueWorks.forEach((w) => {
+    if (w.format) fmtCounts[w.format] = (fmtCounts[w.format] || 0) + 1;
+  });
+  const formatBreakdown = FORMATS
+    .filter((f) => fmtCounts[f.id] > 0)
+    .map((f) => {
+      const count = fmtCounts[f.id];
+      const lbl = SHORT_FMT_LABELS[f.id] || { one: f.singular, two: f.name };
+      return { ...f, count, shortText: count === 1 ? lbl.one : lbl.two };
+    });
 
   const pct = countable.length > 0 ? Math.round((completedCount / countable.length) * 100) : 0;
   const avg = ratings.length > 0 ? (ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(1) : '—';
@@ -76,8 +98,22 @@ function computeFranchiseStats(fr) {
     pct,
     avg,
     nextEntry,
-    uniqueWorks
+    uniqueWorks,
+    formatBreakdown
   };
+}
+
+function renderFormatBreakdownPills(formatBreakdown, compact = true) {
+  if (!formatBreakdown.length) {
+    return `<span class="text-[10px] text-[#6e7d8c]">Sin obras vinculadas aún</span>`;
+  }
+  return formatBreakdown.map((fb) => `
+    <span title="${fb.count} ${esc(fb.count === 1 ? fb.singular : fb.name)}"
+          class="inline-flex items-center gap-1 ${compact ? 'px-1.5 py-0.5 text-[9.5px] sm:text-[10px]' : 'px-2 py-0.5 text-[10.5px]'} rounded-md bg-[#0c1016] border border-white/[0.08] font-extrabold text-[#e2e8f0] mv-tabular">
+      <i class="fa-solid ${fb.icon} text-[9px]" style="color:${fb.accent}"></i>
+      <span>${fb.count} ${esc(fb.shortText)}</span>
+    </span>
+  `).join('');
 }
 
 export function openFranchiseHubById(frId) {
@@ -123,7 +159,7 @@ function renderFranchisesGridHTML(list) {
             <h1 class="text-lg sm:text-xl font-extrabold text-white tracking-tight">Franquicias y Sagas</h1>
             <span class="text-xs px-2.5 py-0.5 rounded-full bg-lb-elevated text-lb-light font-bold mv-tabular">${filtered.length}</span>
           </div>
-          <p class="text-xs text-lb-text mt-0.5">Líneas de lanzamiento vs. cronología interna, control de canon, tramos y criterio de rejugabilidad.</p>
+          <p class="text-xs text-lb-text mt-0.5">Líneas de lanzamiento vs. cronología interna, desglose por formatos, canon y rejugabilidad.</p>
         </div>
         <button type="button" onclick="FranchisesHub.openFranchiseModal(null)"
                 class="px-3.5 py-2 rounded-xl bg-lb-orange hover:opacity-95 text-black font-extrabold text-xs flex items-center gap-1.5 shadow flex-shrink-0">
@@ -181,7 +217,8 @@ function renderFranchisesGridHTML(list) {
           </button>
         </div>
       ` : `
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        <!-- Cuadrícula compacta: 2 por fila en móvil, 3 en tablet, 4 en escritorio -->
+        <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
           ${filtered.map((fr) => renderFranchiseCardHTML(fr)).join('')}
         </div>
       `}
@@ -197,58 +234,57 @@ function renderFranchiseCardHTML(fr) {
     : null;
 
   return `
-    <div onclick="FranchisesHub.openHub('${fr.id}')" class="mv-fr3-card cursor-pointer flex flex-col">
-      <div class="h-36 bg-[#0d1117] relative overflow-hidden flex items-center justify-center">
+    <div onclick="FranchisesHub.openHub('${fr.id}')" class="mv-fr3-card cursor-pointer flex flex-col min-w-0">
+      <!-- Cabecera Visual Compacta -->
+      <div class="h-24 sm:h-28 bg-[#0d1117] relative overflow-hidden flex items-center justify-center border-b border-white/[0.06]">
         ${fr.cover
-          ? `<img src="${fr.cover}" class="w-full h-full object-cover opacity-80" />
-             <div class="absolute inset-0 bg-gradient-to-t from-[#11161d] via-[#11161d]/45 to-transparent"></div>`
-          : `<div class="w-full pt-2 pb-5">${renderFanStackHTML(st.uniqueWorks, fmtObj ? fmtObj.icon : 'fa-sitemap', false)}</div>
-             <div class="absolute inset-0 bg-gradient-to-t from-[#11161d] via-transparent to-transparent pointer-events-none"></div>`
+          ? `<img src="${fr.cover}" loading="lazy" decoding="async" class="w-full h-full object-cover opacity-85" />
+             <div class="absolute inset-0 bg-gradient-to-t from-[#131820] via-transparent to-black/30"></div>`
+          : `<div class="w-full py-1.5">${renderFanStackHTML(st.uniqueWorks, fmtObj ? fmtObj.icon : 'fa-sitemap', true)}</div>`
         }
 
-        <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5 z-40">
-          <span class="px-2 py-0.5 rounded-md text-[10px] font-black text-black shadow" style="background:${stMeta.color}">
-            ${esc(stMeta.label)}
-          </span>
-          ${fmtObj ? `
-            <span class="px-2 py-0.5 rounded-md bg-black/80 border border-white/15 text-[10px] font-bold text-white">
-              <i class="fa-solid ${fmtObj.icon} mr-1" style="color:${fmtObj.accent}"></i>${esc(fmtObj.name)}
-            </span>
-          ` : ''}
-        </div>
+        <span class="absolute top-2 left-2 z-40 px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-black text-black shadow"
+              style="background:${stMeta.color}">
+          ${esc(stMeta.label)}
+        </span>
 
         ${st.avg !== '—' ? `
-          <span class="absolute top-2.5 right-2.5 z-40 px-2 py-0.5 rounded-md bg-black/80 border border-white/15 text-xs font-black mv-tabular"
+          <span class="absolute top-2 right-2 z-40 px-1.5 py-0.5 rounded-md bg-black/80 border border-white/15 text-[10px] font-black mv-tabular"
                 style="color:${getTrafficColor(st.avg)}">
             ★ ${st.avg}
           </span>
         ` : ''}
-
-        <div class="absolute bottom-2 left-3 right-3 z-40">
-          <h3 class="text-base font-black text-white truncate leading-tight drop-shadow">${esc(fr.name)}</h3>
-          ${fr.subtitle ? `<div class="text-[10.5px] text-[#cbd5e1] truncate">${esc(fr.subtitle)}</div>` : ''}
-        </div>
       </div>
 
-      <div class="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between text-[11px] font-bold">
-            <span class="text-[#9ab]">Progreso (${st.completedCount}/${st.totalCountable})</span>
+      <!-- Cuerpo con Título, Iconos por Formato y Barra de Progreso -->
+      <div class="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between gap-2.5 min-w-0">
+        <div class="space-y-2 min-w-0">
+          <div>
+            <h3 class="text-xs sm:text-sm font-black text-white truncate leading-snug" title="${esc(fr.name)}">
+              ${esc(fr.name)}
+            </h3>
+            ${fr.subtitle ? `<div class="text-[10px] text-[#8c9baa] truncate">${esc(fr.subtitle)}</div>` : ''}
+          </div>
+
+          <!-- Iconos de conteo por formato (ej: 3 Pelis · 5 Juegos) -->
+          <div class="flex flex-wrap items-center gap-1">
+            ${renderFormatBreakdownPills(st.formatBreakdown, true)}
+          </div>
+        </div>
+
+        <div class="space-y-1.5 pt-2 border-t border-white/[0.06]">
+          <div class="flex items-center justify-between text-[10px] sm:text-[11px] font-bold">
+            <span class="text-[#9ab] mv-tabular">${st.completedCount}/${st.totalCountable} compl.</span>
             <span class="text-lb-green font-black mv-tabular">${st.pct}%</span>
           </div>
           <div class="progress-track">
             <div class="progress-fill" style="width:${st.pct}%"></div>
           </div>
           ${st.nextEntry ? `
-            <div class="text-[10.5px] text-[#40bcf4] font-bold truncate pt-0.5">
-              Siguiente: ${esc(st.nextEntry.work?.title || '')}
+            <div class="text-[10px] text-[#40bcf4] font-bold truncate pt-0.5" title="Siguiente: ${esc(st.nextEntry.work?.title || '')}">
+              ▶ ${esc(st.nextEntry.work?.title || '')}
             </div>
           ` : ''}
-        </div>
-
-        <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[10.5px] text-[#8c9baa] font-bold">
-          <span><i class="fa-solid fa-layer-group mr-1 text-[#00e054]"></i>${st.totalAll} entrega(s)${st.omittedCount ? ` (${st.omittedCount} omit.)` : ''}</span>
-          <span class="text-lb-blue">Abrir Hub →</span>
         </div>
       </div>
     </div>
@@ -276,8 +312,8 @@ function renderSingleHubHTML(fr) {
       <!-- Hero Banner -->
       <div class="rounded-2xl bg-[#141922] border border-white/10 overflow-hidden shadow-xl">
         <div class="p-4 sm:p-5 relative flex flex-col md:flex-row md:items-center justify-between gap-4"
-             style="${autoCover ? `background: linear-gradient(90deg, rgba(14,18,24,0.96) 0%, rgba(14,18,24,0.85) 60%, rgba(14,18,24,0.95) 100%), url('${autoCover}') center/cover;` : ''}">
-          <div class="space-y-2 min-w-0">
+             style="${autoCover ? `background: linear-gradient(90deg, rgba(14,18,24,0.96) 0%, rgba(14,18,24,0.86) 60%, rgba(14,18,24,0.95) 100%), url('${autoCover}') center/cover;` : ''}">
+          <div class="space-y-2.5 min-w-0">
             <div class="flex flex-wrap items-center gap-2">
               <button type="button" onclick="FranchisesHub.closeHub()"
                       class="h-8 px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] text-white text-xs font-extrabold flex items-center gap-1.5">
@@ -298,6 +334,11 @@ function renderSingleHubHTML(fr) {
               <h1 class="text-xl sm:text-2xl font-black text-white tracking-tight">${esc(fr.name)}</h1>
               ${fr.subtitle ? `<div class="text-xs font-bold text-[#9ab]">${esc(fr.subtitle)}</div>` : ''}
               ${fr.notes ? `<p class="text-xs text-[#8c9baa] mt-1 max-w-2xl leading-relaxed">${esc(fr.notes)}</p>` : ''}
+            </div>
+
+            <!-- Desglose por formatos dentro del Hub -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${renderFormatBreakdownPills(st.formatBreakdown, false)}
             </div>
 
             ${st.nextEntry ? `
@@ -430,7 +471,7 @@ function renderSingleHubHTML(fr) {
 
                 <div onclick="FranchisesHub.openWork('${w.id}')"
                      class="w-12 h-16 rounded-lg overflow-hidden bg-[#0c1015] border border-white/10 flex items-center justify-center flex-shrink-0 cursor-pointer">
-                  ${cov ? `<img src="${cov}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xs text-[#4a5664]"></i>`}
+                  ${cov ? `<img src="${cov}" loading="lazy" decoding="async" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xs text-[#4a5664]"></i>`}
                 </div>
 
                 <div class="min-w-0 flex-1 space-y-1">
@@ -617,7 +658,7 @@ function renderAddWorksModal() {
               return `
                 <div class="p-2 rounded-xl bg-[#11151c] border border-white/[0.07] flex items-center gap-3">
                   <div class="w-9 h-12 rounded overflow-hidden bg-[#19202a] flex items-center justify-center flex-shrink-0">
-                    ${w.coverData ? `<img src="${w.coverData}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xs text-[#53606e]"></i>`}
+                    ${w.coverData ? `<img src="${w.coverData}" loading="lazy" decoding="async" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-film text-xs text-[#53606e]"></i>`}
                   </div>
                   <div class="min-w-0 flex-1">
                     <div class="text-xs font-black text-white truncate">${esc(w.title)}</div>
