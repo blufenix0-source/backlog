@@ -3,13 +3,11 @@ import {
   appState,
   uiState,
   getWorkById,
-  getItemGotyPodium,
-  syncFranchiseMirrors
+  getItemGotyPodium
 } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
 import {
   esc,
-  uid,
   cleanYear,
   build10StarsHTML,
   computeProgressStats,
@@ -204,18 +202,8 @@ export function getOrderedFormatItems(formatId) {
     });
 }
 
-function getFormatFranchises(formatId) {
-  const list = appState.settings?.franchiseHubV3?.list || [];
-  return list.filter((fr) => {
-    if (fr.formatScope === formatId) return true;
-    const entries = fr.entries || [];
-    return entries.length > 0 && entries.some((e) => getWorkById(e.itemId)?.format === formatId);
-  });
-}
-
 function renderFormatInterior(host) {
   const fmtObj = FORMATS.find((f) => f.id === uiState.currentFormatId) || FORMATS[0];
-  const formatFranchises = getFormatFranchises(fmtObj.id);
 
   let baseItems = getOrderedFormatItems(fmtObj.id);
   if (appState.settings.hideOrganizedInFormatGrid) {
@@ -344,30 +332,6 @@ function renderFormatInterior(host) {
       </label>
     </div>
 
-    <div class="bg-lb-surface/65 rounded-2xl p-3 sm:p-4 border border-lb-border/80 space-y-3 w-full">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <button type="button" onclick="ShelfCatalog.toggleSagasCollapsed()" class="flex items-center gap-2 text-left group focus:outline-none">
-          <i class="fa-solid fa-chevron-down text-[11px] text-lb-text group-hover:text-white transition-transform ${uiState.formatSagasCollapsed ? '-rotate-90' : ''}"></i>
-          <i class="fa-solid fa-sitemap text-lb-blue text-xs sm:text-sm"></i>
-          <h3 class="text-xs sm:text-sm font-extrabold text-white">Sagas y Franquicias en ${esc(fmtObj.name)}</h3>
-          <span class="text-[11px] px-2 py-0.5 rounded-full bg-lb-elevated text-lb-text font-semibold">${formatFranchises.length}</span>
-        </button>
-        <button type="button" onclick="ShelfCatalog.openQuickSagaModal()"
-                class="text-xs font-bold px-3 py-1.5 rounded-lg bg-lb-elevated hover:bg-lb-border text-white flex items-center gap-1.5 transition-colors">
-          <i class="fa-solid fa-plus text-lb-blue"></i><span>+ Nueva Saga</span>
-        </button>
-      </div>
-
-      ${uiState.formatSagasCollapsed ? '' : `
-        <div class="organizers-grid-3">
-          ${formatFranchises.length === 0
-            ? `<div class="col-span-3 text-xs text-lb-text py-1.5 text-center">No hay sagas vinculadas a ${esc(fmtObj.name)} todavía.</div>`
-            : formatFranchises.map((fr) => renderFormatFranchiseMiniCard(fr, fmtObj)).join('')
-          }
-        </div>
-      `}
-    </div>
-
     <div class="space-y-2 w-full">
       <div class="flex items-center justify-between text-[11px] text-lb-text px-0.5">
         <span>${displayed.length === 1 ? 'Mostrando 1 obra' : `Mostrando ${displayed.length} obras`}</span>
@@ -406,40 +370,6 @@ function renderFormatInterior(host) {
       if (inp) { inp.focus(); inp.select(); }
     }, 20);
   }
-}
-
-function renderFormatFranchiseMiniCard(fr, fmtObj) {
-  const uniqueIds = Array.from(new Set((fr.entries || []).map((e) => e.itemId)));
-  const validItems = uniqueIds.map((id) => getWorkById(id)).filter(Boolean);
-  const stats = computeProgressStats(validItems);
-  const isMixed = !fr.formatScope || fr.formatScope === 'mixed';
-
-  return `
-    <div onclick="ShelfCatalog.openFranchise('${fr.id}')"
-         class="org-card cursor-pointer group bg-lb-surface hover:bg-lb-elevated p-2 sm:p-3 rounded-xl border border-lb-border hover:border-lb-orange/70 transition-all flex flex-col justify-between gap-2 shadow min-w-0">
-      <div class="w-full py-1 rounded-lg bg-[#14181c]/85 border border-white/5 overflow-hidden">
-        ${renderFanStackHTML(validItems, fmtObj.icon, true)}
-      </div>
-      <div class="min-w-0 space-y-1">
-        <h4 class="text-[11px] sm:text-xs font-extrabold text-white truncate group-hover:text-lb-orange transition-colors" title="${esc(fr.name)}">
-          ${esc(fr.name)}
-        </h4>
-        <div>
-          <span class="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#14181c] border border-white/10 text-lb-text max-w-full truncate">
-            <i class="fa-solid ${isMixed ? 'fa-sitemap text-lb-orange' : fmtObj.icon}" style="${isMixed ? '' : `color:${fmtObj.accent}`}"></i>
-            <span class="truncate">${isMixed ? 'Universo Mixto' : esc(fmtObj.name)}</span>
-          </span>
-        </div>
-        <div class="flex items-center justify-between gap-1 text-[10px]">
-          <span class="text-lb-text truncate">${stats.total}${stats.total === 1 ? 'obra' : 'obras'}</span>
-          <span class="font-extrabold text-lb-green flex-shrink-0">${stats.percent}%</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" style="width:${stats.percent}%;"></div>
-        </div>
-      </div>
-    </div>
-  `;
 }
 
 export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
@@ -481,7 +411,7 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
              onclick="ShelfCatalog.onCardClick('${item.id}')">
 
       <div class="poster-card cursor-pointer">
-        <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" />
+        <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" decoding="async" />
         <span title="${esc(statusCfg.label)}" class="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full ${statusCfg.dot} ring-2 ring-[#14181c] shadow"></span>
 
         ${(allowReorder && uiState.reorderMode) ? `
@@ -530,21 +460,21 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
 
             ${podium ? `
               <span class="mv-podium-trophy ${podium.rank === 1 ? 'mv-podium-gold' : podium.rank === 2 ? 'mv-podium-silver' : 'mv-podium-bronze'}"
-                    title="El GOTY ${esc(podium.year)} · #${podium.rank} en${esc(podium.label)}">
+                    title="El GOTY ${esc(podium.year)} · #${podium.rank} en ${esc(podium.label)}">
                 <i class="fa-solid fa-trophy text-[8.5px]"></i><span>#${podium.rank}</span>
               </span>
             ` : ''}
 
             ${extras.length > 0 ? `
               <span class="mv-extra-pill ${allExtrasDone ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/30' : 'bg-white/[0.06] text-[#9ab] border border-white/[0.08]'}"
-                    title="${doneExtras} de${extras.length} elementos adicionales completados">
+                    title="${doneExtras} de ${extras.length} elementos adicionales completados">
                 <i class="fa-solid fa-layer-group text-[8px]"></i><span>${doneExtras}/${extras.length}</span>
               </span>
             ` : ''}
 
             ${charsCount > 0 ? `
               <span class="mv-extra-pill bg-white/[0.05] text-[#9ab] border border-white/[0.08]"
-                    title="${charsCount}${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}">
+                    title="${charsCount} ${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}">
                 <i class="fa-solid fa-users text-[8px]"></i><span>${charsCount}</span>
               </span>
             ` : ''}
@@ -569,52 +499,6 @@ async function reorderFormatItems(fromId, toId) {
   await saveStateToDB();
   renderCatalogView();
   showToast('Orden guardado');
-}
-
-function openQuickSagaModal() {
-  const host = document.getElementById('modal-sub');
-  const fmtObj = FORMATS.find((f) => f.id === uiState.currentFormatId) || FORMATS[0];
-  if (!host) return;
-
-  host.innerHTML = `
-    <div class="mv-anim-in bg-lb-surface border border-lb-border rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-extrabold text-white">Nueva Saga o Franquicia</h3>
-        <button type="button" onclick="ShelfCatalog.closeQuickSagaModal()" class="text-lb-text hover:text-white"><i class="fa-solid fa-xmark"></i></button>
-      </div>
-      <div class="space-y-3">
-        <div>
-          <label class="block text-xs font-semibold text-lb-text mb-1">Nombre</label>
-          <input id="mv-quick-saga-name" type="text"
-                 onkeydown="if(event.key==='Enter') ShelfCatalog.confirmQuickSaga()"
-                 placeholder="Ej: Saga Persona, Universo Castlevania, Dune..."
-                 class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-lb-border text-white text-sm focus:outline-none focus:border-lb-orange" />
-        </div>
-        <div>
-          <label class="block text-xs font-semibold text-lb-text mb-1">Alcance</label>
-          <select id="mv-quick-saga-scope" class="w-full px-3 py-2 rounded-xl bg-[#14181c] border border-lb-border text-white text-xs font-semibold focus:outline-none">
-            <option value="${fmtObj.id}">Solo ${esc(fmtObj.name)}</option>
-            <option value="mixed">🌐 Franquicia Mixta (todos los formatos)</option>
-          </select>
-        </div>
-      </div>
-      <div class="flex justify-end gap-2 pt-1">
-        <button type="button" onclick="ShelfCatalog.closeQuickSagaModal()" class="px-4 py-2 rounded-xl bg-lb-elevated text-white text-xs font-semibold">Cancelar</button>
-        <button type="button" onclick="ShelfCatalog.confirmQuickSaga()" class="px-4 py-2 rounded-xl bg-lb-orange text-black font-extrabold text-xs">Crear</button>
-      </div>
-    </div>
-  `;
-  host.classList.remove('hidden');
-  host.onclick = (e) => { if (e.target === host) closeQuickSagaModal(); };
-  setTimeout(() => document.getElementById('mv-quick-saga-name')?.focus(), 40);
-}
-
-function closeQuickSagaModal() {
-  const host = document.getElementById('modal-sub');
-  if (host) {
-    host.classList.add('hidden');
-    host.innerHTML = '';
-  }
 }
 
 export const ShelfCatalog = {
@@ -655,10 +539,6 @@ export const ShelfCatalog = {
     appState.settings.hideOrganizedInFormatGrid = !!checked;
     uiState.reorderMode = false;
     await saveStateToDB();
-    renderCatalogView();
-  },
-  toggleSagasCollapsed() {
-    uiState.formatSagasCollapsed = !uiState.formatSagasCollapsed;
     renderCatalogView();
   },
   toggleReorder() {
@@ -796,36 +676,6 @@ export const ShelfCatalog = {
       isTouchDraggingCard = false;
       dragCardId = null;
     }, 80);
-  },
-
-  openQuickSagaModal,
-  closeQuickSagaModal,
-  async confirmQuickSaga() {
-    const name = (document.getElementById('mv-quick-saga-name')?.value || '').trim();
-    const scope = document.getElementById('mv-quick-saga-scope')?.value || 'mixed';
-    if (!name) {
-      showToast('Escribe un nombre para la saga o franquicia.', 'info');
-      return;
-    }
-    appState.settings.franchiseHubV3.list.unshift({
-      id: uid('frn'),
-      name,
-      subtitle: '',
-      cover: '',
-      status: 'active',
-      formatScope: scope,
-      notes: '',
-      entries: [],
-      createdAt: Date.now()
-    });
-    syncFranchiseMirrors();
-    await saveStateToDB();
-    closeQuickSagaModal();
-    renderCatalogView();
-    showToast(`"${name}" creada con éxito`);
-  },
-  openFranchise(frId) {
-    window.App?.openFranchiseHub?.(frId);
   }
 };
 
