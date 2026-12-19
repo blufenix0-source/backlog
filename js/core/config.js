@@ -27,97 +27,15 @@ export const STATUS_CYCLE = ['backlog', 'playing', 'completed', 'dropped'];
 
 export const PRESET_COLORS = [
   '#ff5252', '#ff8000', '#ff9f43', '#feca57', '#00e054',
-  '#1dd1a1', '#40bcf4', '#54a0ff', '#c084fc', '#ff6b81', '#94a3b8'
-];
-
-export const BOVEDA_PILLARS = [
-  { id: 'characters', label: 'Personajes', icon: 'fa-user-astronaut',      color: '#feca57', desc: 'Individuos, Bestiario, Kaijus y Jefes organizados por carpetas.' },
-  { id: 'armaments',  label: 'Armamento',  icon: 'fa-shield-halved',       color: '#40bcf4', desc: 'Mechas / Unidades autónomas combatientes y equipo portátil.' },
-  { id: 'systems',    label: 'Sistemas',   icon: 'fa-wand-sparkles',       color: '#c084fc', desc: 'Sistemas de poder (Stands, Frutas, Susanoo, Hamon) y técnicas derivadas.' },
-  { id: 'codex',      label: 'Códice',     icon: 'fa-book-journal-whills', color: '#00e054', desc: 'Colecciones transversales que jalan fichas sin duplicar datos.' }
-];
-
-export const BESTIARY_KINDS = [
-  { id: 'boss',     label: 'Jefe',             icon: 'fa-skull',         color: '#ff5252' },
-  { id: 'monster',  label: 'Monstruo / Kaiju', icon: 'fa-dragon',        color: '#ff8000' },
-  { id: 'mecha',    label: 'Mecha / Vehículo', icon: 'fa-robot',         color: '#40bcf4' },
-  { id: 'weapon',   label: 'Arma / Artefacto', icon: 'fa-wand-sparkles', color: '#feca57' },
-  { id: 'location', label: 'Escenario',        icon: 'fa-mountain-sun',  color: '#00e054' },
-  { id: 'other',    label: 'Ícono / Otro',     icon: 'fa-gem',           color: '#c084fc' }
-];
-
-export const ARSENAL_CATEGORIES = [
-  { id: 'weapon',         label: 'Arma / Equipo',         short: 'Arma',     icon: 'fa-shield-halved', color: '#ff8000' },
-  { id: 'stand',          label: 'Stand / Invocación',    short: 'Stand',    icon: 'fa-ghost',         color: '#c084fc' },
-  { id: 'ability',        label: 'Habilidad / Técnica',   short: 'Técnica',  icon: 'fa-bolt',          color: '#40bcf4' },
-  { id: 'transformation', label: 'Transformación / Fase', short: 'Fase',     icon: 'fa-fire',          color: '#ff5252' },
-  { id: 'artifact',       label: 'Artefacto / Reliquia',  short: 'Reliquia', icon: 'fa-gem',           color: '#feca57' },
-  { id: 'other',          label: 'Otro',                  short: 'Otro',     icon: 'fa-cube',          color: '#00e054' }
-];
-
-export const RADAR_AXES = [
-  { key: 'ap',  short: 'AP / Potencia', label: 'Potencia / Ataque (AP)' },
-  { key: 'spd', short: 'Velocidad',     label: 'Velocidad / Reacción' },
-  { key: 'dur', short: 'Resistencia',   label: 'Resistencia / Durabilidad' },
-  { key: 'rng', short: 'Alcance',       label: 'Alcance / Rango' },
-  { key: 'biq', short: 'Battle IQ',     label: 'Inteligencia Táctica (BIQ)' },
-  { key: 'hax', short: 'Hax',           label: 'Hax / Reglas Especiales' }
-];
-
-export const QUALITY_CHAR = [
-  { key: 'writing',  label: 'Escritura / Desarrollo' },
-  { key: 'design',   label: 'Diseño / Estética' },
-  { key: 'charisma', label: 'Presencia / Carisma (Aura)' },
-  { key: 'kit',      label: 'Creatividad de Kit / Poder' },
-  { key: 'lore',     label: 'Trasfondo / Simbolismo' },
-  { key: 'peaks',    label: 'Momentos Cumbre (Peaks)' }
-];
-
-export const QUALITY_UNIT = [
-  { key: 'writing',  label: 'Ingeniería / Concepto' },
-  { key: 'design',   label: 'Diseño / Chasis' },
-  { key: 'charisma', label: 'Peso Bélico / Iconicidad' },
-  { key: 'kit',      label: 'Versatilidad de Armamento' },
-  { key: 'lore',     label: 'Trasfondo / Historial' },
-  { key: 'peaks',    label: 'Despliegues Cumbre (Peaks)' }
-];
-
-export const COMBAT_ROLES = [
-  '', 'Vanguardia / Asalto', 'Tanque / Muralla', 'Velocista / Asesino',
-  'Tirador / Artillería', 'Control / Trampas', 'Soporte / Utilidad',
-  'Invocador', 'Especialista Hax'
-];
-
-export const AFFINITIES = [
-  '', 'Físico / Cinético', 'Fuego / Térmico', 'Hielo / Criogénico',
-  'Rayo / Electromagnético', 'Luz / Solar', 'Oscuridad / Sombra',
-  'Espiritual / Alma', 'Cósmico / Espacio-Tiempo', 'Tecnológico / Haz',
-  'Biológico / Mutación'
-];
-
-export const DEFAULT_POWER_TIERS = [
-  { id: 'pt_cosmic',   name: 'Cósmico / Universal',  color: '#c084fc', desc: 'Alteración de realidad, universos o escala cósmica' },
-  { id: 'pt_planet',   name: 'Estelar / Planetario', color: '#ff5252', desc: 'Capacidad de destruir planetas o estrellas' },
-  { id: 'pt_country',  name: 'Continental / País',   color: '#ff8000', desc: 'Amenazas de escala nacional o continental' },
-  { id: 'pt_city',     name: 'Ciudad / Isla',        color: '#feca57', desc: 'Destrucción masiva de ciudades o islas' },
-  { id: 'pt_building', name: 'Edificio / Bloque',    color: '#40bcf4', desc: 'Combate sobrehumano de alto impacto urbano' },
-  { id: 'pt_street',   name: 'Callejero / Humano',   color: '#00e054', desc: 'Artes marciales, táctico, sigilo o nivel humano pico' }
-];
-
-export const TL_DIVISIONS = [
-  { id: 'franchises', label: 'Franquicias / Obras', icon: 'fa-film',                color: '#00e054', desc: 'Rankea entregas de una saga o catálogos de juegos, anime, cine y manga.' },
-  { id: 'characters', label: 'Personajes',          icon: 'fa-user-astronaut',      color: '#feca57', desc: 'Rankea individuos, versiones específicas, formas o criaturas.' },
-  { id: 'armaments',  label: 'Armamento',           icon: 'fa-shield-halved',       color: '#40bcf4', desc: 'Rankea mechas / unidades autónomas, vehículos y armas portátiles.' },
-  { id: 'systems',    label: 'Sistemas',            icon: 'fa-wand-sparkles',       color: '#c084fc', desc: 'Rankea Stands, Frutas, Susanoos, magias o técnicas derivadas.' },
-  { id: 'codex',      label: 'Códice',              icon: 'fa-book-journal-whills', color: '#ff8000', desc: 'Rankea colecciones temáticas transversales o sube tus propias imágenes.' }
+  '#1dd1a1', '#40bcf4', '#54a0ff', '#a55eea', '#ff6b81', '#8395a7'
 ];
 
 export const DEFAULT_TIER_ROWS = [
   { label: 'S', color: '#ff5252' },
-  { label: 'A', color: '#ff8000' },
+  { label: 'A', color: '#ff9f43' },
   { label: 'B', color: '#feca57' },
-  { label: 'C', color: '#00e054' },
-  { label: 'D', color: '#40bcf4' }
+  { label: 'C', color: '#40bcf4' },
+  { label: 'D', color: '#1dd1a1' }
 ];
 
 export const CANON_TAGS = [
@@ -150,16 +68,28 @@ export const FR_STATUS = [
   { id: 'backlog',    label: 'Por empezar',  color: '#94a3b8' }
 ];
 
-export const VS_STAT_PRESETS = {
-  combat:    { label: 'Combate Clásico',       stats: ['Fuerza', 'Velocidad', 'Resistencia', 'Battle IQ', 'Habilidades / Hax', 'Arsenal', 'Experiencia'] },
-  character: { label: 'Personaje / Narrativa', stats: ['Diseño', 'Carisma', 'Desarrollo', 'Presencia', 'Lore', 'Momentos Peak'] },
-  squad:     { label: 'Guerra de Escuadrones', stats: ['Fuerza Conjunta', 'Estrategia / Liderazgo', 'Sinergia', 'Habilidades / Hax', 'Resistencia', 'Versatilidad'] }
-};
+export const MONTHS_ES = [
+  { id: '01', name: 'Enero',      short: 'Ene' },
+  { id: '02', name: 'Febrero',    short: 'Feb' },
+  { id: '03', name: 'Marzo',      short: 'Mar' },
+  { id: '04', name: 'Abril',      short: 'Abr' },
+  { id: '05', name: 'Mayo',       short: 'May' },
+  { id: '06', name: 'Junio',      short: 'Jun' },
+  { id: '07', name: 'Julio',      short: 'Jul' },
+  { id: '08', name: 'Agosto',     short: 'Ago' },
+  { id: '09', name: 'Septiembre', short: 'Sep' },
+  { id: '10', name: 'Octubre',    short: 'Oct' },
+  { id: '11', name: 'Noviembre',  short: 'Nov' },
+  { id: '12', name: 'Diciembre',  short: 'Dic' }
+];
 
-export const VS_DIFFICULTIES = {
-  'No Diff':      { color: '#00e054', bg: 'rgba(0,224,84,0.16)',   desc: 'Dominio absoluto' },
-  'Low Diff':     { color: '#40bcf4', bg: 'rgba(64,188,244,0.16)', desc: 'Victoria cómoda' },
-  'Mid Diff':     { color: '#feca57', bg: 'rgba(254,202,87,0.16)', desc: 'Pelea pareja / clara' },
-  'High Diff':    { color: '#ff8000', bg: 'rgba(255,128,0,0.16)',  desc: 'Victoria muy trabajada' },
-  'Extreme Diff': { color: '#ff5252', bg: 'rgba(255,82,82,0.18)',  desc: 'Al límite / por los pelos' }
-};
+export const LANGUAGE_PRESETS = [
+  'Japonés (Texto y Voces)',
+  'Voces JP / Texto ES',
+  'Voces JP / Texto EN',
+  'Voces EN / Texto ES',
+  'Inglés (Texto y Voces)',
+  'Español Latino',
+  'Español España',
+  'Original Subtitulado'
+];
