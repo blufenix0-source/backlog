@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mediavault-modular-v1';
+const CACHE_NAME = 'mediavault-modular-v2';
 
 const LOCAL_ASSETS = [
   './',
@@ -16,11 +16,7 @@ const LOCAL_ASSETS = [
   './js/franchises/franchises-hub.js',
   './js/tierlists/tierlists-v2.js',
   './js/awards/goty-release.js',
-  './js/awards/consumed-year.js',
-  './js/vault/boveda-explorer.js',
-  './js/vault/master-dossier.js',
-  './js/vault/factions-power.js',
-  './js/arena/arena-vs.js'
+  './js/awards/consumed-year.js'
 ];
 
 const EXTERNAL_CDNS = [
