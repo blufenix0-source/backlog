@@ -1,15 +1,18 @@
 {
-  "name": "Mi Backlog & Tier Lists",
-  "short_name": "Backlog",
+  "name": "MediaVault — Backlog, Bóveda & Arena",
+  "short_name": "MediaVault",
+  "description": "Gestor offline de catálogo multimedia, franquicias, tier lists, premios anuales, bóveda de personajes y arena VS.",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "orientation": "portrait-primary",
+  "background_color": "#14181c",
+  "theme_color": "#14181c",
   "icons": [
     {
-      "src": "https://cdn-icons-png.flaticon.com/512/3145/3145765.png",
-      "sizes": "512x512",
-      "type": "image/png",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%2314181c'/%3E%3Ccircle cx='60' cy='96' r='22' fill='%23ff8000'/%3E%3Ccircle cx='96' cy='96' r='22' fill='%2300e054'/%3E%3Ccircle cx='132' cy='96' r='22' fill='%2340bcf4'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
       "purpose": "any maskable"
     }
   ]
