@@ -1,16 +1,11 @@
-import { FORMATS, STATUS_MAP, STATUS_CYCLE } from '../core/config.js';
-import {
-  appState,
-  getWorkById,
-  syncMultiWorkVaultToShelf,
-  syncFranchiseMirrors,
-  defaultRadarStats
-} from '../core/state.js';
+import { FORMATS, STATUS_MAP, STATUS_CYCLE, MONTHS_ES, LANGUAGE_PRESETS } from '../core/config.js';
+import { appState, getWorkById, syncFranchiseMirrors } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
 import {
   esc,
   uid,
   cleanYear,
+  cleanMonth,
   getTrafficColor,
   compressImageFile,
   convertUrlToOfflineBase64,
@@ -26,11 +21,10 @@ const modalState = {
   expandedExtraId: null,
   draggedExtraId: null,
   activeCharId: null,
-  lightbox: null     // { photos: [], idx: 0, title: '' }
+  lightbox: null
 };
 
 export function openDetailsModal(itemId, initialTab = 'info') {
-  syncMultiWorkVaultToShelf();
   const item = getWorkById(itemId);
   if (!item) return;
 
@@ -70,7 +64,6 @@ function renderWorkModal() {
 
   host.innerHTML = `
     <div class="mv-ui-modal-card">
-      <!-- Cabecera fija -->
       <div class="px-4 sm:px-6 py-3 bg-[#14181c] border-b border-white/[0.06] flex items-center justify-between gap-2 flex-shrink-0">
         <div class="flex items-center gap-2 min-w-0 flex-wrap">
           <span class="text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded bg-lb-elevated text-lb-green">${esc(fmt.singular)}</span>
@@ -88,7 +81,6 @@ function renderWorkModal() {
         </button>
       </div>
 
-      <!-- Barra de 3 Pestañas -->
       <div class="flex items-center gap-1 sm:gap-2 px-4 sm:px-6 bg-[#14181c] border-b border-white/[0.07] overflow-x-auto mv-no-scrollbar flex-shrink-0">
         <button type="button" onclick="ShelfWorkModal.selectTab('info')"
                 class="mv-modal-tab-btn ${modalState.activeTab === 'info' ? 'is-active border-b-[#00e054]' : ''}">
@@ -108,14 +100,12 @@ function renderWorkModal() {
         </button>
       </div>
 
-      <!-- Contenido Scrollable -->
       <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
         ${modalState.activeTab === 'info'       ? renderInfoTabHTML(item)       : ''}
         ${modalState.activeTab === 'extras'     ? renderExtrasTabHTML(item)     : ''}
         ${modalState.activeTab === 'characters' ? renderCharactersTabHTML(item) : ''}
       </div>
 
-      <!-- Pie Fijo -->
       <div class="px-4 sm:px-6 py-3 bg-[#14181c] border-t border-white/[0.08] flex items-center justify-between gap-3 flex-shrink-0">
         ${isInfo ? `
           <button type="button" onclick="ShelfWorkModal.requestDeleteWork()"
@@ -140,9 +130,6 @@ function renderWorkModal() {
   host.onclick = (e) => { if (e.target === host) closeDetailsModal(); };
 }
 
-/* --------------------------------------------------------------------------
- * PESTAÑA 1: FICHA Y RESEÑA (NOTA 0-10 SEMÁFORO + FRANQUICIAS UNIFICADAS)
- * -------------------------------------------------------------------------- */
 function renderInfoTabHTML(item) {
   const val = modalState.draftRating;
   const col = getTrafficColor(val);
@@ -197,7 +184,7 @@ function renderInfoTabHTML(item) {
                    class="w-16 px-2 py-1 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-extrabold text-center focus:outline-none focus:border-lb-green mv-tabular" />
           </div>
 
-          <div id="detail-rating-quick-btns" class="flex flex-wrap items-center gap-1">
+          <div class="flex flex-wrap items-center gap-1">
             ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `
               <button type="button" onclick="ShelfWorkModal.setRating(${n}, false)"
                       class="w-6 h-6 rounded-md text-[10px] font-bold transition-colors ${
@@ -216,8 +203,8 @@ function renderInfoTabHTML(item) {
           </div>
         </div>
 
-        <!-- Estado + Plataforma + Versión -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <!-- Estado + Plataforma + Versión + Idioma / Voces -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
             <label class="block text-[10px] font-bold uppercase tracking-wider text-lb-text mb-1">Estado</label>
             <select id="detail-status-select" class="w-full bg-lb-surface text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-lb-green">
@@ -230,7 +217,7 @@ function renderInfoTabHTML(item) {
 
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
             <label class="block text-[10px] font-bold uppercase tracking-wider text-lb-text mb-1">Plataforma</label>
-            <input id="detail-platform-input" type="text" list="detail-platform-list" value="${esc(item.platform || '')}" placeholder="Steam, Switch, PS2..."
+            <input id="detail-platform-input" type="text" list="detail-platform-list" value="${esc(item.platform || '')}" placeholder="Steam, Switch, PS2, Emulador..."
                    class="w-full bg-lb-surface text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-lb-green" />
             <datalist id="detail-platform-list">
               <option value="Steam"></option><option value="PC"></option><option value="PS5"></option>
@@ -243,26 +230,38 @@ function renderInfoTabHTML(item) {
 
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
             <label class="block text-[10px] font-bold uppercase tracking-wider text-lb-text mb-1">Versión / Edición</label>
-            <input id="detail-version-input" type="text" list="detail-version-list" value="${esc(item.version || '')}" placeholder="Original, Remake..."
+            <input id="detail-version-input" type="text" list="detail-version-list" value="${esc(item.version || '')}" placeholder="Original, Remake, FES, Reload..."
                    class="w-full bg-lb-surface text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-lb-green" />
             <datalist id="detail-version-list">
               <option value="Original"></option><option value="Remake"></option><option value="Remaster"></option>
-              <option value="Definitiva"></option><option value="Director's Cut"></option><option value="FES / Portable / Reload"></option>
+              <option value="Definitiva"></option><option value="Director's Cut"></option><option value="FES"></option>
+              <option value="Portable"></option><option value="Reload"></option>
+            </datalist>
+          </div>
+
+          <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-lb-blue mb-1">
+              <i class="fa-solid fa-language mr-1"></i>Idioma / Voces
+            </label>
+            <input id="detail-language-input" type="text" list="detail-language-list" value="${esc(item.language || '')}" placeholder="Voces JP / Texto ES, Japonés..."
+                   class="w-full bg-lb-surface text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-lb-blue" />
+            <datalist id="detail-language-list">
+              ${LANGUAGE_PRESETS.map((lp) => `<option value="${esc(lp)}"></option>`).join('')}
             </datalist>
           </div>
         </div>
 
-        <!-- Fecha Diario + Año GOTY + Año Consumo -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <!-- Fecha Diario + Año Estreno (GOTY) + Año y Mes de Consumo (Mi Año / GOTY Mensual) -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
             <label class="block text-[10px] font-bold uppercase tracking-wider text-lb-text mb-1">Fecha Diario</label>
             <input id="detail-date-input" type="date" value="${esc(item.date || '')}"
-                   class="w-full bg-lb-surface text-white text-xs px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-lb-green" />
+                   class="w-full bg-lb-surface text-white text-xs px-2 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-lb-green" />
           </div>
 
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
             <label class="block text-[10px] font-bold uppercase tracking-wider text-amber-400 mb-1">
-              <i class="fa-solid fa-trophy text-[9px] mr-1"></i>Año Estreno (GOTY)
+              <i class="fa-solid fa-trophy text-[9px] mr-1"></i>Año GOTY
             </label>
             <input id="detail-goty-year" type="number" min="1900" max="2100" value="${esc(item.gotyYear || '')}" placeholder="Ej: 2026"
                    class="w-full bg-lb-surface text-white font-bold text-xs px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-amber-400 mv-tabular" />
@@ -270,10 +269,20 @@ function renderInfoTabHTML(item) {
 
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
             <label class="block text-[10px] font-bold uppercase tracking-wider text-[#40bcf4] mb-1">
-              <i class="fa-solid fa-calendar-check text-[9px] mr-1"></i>Año Consumo (Mi Año)
+              <i class="fa-solid fa-calendar-check text-[9px] mr-1"></i>Año Consumo
             </label>
             <input id="detail-consumed-year" type="number" min="1900" max="2100" value="${esc(item.consumptionYear || '')}" placeholder="Ej: 2026"
                    class="w-full bg-lb-surface text-white font-bold text-xs px-2.5 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-[#40bcf4] mv-tabular" />
+          </div>
+
+          <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-[#c084fc] mb-1">
+              Mes Consumo
+            </label>
+            <select id="detail-consumed-month" class="w-full bg-lb-surface text-white font-semibold text-xs px-2 py-1.5 rounded-lg border border-white/10 focus:outline-none focus:border-[#c084fc]">
+              <option value="">Auto (Fecha)</option>
+              ${MONTHS_ES.map((m) => `<option value="${m.id}" ${item.consumptionMonth === m.id ? 'selected' : ''}>${m.name}</option>`).join('')}
+            </select>
           </div>
         </div>
 
@@ -307,9 +316,6 @@ function renderInfoTabHTML(item) {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * PESTAÑA 2: DLCs / TEMPORADAS / CONTENIDO ADICIONAL RANKEABLE
- * -------------------------------------------------------------------------- */
 function renderExtrasTabHTML(item) {
   const extras = item.extras || [];
   const doneExtras = extras.filter((e) => e.status === 'completed').length;
@@ -468,19 +474,15 @@ function renderExtrasTabHTML(item) {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * PESTAÑA 3: PERSONAJES Y GALERÍAS (TARJETAS 4:5 + SYNC BIDIRECCIONAL BÓVEDA)
- * -------------------------------------------------------------------------- */
 function renderCharactersTabHTML(item) {
   const chars = item.characters || [];
   const activeChar = chars.find((c) => c.id === modalState.activeCharId) || chars[0] || null;
   if (activeChar) modalState.activeCharId = activeChar.id;
-  const vaultMasters = appState.settings?.charVault?.masters || [];
 
   return `
     <div class="space-y-3.5">
       <div class="flex flex-wrap items-center gap-2">
-        <input id="mv-new-char-name" type="text" placeholder="Nombre del personaje..."
+        <input id="mv-new-char-name" type="text" placeholder="Nombre del personaje favorito..."
                onkeydown="if(event.key==='Enter'){ event.preventDefault(); ShelfWorkModal.addChar(); }"
                class="flex-1 min-w-[150px] h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#feca57]" />
         <input id="mv-new-char-role" type="text" placeholder="Rol / nota corta (opcional)"
@@ -494,7 +496,7 @@ function renderCharactersTabHTML(item) {
 
       ${chars.length === 0 ? `
         <div class="text-center py-8 px-3 rounded-xl bg-[#14181c]/70 border border-dashed border-white/10 text-xs text-[#8c9baa]">
-          Aún no hay personajes en esta obra. Puedes crearlos aquí arriba o vincular la obra desde cualquier ficha de tu <strong>Bóveda</strong>.
+          Aún no hay personajes favoritos registrados en esta obra. Añade uno arriba para guardar su galería de imágenes offline.
         </div>
       ` : `
         <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
@@ -504,13 +506,6 @@ function renderCharactersTabHTML(item) {
             const avatar = photos[avIdx] || photos[0] || '';
             const isSel = activeChar && ch.id === activeChar.id;
 
-            const linkedMaster = ch.vaultMasterId ? vaultMasters.find((m) => m.id === ch.vaultMasterId) : null;
-            const linkedVer = linkedMaster && ch.vaultVersionId
-              ? (linkedMaster.versions || []).find((v) => v.id === ch.vaultVersionId)
-              : null;
-            const vRating = Number(linkedVer?.rating || 0);
-            const vCol = getTrafficColor(vRating);
-
             return `
               <div onclick="ShelfWorkModal.selectChar('${ch.id}')"
                    class="bg-[#14181c] border ${isSel ? 'border-[#feca57] ring-2 ring-[#feca57]/25' : 'border-white/[0.08] hover:border-white/25'} rounded-xl overflow-hidden cursor-pointer flex flex-col transition-all group">
@@ -519,23 +514,9 @@ function renderCharactersTabHTML(item) {
                     ? `<img src="${avatar}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />`
                     : `<i class="fa-solid fa-user text-2xl text-[#3b4654]"></i>`}
                   <div class="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/85 to-transparent pointer-events-none"></div>
-
-                  ${linkedMaster ? `
-                    <span title="Sincronizado con Bóveda"
-                          class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/80 text-[#feca57] border border-[#feca57]/40 text-[8px] font-extrabold inline-flex items-center gap-0.5">
-                      <i class="fa-solid fa-crown text-[7.5px]"></i><span>${(linkedMaster.versions || []).length}v</span>
-                    </span>
-                  ` : ''}
-
-                  ${vRating > 0 ? `
-                    <span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/80 border border-white/15 text-[8.5px] font-extrabold mv-tabular" style="color:${vCol}">
-                      ★${vRating.toFixed(1)}
-                    </span>
-                  ` : `
-                    <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/75 text-[#dce4ec] border border-white/10 text-[8px] font-extrabold">
-                      <i class="fa-regular fa-images text-[7.5px] mr-0.5"></i>${photos.length}
-                    </span>
-                  `}
+                  <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/75 text-[#dce4ec] border border-white/10 text-[8px] font-extrabold">
+                    <i class="fa-regular fa-images text-[7.5px] mr-0.5"></i>${photos.length}
+                  </span>
                 </div>
                 <div class="p-2">
                   <div class="text-[11px] font-extrabold text-white truncate leading-tight">${esc(ch.name)}</div>
@@ -546,16 +527,15 @@ function renderCharactersTabHTML(item) {
           }).join('')}
         </div>
 
-        ${activeChar ? renderActiveCharGalleryHTML(item, activeChar, vaultMasters) : ''}
+        ${activeChar ? renderActiveCharGalleryHTML(activeChar) : ''}
       `}
     </div>
   `;
 }
 
-function renderActiveCharGalleryHTML(item, charObj, vaultMasters) {
+function renderActiveCharGalleryHTML(charObj) {
   const photos = Array.isArray(charObj.photos) ? charObj.photos : [];
   const avIdx = (charObj.avatarIdx >= 0 && charObj.avatarIdx < photos.length) ? charObj.avatarIdx : 0;
-  const linkedMaster = charObj.vaultMasterId ? vaultMasters.find((m) => m.id === charObj.vaultMasterId) : null;
 
   return `
     <div class="bg-[#14181c] border border-white/[0.08] rounded-xl p-3.5 space-y-3">
@@ -571,22 +551,11 @@ function renderActiveCharGalleryHTML(item, charObj, vaultMasters) {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          ${linkedMaster ? `
-            <button type="button" onclick="ShelfWorkModal.openInBoveda('${linkedMaster.id}', '${charObj.vaultVersionId || ''}')"
-                    class="h-8 px-2.5 rounded-lg bg-[#feca57]/15 hover:bg-[#feca57] text-[#feca57] hover:text-black border border-[#feca57]/40 text-[11px] font-extrabold transition-colors">
-              <i class="fa-solid fa-vault mr-1"></i>Abrir en Bóveda
-            </button>
-          ` : `
-            <button type="button" onclick="ShelfWorkModal.promoteCharToBoveda('${charObj.id}')"
-                    class="h-8 px-2.5 rounded-lg bg-white/[0.07] hover:bg-[#feca57] text-[#dce4ec] hover:text-black text-[11px] font-bold transition-colors">
-              <i class="fa-solid fa-crown mr-1 text-[#feca57]"></i>Promover a Bóveda
-            </button>
-          `}
           <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] hover:opacity-95 text-black font-extrabold text-[11px] flex items-center gap-1.5">
             <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir fotos</span>
             <input type="file" accept="image/*" multiple onchange="ShelfWorkModal.uploadCharPhotos(event, '${charObj.id}')" class="hidden" />
           </label>
-          <button type="button" onclick="ShelfWorkModal.deleteChar('${charObj.id}')" title="Eliminar personaje de esta obra"
+          <button type="button" onclick="ShelfWorkModal.deleteChar('${charObj.id}')" title="Eliminar personaje"
                   class="h-8 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs border border-red-500/25">
             <i class="fa-solid fa-trash-can"></i>
           </button>
@@ -618,18 +587,6 @@ function renderActiveCharGalleryHTML(item, charObj, vaultMasters) {
   `;
 }
 
-function syncCharPhotosBackToVault(charObj) {
-  if (!charObj?.vaultMasterId || !charObj?.vaultVersionId) return;
-  const master = (appState.settings?.charVault?.masters || []).find((m) => m.id === charObj.vaultMasterId);
-  const ver = master?.versions?.find((v) => v.id === charObj.vaultVersionId);
-  if (!ver) return;
-  ver.photos = Array.isArray(charObj.photos) ? [...charObj.photos] : [];
-  ver.avatarIdx = charObj.avatarIdx || 0;
-}
-
-/* --------------------------------------------------------------------------
- * LIGHTBOX GLOBAL REUTILIZABLE (#modal-lightbox)
- * -------------------------------------------------------------------------- */
 export function openCharLightbox(photos = [], idx = 0, title = '') {
   if (!Array.isArray(photos) || !photos.length) return;
   modalState.lightbox = { photos, idx: ((idx % photos.length) + photos.length) % photos.length, title };
@@ -682,9 +639,6 @@ function renderGlobalLightbox() {
   host.onclick = (e) => { if (e.target === host) closeCharLightbox(); };
 }
 
-/* --------------------------------------------------------------------------
- * CONTROLADOR PÚBLICO DE LA FICHA DE OBRA
- * -------------------------------------------------------------------------- */
 export const ShelfWorkModal = {
   open: openDetailsModal,
   close: closeDetailsModal,
@@ -734,8 +688,10 @@ export const ShelfWorkModal = {
 
     const rawGoty = (document.getElementById('detail-goty-year')?.value || '').trim();
     const rawCons = (document.getElementById('detail-consumed-year')?.value || '').trim();
+    const rawMonth = document.getElementById('detail-consumed-month')?.value || '';
     const validGoty = rawGoty ? cleanYear(rawGoty) : '';
     const validCons = rawCons ? cleanYear(rawCons) : '';
+    const validMonth = rawMonth ? cleanMonth(rawMonth) : '';
 
     if ((rawGoty && !validGoty) || (rawCons && !validCons)) {
       showToast('Usa años válidos de 4 dígitos (ej: 2026).', 'info');
@@ -747,13 +703,18 @@ export const ShelfWorkModal = {
     item.status = document.getElementById('detail-status-select')?.value || item.status;
     item.platform = (document.getElementById('detail-platform-input')?.value || '').trim();
     item.version = (document.getElementById('detail-version-input')?.value || '').trim();
+    item.language = (document.getElementById('detail-language-input')?.value || '').trim();
     item.date = document.getElementById('detail-date-input')?.value || '';
     item.gotyYear = validGoty;
+
     if (validCons) item.consumptionYear = validCons;
     else delete item.consumptionYear;
+
+    if (validMonth) item.consumptionMonth = validMonth;
+    else delete item.consumptionMonth;
+
     item.notes = (document.getElementById('detail-notes-input')?.value || '').trim();
 
-    // Sincronizar pertenencia a Franquicias Hub v3
     document.querySelectorAll('.detail-fr-checkbox').forEach((cb) => {
       const fr = (appState.settings?.franchiseHubV3?.list || []).find((f) => f.id === cb.value);
       if (!fr) return;
@@ -822,13 +783,9 @@ export const ShelfWorkModal = {
           fr.entries = (fr.entries || []).filter((e) => e.itemId !== removeId);
         });
 
-        (appState.settings?.tierVaultV2?.boards || []).forEach((b) => {
-          Object.values(b.tokens || {}).forEach((t) => {
-            if (t.refKey === `work::${removeId}`) {
-              delete b.tokens[t.id];
-              b.poolIds = (b.poolIds || []).filter((id) => id !== t.id);
-              (b.rows || []).forEach((r) => { r.tokenIds = (r.tokenIds || []).filter((id) => id !== t.id); });
-            }
+        (appState.tierLists || []).forEach((tl) => {
+          (tl.rows || []).forEach((r) => {
+            r.itemIds = (r.itemIds || []).filter((id) => id !== removeId);
           });
         });
 
@@ -840,12 +797,12 @@ export const ShelfWorkModal = {
           appState.settings.consumedAwards.rankings[k] = (appState.settings.consumedAwards.rankings[k] || []).filter((id) => id !== removeId);
         });
 
-        (appState.settings?.charVault?.masters || []).forEach((m) => {
-          (m.versions || []).forEach((v) => {
-            v.sourceItemIds = (v.sourceItemIds || []).filter((id) => id !== removeId);
-            v.sourceItemId = v.sourceItemIds[0] || '';
-            v.linkedItemCharRefs = (v.linkedItemCharRefs || []).filter((r) => r.itemId !== removeId);
-          });
+        Object.keys(appState.settings?.consumedAwards?.monthly || {}).forEach((k) => {
+          const rec = appState.settings.consumedAwards.monthly[k];
+          if (rec && typeof rec === 'object') {
+            if (rec.first === removeId) rec.first = '';
+            if (rec.second === removeId) rec.second = '';
+          }
         });
 
         syncFranchiseMirrors();
@@ -857,7 +814,6 @@ export const ShelfWorkModal = {
     });
   },
 
-  // Acciones de Extras (DLCs / Temporadas)
   async addExtra() {
     const item = getWorkById(modalState.itemId);
     const name = (document.getElementById('mv-new-extra-name')?.value || '').trim();
@@ -974,7 +930,6 @@ export const ShelfWorkModal = {
     window.App?.refreshCurrentView?.();
   },
 
-  // Acciones de Personajes y Galerías
   async addChar() {
     const item = getWorkById(modalState.itemId);
     const name = (document.getElementById('mv-new-char-name')?.value || '').trim();
@@ -1002,7 +957,6 @@ export const ShelfWorkModal = {
       const b64 = await compressImageFile(f, 720, 0.82);
       ch.photos.push(b64);
     }
-    syncCharPhotosBackToVault(ch);
     await saveStateToDB();
     renderWorkModal();
     showToast(`${files.length} foto(s) añadidas`);
@@ -1012,7 +966,6 @@ export const ShelfWorkModal = {
     const ch = item?.characters?.find((c) => c.id === charId);
     if (!ch) return;
     ch.avatarIdx = idx;
-    syncCharPhotosBackToVault(ch);
     await saveStateToDB();
     renderWorkModal();
   },
@@ -1022,26 +975,12 @@ export const ShelfWorkModal = {
     if (!ch || !Array.isArray(ch.photos)) return;
     ch.photos.splice(idx, 1);
     if (ch.avatarIdx >= ch.photos.length) ch.avatarIdx = 0;
-    syncCharPhotosBackToVault(ch);
     await saveStateToDB();
     renderWorkModal();
   },
   async deleteChar(charId) {
     const item = getWorkById(modalState.itemId);
-    const ch = item?.characters?.find((c) => c.id === charId);
-    if (!item || !ch) return;
-
-    // Si estaba sincronizado desde Bóveda, desvincular esta obra de esa versión
-    if (ch.vaultMasterId && ch.vaultVersionId) {
-      const m = (appState.settings?.charVault?.masters || []).find((x) => x.id === ch.vaultMasterId);
-      const v = m?.versions?.find((x) => x.id === ch.vaultVersionId);
-      if (v) {
-        v.sourceItemIds = (v.sourceItemIds || []).filter((id) => id !== item.id);
-        v.sourceItemId = v.sourceItemIds[0] || '';
-        v.linkedItemCharRefs = (v.linkedItemCharRefs || []).filter((r) => r.itemId !== item.id);
-      }
-    }
-
+    if (!item) return;
     item.characters = item.characters.filter((c) => c.id !== charId);
     if (modalState.activeCharId === charId) modalState.activeCharId = item.characters[0]?.id || null;
     await saveStateToDB();
@@ -1053,61 +992,6 @@ export const ShelfWorkModal = {
     const ch = item?.characters?.find((c) => c.id === charId);
     if (!ch || !Array.isArray(ch.photos) || !ch.photos.length) return;
     openCharLightbox(ch.photos, idx, `${ch.name} — ${item.title}`);
-  },
-  async promoteCharToBoveda(charId) {
-    const item = getWorkById(modalState.itemId);
-    const ch = item?.characters?.find((c) => c.id === charId);
-    if (!item || !ch) return;
-
-    const verId = uid('ver');
-    const masterId = uid('mst');
-    const newMaster = {
-      id: masterId,
-      entityType: 'character',
-      name: ch.name,
-      alias: ch.role || '',
-      notes: '',
-      folderId: null,
-      definitiveVersionId: verId,
-      createdAt: Date.now(),
-      versions: [
-        {
-          id: verId,
-          label: item.title,
-          sourceItemIds: [item.id],
-          sourceItemId: item.id,
-          sourceTitle: item.title,
-          year: item.gotyYear || '',
-          rating: 0,
-          notes: ch.role || '',
-          avatarIdx: ch.avatarIdx || 0,
-          photos: Array.isArray(ch.photos) ? [...ch.photos] : [],
-          arsenalIds: [],
-          systemIds: [],
-          radarStats: defaultRadarStats(),
-          combatRole: '',
-          affinity: '',
-          qualityNotes: {},
-          forms: [],
-          linkedItemCharRefs: [{ itemId: item.id, charId: ch.id }]
-        }
-      ]
-    };
-
-    ch.vaultMasterId = masterId;
-    ch.vaultVersionId = verId;
-    ch.syncedFromVault = true;
-    appState.settings.charVault.masters.unshift(newMaster);
-
-    await saveStateToDB();
-    renderWorkModal();
-    showToast(`"${ch.name}" promovido a Perfil Maestro en tu Bóveda`);
-  },
-  openInBoveda(masterId, versionId) {
-    closeDetailsModal();
-    if (window.VaultDossier?.open) {
-      window.VaultDossier.open(masterId, versionId || null);
-    }
   }
 };
 
