@@ -25,6 +25,14 @@ export function cleanYear(raw) {
   return (n >= 1900 && n <= 2100) ? String(n) : '';
 }
 
+export function cleanMonth(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const n = parseInt(s, 10);
+  if (isNaN(n) || n < 1 || n > 12) return '';
+  return n < 10 ? `0${n}` : `${n}`;
+}
+
 export function extractYearFromDate(raw) {
   if (!raw) return '';
   const s = String(raw).trim();
@@ -36,10 +44,16 @@ export function extractYearFromDate(raw) {
   return '';
 }
 
-/**
- * Regla Semáforo Oficial:
- * Rojo (< 4.0) | Amarillo (4.0 - 6.9) | Verde (7.0 - 10.0)
- */
+export function extractMonthFromDate(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  const iso = s.match(/^\d{4}[-/](\d{1,2})/);
+  if (iso) return cleanMonth(iso[1]);
+  const dmy = s.match(/^\d{1,2}[-/](\d{1,2})[-/]\d{4}$/);
+  if (dmy) return cleanMonth(dmy[1]);
+  return '';
+}
+
 export function getTrafficColor(rawVal) {
   const v = Number(rawVal || 0);
   if (v <= 0) return '#8c9baa';
@@ -236,6 +250,29 @@ export async function convertUrlToOfflineBase64(rawUrl, targetW = 400, targetH =
   return rawUrl;
 }
 
+export function loadCanvasImage(src) {
+  return new Promise((resolve) => {
+    if (!src) { resolve(null); return; }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export function drawCoverFit(ctx, img, x, y, w, h) {
+  if (!img) {
+    ctx.fillStyle = '#262f3a';
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  const scale = Math.max(w / img.width, h / img.height);
+  const sw = w / scale;
+  const sh = h / scale;
+  ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, w, h);
+}
+
 export function showToast(message, type = 'success') {
   const container = document.getElementById('toast-container');
   if (!container) return;
@@ -266,7 +303,7 @@ export function openConfirmModal({ title, message, confirmLabel = 'Confirmar', d
   pendingConfirmFn = onConfirm;
 
   host.innerHTML = `
-    <div class="bg-lb-surface border border-lb-border rounded-2xl max-w-sm w-full p-5 space-y-3.5 shadow-2xl">
+    <div class="mv-anim-in bg-lb-surface border border-lb-border rounded-2xl max-w-sm w-full p-5 space-y-3.5 shadow-2xl">
       <h3 class="text-sm font-extrabold text-white">${esc(title)}</h3>
       <p class="text-xs text-lb-text leading-relaxed">${esc(message)}</p>
       <div class="flex justify-end gap-2 pt-1">
