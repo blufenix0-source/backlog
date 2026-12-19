@@ -26,6 +26,12 @@ html, body {
 .mv-no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 .mv-tabular { font-variant-numeric: tabular-nums; }
 
+@keyframes mvFadeIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.mv-anim-in { animation: mvFadeIn 0.14s ease-out; }
+
 .mv-nav-scroll-strip {
   display: flex;
   flex-wrap: nowrap;
@@ -44,7 +50,7 @@ html, body {
 .mv-top-tab {
   flex-shrink: 0;
   white-space: nowrap;
-  padding: 0.4rem 0.75rem;
+  padding: 0.42rem 0.8rem;
   border-radius: 0.55rem;
   font-size: 0.75rem;
   font-weight: 700;
@@ -221,7 +227,7 @@ html, body {
 @media (min-width: 640px) { .mv-ui-modal { padding: 1rem; align-items: center; } }
 
 .mv-ui-modal-card {
-  max-width: 840px; width: 100%; max-height: 92vh;
+  max-width: 860px; width: 100%; max-height: 92vh;
   display: flex; flex-direction: column; overflow: hidden;
   background: #181d23; border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 1.25rem 1.25rem 0 0; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
@@ -238,73 +244,63 @@ html, body {
 .mv-modal-tab-btn.is-active { color: #ffffff; }
 
 /* ============================================================
- * 5. BÓVEDA, HERO DOSSIER, RADAR, FRANQUICIAS, TIER LISTS Y VS
+ * 5. FRANQUICIAS, TIER LISTS, PODIOS GOTY Y GOTY MENSUAL
  * ============================================================ */
-.mv-bov-folder {
-  background: linear-gradient(145deg, #171d26 0%, #12171e 100%);
+.mv-fr3-card {
+  background: linear-gradient(155deg, #161c24 0%, #10141b 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  overflow: hidden;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.mv-fr3-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(64, 188, 244, 0.45);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.45);
+}
+.mv-fr3-entry {
+  background: #131820;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 15px;
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 0.15s ease;
 }
-.mv-bov-folder:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.22); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.38); }
+.mv-fr3-entry:hover { border-color: rgba(255, 255, 255, 0.22); }
+.mv-fr3-entry.is-redundant { opacity: 0.62; border-style: dashed; }
 
-.mv-bov-card {
-  background: #14181f; border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 13px; overflow: hidden;
-  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+.tier-selected-cover {
+  outline: 3px solid #00e054 !important;
+  outline-offset: 1px;
+  transform: scale(1.06);
+  z-index: 10;
 }
-.mv-bov-card:hover { transform: translateY(-2px); border-color: rgba(254, 202, 87, 0.42); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42); }
+.mv-tier-row-dragging { opacity: 0.45; outline: 2px dashed #40bcf4; }
+.mv-tier-row-over { border-top: 3px solid #00e054 !important; }
+.mv-tier-handle { cursor: grab; user-select: none; touch-action: none; }
+.mv-tier-handle:active { cursor: grabbing; }
 
-.mv-hero-banner { position: relative; overflow: hidden; background: #101419; }
-.mv-hero-blur-bg {
-  position: absolute; inset: -24px; background-size: cover; background-position: center 22%;
-  filter: blur(22px) saturate(1.25) brightness(0.45); transform: scale(1.1); pointer-events: none;
+.mv-thumb-sm.mv-ratio-poster { width: 46px; height: 69px; }
+.mv-thumb-md.mv-ratio-poster { width: 60px; height: 90px; }
+.mv-thumb-lg.mv-ratio-poster { width: 76px; height: 114px; }
+.mv-thumb-sm.mv-ratio-square { width: 54px; height: 54px; }
+.mv-thumb-md.mv-ratio-square { width: 68px; height: 68px; }
+.mv-thumb-lg.mv-ratio-square { width: 84px; height: 84px; }
+
+.mv-goty-podium-1 {
+  background: linear-gradient(160deg, rgba(254, 202, 87, 0.14) 0%, #1b2128 58%);
+  border-color: rgba(254, 202, 87, 0.45);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(254, 202, 87, 0.12);
 }
-.mv-hero-gradient {
-  position: absolute; inset: 0;
-  background: linear-gradient(180deg, rgba(16,20,25,0.45) 0%, rgba(16,20,25,0.82) 65%, #151a20 100%);
-  pointer-events: none;
+.mv-goty-podium-2 {
+  background: linear-gradient(160deg, rgba(203, 213, 225, 0.11) 0%, #1b2128 58%);
+  border-color: rgba(203, 213, 225, 0.30);
 }
-
-.mv-1b-range { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px; background: #1c2430; outline: none; }
-.mv-1b-range::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
-  background: #40bcf4; cursor: pointer; border: 2px solid #0b0f14;
+.mv-goty-podium-3 {
+  background: linear-gradient(160deg, rgba(217, 119, 6, 0.12) 0%, #1b2128 58%);
+  border-color: rgba(217, 119, 6, 0.35);
 }
-
-/* Podios GOTY / Mi Año */
-.mv-goty-podium-1 { background: linear-gradient(160deg, rgba(254, 202, 87, 0.14) 0%, #1b2128 58%); border-color: rgba(254, 202, 87, 0.45); }
-.mv-goty-podium-2 { background: linear-gradient(160deg, rgba(203, 213, 225, 0.11) 0%, #1b2128 58%); border-color: rgba(203, 213, 225, 0.30); }
-.mv-goty-podium-3 { background: linear-gradient(160deg, rgba(217, 119, 6, 0.12) 0%, #1b2128 58%); border-color: rgba(217, 119, 6, 0.35); }
-
-/* Tier Lists V2 Fusionadas */
-.mv-tl2-row {
-  display: grid; grid-template-columns: 84px minmax(0, 1fr) auto;
-  min-height: 84px; border-radius: 14px; overflow: hidden;
-  background: #11151c; border: 1px solid rgba(255, 255, 255, 0.08);
+.mv-goty-drag-over {
+  outline: 2px solid #00e054 !important;
+  outline-offset: -2px;
+  background-color: rgba(0, 224, 84, 0.08) !important;
 }
-@media (max-width: 639px) { .mv-tl2-row { grid-template-columns: 62px minmax(0, 1fr) auto; } }
-.mv-tl2-dropzone.drag-over { background: rgba(64, 188, 244, 0.12); outline: 2px dashed #40bcf4; outline-offset: -4px; }
-
-.mv-thumb-sm.mv-ratio-poster { width: 52px; }
-.mv-thumb-md.mv-ratio-poster { width: 68px; }
-.mv-thumb-lg.mv-ratio-poster { width: 86px; }
-.mv-thumb-sm.mv-ratio-square { width: 56px; }
-.mv-thumb-md.mv-ratio-square { width: 72px; }
-.mv-thumb-lg.mv-ratio-square { width: 92px; }
-
-/* Arena VS Tug-of-War */
-.mv-vs-fighter-card { background: #14181f; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 16px; overflow: hidden; }
-.mv-vs-fighter-card.side-a { border-top: 3px solid #40bcf4; }
-.mv-vs-fighter-card.side-b { border-top: 3px solid #ff5252; }
-.mv-vs-fighter-card.is-winner { border-color: #feca57 !important; box-shadow: 0 0 0 2px rgba(254, 202, 87, 0.5); }
-
-.mv-vs24-tug { height: 8px; border-radius: 999px; background: #1c232d; overflow: hidden; display: flex; border: 1px solid rgba(255, 255, 255, 0.07); }
-.mv-vs24-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center; gap: 0.45rem; padding: 0.4rem; border-radius: 13px;
-  background: #0d1116; border: 1px solid rgba(255, 255, 255, 0.06);
-}
-.mv-vs24-row.win-a { border-color: rgba(64, 188, 244, 0.42); background: linear-gradient(90deg, rgba(64,188,244,0.13) 0%, #0d1116 48%); }
-.mv-vs24-row.win-b { border-color: rgba(255, 82, 82, 0.42);  background: linear-gradient(270deg, rgba(255,82,82,0.13) 0%, #0d1116 48%); }
-.mv-vs24-row.win-t { border-color: rgba(254, 202, 87, 0.38); background: linear-gradient(90deg, rgba(254,202,87,0.06) 0%, rgba(254,202,87,0.12) 50%, rgba(254,202,87,0.06) 100%); }
+.mv-goty-dragging { opacity: 0.45; }
