@@ -1,0 +1,310 @@
+/* ============================================================
+ * 1. BASE GLOBAL Y BARRA DE NAVEGACIÓN DESLIZABLE
+ * ============================================================ */
+*, *::before, *::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  max-width: 100vw;
+  width: 100%;
+  overflow-x: hidden;
+  margin: 0;
+  padding: 0;
+  background-color: #14181c;
+  color: #e2e8f0;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #14181c; }
+::-webkit-scrollbar-thumb { background: #2c3440; border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: #40bcf4; }
+
+.mv-no-scrollbar::-webkit-scrollbar { display: none !important; }
+.mv-no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.mv-tabular { font-variant-numeric: tabular-nums; }
+
+.mv-nav-scroll-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.3rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  min-width: 0;
+  cursor: grab;
+}
+.mv-nav-scroll-strip::-webkit-scrollbar { display: none; }
+.mv-nav-scroll-strip.is-dragging { cursor: grabbing; user-select: none; }
+
+.mv-top-tab {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 0.4rem 0.75rem;
+  border-radius: 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #9ab;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid transparent;
+  transition: all 0.16s ease;
+}
+.mv-top-tab:hover { color: #ffffff; background: rgba(255, 255, 255, 0.04); }
+.mv-top-tab.is-active {
+  background: #2c3440;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* ============================================================
+ * 2. ABANICOS DE 3 PORTADAS, PROGRESO Y PÓSTERS LETTERBOXD 2:3
+ * ============================================================ */
+.organizers-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+  width: 100%;
+}
+@media (min-width: 640px) { .organizers-grid-3 { gap: 0.9rem; } }
+
+.fan-stack { position: relative; height: 104px; width: 100%; display: flex; align-items: center; justify-content: center; }
+@media (min-width: 640px) { .fan-stack { height: 122px; } }
+
+.fan-item {
+  position: absolute;
+  width: 62px;
+  height: 92px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.65);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  background: #2c3440;
+}
+@media (min-width: 640px) { .fan-item { width: 72px; height: 108px; } }
+.fan-item.is-placeholder, .mini-stack-card.is-placeholder {
+  background: #1a2027;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
+}
+.fan-pos-center { transform: translateX(0) translateY(-2px) rotate(0deg); }
+.fan-pos-left   { transform: translateX(-26px) translateY(5px) rotate(-10deg); }
+.fan-pos-right  { transform: translateX(26px) translateY(5px) rotate(10deg); }
+@media (min-width: 640px) {
+  .fan-pos-left  { transform: translateX(-32px) translateY(5px) rotate(-10deg); }
+  .fan-pos-right { transform: translateX(32px) translateY(5px) rotate(10deg); }
+}
+.folder-card:hover .fan-pos-center { transform: translateX(0) translateY(-5px) scale(1.05); }
+.folder-card:hover .fan-pos-left   { transform: translateX(-36px) translateY(4px) rotate(-13deg); }
+.folder-card:hover .fan-pos-right  { transform: translateX(36px) translateY(4px) rotate(13deg); }
+
+.mini-stack-3col { position: relative; height: 68px; width: 100%; display: flex; align-items: center; justify-content: center; }
+@media (min-width: 640px) { .mini-stack-3col { height: 92px; } }
+.mini-stack-card {
+  position: absolute;
+  width: 40px;
+  height: 60px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.65);
+  background: #2c3440;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (min-width: 640px) { .mini-stack-card { width: 54px; height: 80px; } }
+.mini-pos-center { transform: translateX(0) translateY(-2px) rotate(0deg); }
+.mini-pos-left   { transform: translateX(-16px) translateY(3px) rotate(-10deg); }
+.mini-pos-right  { transform: translateX(16px) translateY(3px) rotate(10deg); }
+@media (min-width: 640px) {
+  .mini-pos-left  { transform: translateX(-25px) translateY(4px) rotate(-10deg); }
+  .mini-pos-right { transform: translateX(25px) translateY(4px) rotate(10deg); }
+}
+
+.progress-track {
+  width: 100%;
+  height: 6px;
+  background-color: #14181c;
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #ff8000, #00e054);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lb-poster-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+.lb-poster-item.dragging-source { opacity: 0.35; transform: scale(0.95); }
+.lb-poster-item.drag-target-hover { outline: 2px dashed #00e054; outline-offset: 4px; border-radius: 0.6rem; }
+.lb-poster-item.touch-lifted { transform: scale(1.06); z-index: 35; }
+.lb-poster-item.touch-lifted .poster-card {
+  border-color: #00e054;
+  box-shadow: 0 0 0 3px rgba(0, 224, 84, 0.35), 0 16px 28px rgba(0, 0, 0, 0.85);
+}
+
+.poster-card {
+  aspect-ratio: 2 / 3;
+  position: relative;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  background-color: #1f252c;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+  width: 100%;
+}
+.lb-poster-item:hover .poster-card,
+.poster-card.interactive-poster:hover {
+  transform: translateY(-2px);
+  border-color: #00e054;
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(0, 224, 84, 0.35);
+}
+.poster-card img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+
+/* ============================================================
+ * 3. 10 ESTRELLAS DECIMALES + INSIGNIAS DE AÑO Y PODIO GOTY
+ * ============================================================ */
+.mv-stars10-wrap { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; line-height: 1; max-width: 100%; }
+.mv-stars10-track { display: inline-flex; align-items: center; gap: 0.5px; }
+.mv-s10-unit { position: relative; display: inline-block; width: 8.5px; height: 8.5px; flex-shrink: 0; }
+@media (min-width: 640px) {
+  .mv-s10-unit { width: 10px; height: 10px; }
+  .mv-stars10-track { gap: 1px; }
+}
+.mv-s10-unit svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.mv-s10-num { font-size: 10px; font-weight: 800; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+
+.mv-clean-year-btn {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 6px;
+  line-height: 1.25; cursor: pointer; transition: all 0.15s ease; font-variant-numeric: tabular-nums;
+}
+.mv-clean-year-has { background: rgba(255, 255, 255, 0.06); color: #cbd5e1; border: 1px solid rgba(255, 255, 255, 0.12); }
+.mv-clean-year-has:hover { background: rgba(255, 255, 255, 0.13); color: #fff; }
+.mv-clean-year-empty { background: rgba(255, 255, 255, 0.03); color: #7c8a99; border: 1px dashed rgba(255, 255, 255, 0.16); }
+.mv-clean-year-empty:hover { color: #fff; border-color: rgba(255, 255, 255, 0.35); }
+
+.mv-podium-trophy {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 10px; font-weight: 900; padding: 2px 6px; border-radius: 6px; line-height: 1.25; font-variant-numeric: tabular-nums;
+}
+.mv-podium-gold   { background: rgba(254, 202, 87, 0.16); color: #feca57; border: 1px solid rgba(254, 202, 87, 0.45); }
+.mv-podium-silver { background: rgba(203, 213, 225, 0.14); color: #e2e8f0; border: 1px solid rgba(203, 213, 225, 0.40); }
+.mv-podium-bronze { background: rgba(217, 119, 6, 0.18);  color: #f59e0b; border: 1px solid rgba(217, 119, 6, 0.45); }
+
+.mv-extra-pill {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; font-weight: 700; padding: 2px 5px; border-radius: 5px; line-height: 1.2; font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+ * 4. MODAL UNIFICADO DE OBRA (3 PESTAÑAS)
+ * ============================================================ */
+.mv-ui-modal { padding: 0; align-items: flex-end; justify-content: center; overflow: hidden; }
+@media (min-width: 640px) { .mv-ui-modal { padding: 1rem; align-items: center; } }
+
+.mv-ui-modal-card {
+  max-width: 840px; width: 100%; max-height: 92vh;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: #181d23; border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 1.25rem 1.25rem 0 0; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+@media (min-width: 640px) { .mv-ui-modal-card { max-height: 88vh; border-radius: 1.15rem; } }
+
+.mv-modal-tab-btn {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  padding: 0.78rem 0.8rem; font-size: 0.76rem; font-weight: 700;
+  color: #8c9baa; white-space: nowrap; border-bottom: 2px solid transparent;
+  transition: all 0.16s ease; cursor: pointer; flex-shrink: 0;
+}
+.mv-modal-tab-btn:hover { color: #f0f4f8; background: rgba(255, 255, 255, 0.025); }
+.mv-modal-tab-btn.is-active { color: #ffffff; }
+
+/* ============================================================
+ * 5. BÓVEDA, HERO DOSSIER, RADAR, FRANQUICIAS, TIER LISTS Y VS
+ * ============================================================ */
+.mv-bov-folder {
+  background: linear-gradient(145deg, #171d26 0%, #12171e 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 15px;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.mv-bov-folder:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.22); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.38); }
+
+.mv-bov-card {
+  background: #14181f; border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 13px; overflow: hidden;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.mv-bov-card:hover { transform: translateY(-2px); border-color: rgba(254, 202, 87, 0.42); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42); }
+
+.mv-hero-banner { position: relative; overflow: hidden; background: #101419; }
+.mv-hero-blur-bg {
+  position: absolute; inset: -24px; background-size: cover; background-position: center 22%;
+  filter: blur(22px) saturate(1.25) brightness(0.45); transform: scale(1.1); pointer-events: none;
+}
+.mv-hero-gradient {
+  position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(16,20,25,0.45) 0%, rgba(16,20,25,0.82) 65%, #151a20 100%);
+  pointer-events: none;
+}
+
+.mv-1b-range { -webkit-appearance: none; appearance: none; height: 6px; border-radius: 999px; background: #1c2430; outline: none; }
+.mv-1b-range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+  background: #40bcf4; cursor: pointer; border: 2px solid #0b0f14;
+}
+
+/* Podios GOTY / Mi Año */
+.mv-goty-podium-1 { background: linear-gradient(160deg, rgba(254, 202, 87, 0.14) 0%, #1b2128 58%); border-color: rgba(254, 202, 87, 0.45); }
+.mv-goty-podium-2 { background: linear-gradient(160deg, rgba(203, 213, 225, 0.11) 0%, #1b2128 58%); border-color: rgba(203, 213, 225, 0.30); }
+.mv-goty-podium-3 { background: linear-gradient(160deg, rgba(217, 119, 6, 0.12) 0%, #1b2128 58%); border-color: rgba(217, 119, 6, 0.35); }
+
+/* Tier Lists V2 Fusionadas */
+.mv-tl2-row {
+  display: grid; grid-template-columns: 84px minmax(0, 1fr) auto;
+  min-height: 84px; border-radius: 14px; overflow: hidden;
+  background: #11151c; border: 1px solid rgba(255, 255, 255, 0.08);
+}
+@media (max-width: 639px) { .mv-tl2-row { grid-template-columns: 62px minmax(0, 1fr) auto; } }
+.mv-tl2-dropzone.drag-over { background: rgba(64, 188, 244, 0.12); outline: 2px dashed #40bcf4; outline-offset: -4px; }
+
+.mv-thumb-sm.mv-ratio-poster { width: 52px; }
+.mv-thumb-md.mv-ratio-poster { width: 68px; }
+.mv-thumb-lg.mv-ratio-poster { width: 86px; }
+.mv-thumb-sm.mv-ratio-square { width: 56px; }
+.mv-thumb-md.mv-ratio-square { width: 72px; }
+.mv-thumb-lg.mv-ratio-square { width: 92px; }
+
+/* Arena VS Tug-of-War */
+.mv-vs-fighter-card { background: #14181f; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 16px; overflow: hidden; }
+.mv-vs-fighter-card.side-a { border-top: 3px solid #40bcf4; }
+.mv-vs-fighter-card.side-b { border-top: 3px solid #ff5252; }
+.mv-vs-fighter-card.is-winner { border-color: #feca57 !important; box-shadow: 0 0 0 2px rgba(254, 202, 87, 0.5); }
+
+.mv-vs24-tug { height: 8px; border-radius: 999px; background: #1c232d; overflow: hidden; display: flex; border: 1px solid rgba(255, 255, 255, 0.07); }
+.mv-vs24-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center; gap: 0.45rem; padding: 0.4rem; border-radius: 13px;
+  background: #0d1116; border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.mv-vs24-row.win-a { border-color: rgba(64, 188, 244, 0.42); background: linear-gradient(90deg, rgba(64,188,244,0.13) 0%, #0d1116 48%); }
+.mv-vs24-row.win-b { border-color: rgba(255, 82, 82, 0.42);  background: linear-gradient(270deg, rgba(255,82,82,0.13) 0%, #0d1116 48%); }
+.mv-vs24-row.win-t { border-color: rgba(254, 202, 87, 0.38); background: linear-gradient(90deg, rgba(254,202,87,0.06) 0%, rgba(254,202,87,0.12) 50%, rgba(254,202,87,0.06) 100%); }
