@@ -17,11 +17,96 @@ import {
 import { openSearchModal } from './cover-search.js';
 import { openDetailsModal } from './work-modal.js';
 
+const PAGE_SIZE = 60;
+const NATURAL_COLLATOR = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
+
+const SORT_OPTIONS = [
+  { id: 'recent',      label: '🕒 Recientes primero' },
+  { id: 'rating_desc', label: '★ Nota: Mayor a menor' },
+  { id: 'rating_asc',  label: '★ Nota: Menor a mayor' },
+  { id: 'year_desc',   label: '📅 Año: Más nuevos' },
+  { id: 'year_asc',    label: '📅 Año: Cronológico' },
+  { id: 'alpha_asc',   label: '🔤 Nombre: A → Z' },
+  { id: 'alpha_desc',  label: '🔤 Nombre: Z → A' }
+];
+
 let homeSearchQuery = '';
-let dragCardId = null;
-let touchPressTimer = null;
-let touchStartPos = { x: 0, y: 0 };
-let isTouchDraggingCard = false;
+let homeSearchLimit = PAGE_SIZE;
+
+let formatSearchQuery = '';
+let formatSortBy = 'recent'; // Siempre inicia en Recientes primero por defecto
+let currentDisplayedList = [];
+let renderedCount = 0;
+let activeFormatScrollKey = null;
+let gridObserver = null;
+
+function disconnectGridObserver() {
+  if (gridObserver) {
+    gridObserver.disconnect();
+    gridObserver = null;
+  }
+}
+
+/**
+ * Ordena cualquier lista de obras ignorando antiguos índices manuales (.order)
+ * para que escalar a 800+ fichas sea predecible y limpio.
+ */
+export function sortWorksList(list, sortKey = 'recent') {
+  const indexMap = new Map();
+  (appState.items || []).forEach((it, idx) => indexMap.set(it.id, idx));
+
+  const arr = [...list];
+
+  arr.sort((a, b) => {
+    if (sortKey === 'alpha_asc') {
+      return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
+    }
+    if (sortKey === 'alpha_desc') {
+      return NATURAL_COLLATOR.compare((b.title || '').trim(), (a.title || '').trim());
+    }
+
+    if (sortKey === 'rating_desc') {
+      const ra = Number(a.rating || 0);
+      const rb = Number(b.rating || 0);
+      if (rb !== ra) return rb - ra;
+      return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
+    }
+    if (sortKey === 'rating_asc') {
+      const ra = Number(a.rating || 0);
+      const rb = Number(b.rating || 0);
+      const aHas = ra > 0;
+      const bHas = rb > 0;
+      if (aHas && !bHas) return -1; // Obras sin calificar siempre al final
+      if (!aHas && bHas) return 1;
+      if (ra !== rb) return ra - rb;
+      return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
+    }
+
+    if (sortKey === 'year_desc' || sortKey === 'year_asc') {
+      const ya = parseInt(cleanYear(a.gotyYear), 10) || 0;
+      const yb = parseInt(cleanYear(b.gotyYear), 10) || 0;
+      const aHas = ya > 0;
+      const bHas = yb > 0;
+      if (aHas && !bHas) return -1; // Obras "Sin año" siempre al final
+      if (!aHas && bHas) return 1;
+      if (ya !== yb) return sortKey === 'year_desc' ? (yb - ya) : (ya - yb);
+      return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
+    }
+
+    // Por defecto: 'recent' (Recientes primero)
+    const ca = Number(a.createdAt || 0);
+    const cb = Number(b.createdAt || 0);
+    if (cb !== ca) return cb - ca;
+    return (indexMap.get(a.id) ?? 0) - (indexMap.get(b.id) ?? 0);
+  });
+
+  return arr;
+}
+
+export function getOrderedFormatItems(formatId, sortKey = formatSortBy) {
+  const raw = (appState.items || []).filter((i) => i.format === formatId);
+  return sortWorksList(raw, sortKey);
+}
 
 export function renderCatalogView() {
   const host = document.getElementById('view-catalog');
@@ -30,6 +115,8 @@ export function renderCatalogView() {
   if (uiState.currentFormatId) {
     renderFormatInterior(host);
   } else {
+    disconnectGridObserver();
+    activeFormatScrollKey = null;
     renderHomeFormats(host);
   }
 }
@@ -41,18 +128,28 @@ export function openFormatFolder(formatId) {
   uiState.formatYearFilter = 'all';
   uiState.reorderMode = false;
   uiState.inlineYearEditItemId = null;
+  formatSearchQuery = '';
+  renderedCount = 0;
+  activeFormatScrollKey = formatId;
   renderCatalogView();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 export function backToShelfHome() {
+  disconnectGridObserver();
   uiState.currentFormatId = null;
   uiState.reorderMode = false;
   uiState.inlineYearEditItemId = null;
+  formatSearchQuery = '';
+  renderedCount = 0;
+  activeFormatScrollKey = null;
   renderCatalogView();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+/* --------------------------------------------------------------------------
+ * 1. PORTADA DE ESTANTERÍA (6 FORMATOS + BUSCADOR GLOBAL PAGINADO)
+ * -------------------------------------------------------------------------- */
 function renderHomeFormats(host) {
   const gStats = computeProgressStats(appState.items);
 
@@ -151,6 +248,18 @@ function renderHomeFormats(host) {
   }
 }
 
+function matchesWorkQuery(item, q) {
+  if (!q) return true;
+  return (
+    (item.title || '').toLowerCase().includes(q) ||
+    (item.platform || '').toLowerCase().includes(q) ||
+    (item.version || '').toLowerCase().includes(q) ||
+    (item.language || '').toLowerCase().includes(q) ||
+    (item.gotyYear || '').toLowerCase().includes(q) ||
+    (item.notes || '').toLowerCase().includes(q)
+  );
+}
+
 function updateGlobalSearchResults() {
   const resultsSec = document.getElementById('home-global-results-section');
   const clearBtn = document.getElementById('home-global-search-clear');
@@ -165,14 +274,11 @@ function updateGlobalSearchResults() {
   }
 
   if (clearBtn) clearBtn.classList.remove('hidden');
-  const matches = appState.items.filter((it) =>
-    (it.title || '').toLowerCase().includes(q) ||
-    (it.platform || '').toLowerCase().includes(q) ||
-    (it.version || '').toLowerCase().includes(q) ||
-    (it.language || '').toLowerCase().includes(q) ||
-    (it.gotyYear || '').toLowerCase().includes(q) ||
-    (it.notes || '').toLowerCase().includes(q)
+  const matches = sortWorksList(
+    (appState.items || []).filter((it) => matchesWorkQuery(it, q)),
+    formatSortBy
   );
+  const visible = matches.slice(0, homeSearchLimit);
 
   resultsSec.classList.remove('hidden');
   resultsSec.innerHTML = `
@@ -183,29 +289,26 @@ function updateGlobalSearchResults() {
     ${matches.length === 0
       ? `<div class="py-6 text-center text-xs text-lb-text bg-lb-surface/40 rounded-xl border border-dashed border-lb-border">No hay coincidencias en tu colección.</div>`
       : `<div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 w-full">
-           ${matches.map((item, idx) => renderLetterboxdCardHTML(item, idx, false)).join('')}
-         </div>`
+           ${visible.map((item) => renderLetterboxdCardHTML(item)).join('')}
+         </div>
+         ${matches.length > homeSearchLimit ? `
+           <div class="pt-2 text-center">
+             <button type="button" onclick="ShelfCatalog.loadMoreGlobalSearch()"
+                     class="px-4 py-2 rounded-xl bg-lb-surface hover:bg-lb-elevated border border-lb-border text-xs font-bold text-white">
+               Mostrar más (${matches.length - homeSearchLimit} restantes)
+             </button>
+           </div>
+         ` : ''}`
     }
   `;
 }
 
-export function getOrderedFormatItems(formatId) {
-  return appState.items
-    .filter((i) => i.format === formatId)
-    .sort((a, b) => {
-      const aHas = typeof a.order === 'number';
-      const bHas = typeof b.order === 'number';
-      if (aHas && bHas) return a.order - b.order;
-      if (aHas) return -1;
-      if (bHas) return 1;
-      return (b.createdAt || 0) - (a.createdAt || 0);
-    });
-}
+/* --------------------------------------------------------------------------
+ * 2. INTERIOR DE CATEGORÍA (ORDEN AUTOMÁTICO + BUSCADOR + CARGA 60 EN 60)
+ * -------------------------------------------------------------------------- */
+function computeFilteredFormatData(fmtId) {
+  let baseItems = (appState.items || []).filter((i) => i.format === fmtId);
 
-function renderFormatInterior(host) {
-  const fmtObj = FORMATS.find((f) => f.id === uiState.currentFormatId) || FORMATS[0];
-
-  let baseItems = getOrderedFormatItems(fmtObj.id);
   if (appState.settings.hideOrganizedInFormatGrid) {
     const groupedIds = new Set();
     (appState.settings?.franchiseHubV3?.list || []).forEach((fr) => {
@@ -249,12 +352,24 @@ function renderFormatInterior(host) {
     displayed = displayed.filter((i) => cleanYear(i.gotyYear) === uiState.formatYearFilter);
   }
 
-  const canReorderHere =
-    uiState.formatStatusFilter === 'all' &&
-    uiState.formatYearFilter === 'all' &&
-    !appState.settings.hideOrganizedInFormatGrid;
+  const q = formatSearchQuery.trim().toLowerCase();
+  if (q) {
+    displayed = displayed.filter((i) => matchesWorkQuery(i, q));
+  }
+
+  displayed = sortWorksList(displayed, formatSortBy);
+
+  return { stats, statusCounts, sortedYears, hasNoYear, displayed };
+}
+
+function renderFormatInterior(host) {
+  const fmtObj = FORMATS.find((f) => f.id === uiState.currentFormatId) || FORMATS[0];
+  const { stats, statusCounts, sortedYears, hasNoYear, displayed } = computeFilteredFormatData(fmtObj.id);
+  const preserveDepth = activeFormatScrollKey === fmtObj.id && renderedCount > PAGE_SIZE;
+  activeFormatScrollKey = fmtObj.id;
 
   host.innerHTML = `
+    <!-- Cabecera -->
     <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 border-b border-lb-border">
       <div class="flex items-center gap-2 flex-wrap min-w-0">
         <button type="button" onclick="ShelfCatalog.backHome()"
@@ -266,37 +381,65 @@ function renderFormatInterior(host) {
           <i class="fa-solid ${fmtObj.icon}" style="color:${fmtObj.accent}"></i>
           <span class="truncate">${esc(fmtObj.name)}</span>
         </div>
-        <span class="text-xs px-2 py-0.5 rounded-full bg-lb-elevated text-lb-text font-semibold mv-tabular">${displayed.length}</span>
+        <span id="format-header-count" class="text-xs px-2 py-0.5 rounded-full bg-lb-elevated text-lb-text font-semibold mv-tabular">${displayed.length}</span>
       </div>
 
-      <div class="flex items-center gap-1.5 flex-shrink-0">
-        <button type="button" onclick="ShelfCatalog.toggleReorder()"
-                ${!canReorderHere ? 'title="Quita los filtros activos para reordenar"' : ''}
-                class="px-3 py-2 rounded-xl border text-xs flex items-center gap-1.5 transition-colors ${
-                  uiState.reorderMode
-                    ? 'bg-lb-orange text-black border-lb-orange font-extrabold shadow'
-                    : 'bg-lb-surface hover:bg-lb-elevated text-lb-text hover:text-white border-lb-border font-bold'
-                }">
-          <i class="fa-solid fa-arrows-left-right ${uiState.reorderMode ? 'text-black' : 'text-lb-orange'}"></i>
-          <span>Ordenar (◀ ▶)</span>
-        </button>
-        <button type="button" onclick="ShelfCatalog.addWorkInCurrentFormat()"
-                class="px-3.5 py-2 rounded-xl bg-lb-green hover:bg-[#00c84b] text-black font-extrabold text-xs flex items-center gap-1.5 shadow">
-          <i class="fa-solid fa-plus"></i><span>Agregar Obra</span>
-        </button>
-      </div>
+      <button type="button" onclick="ShelfCatalog.addWorkInCurrentFormat()"
+              class="px-3.5 py-2 rounded-xl bg-lb-green hover:bg-[#00c84b] text-black font-extrabold text-xs flex items-center gap-1.5 shadow flex-shrink-0">
+        <i class="fa-solid fa-plus"></i><span>Agregar Obra</span>
+      </button>
     </div>
 
+    <!-- Barra de Progreso -->
     <div class="bg-lb-surface/80 p-3 rounded-2xl border border-lb-border space-y-1.5 w-full">
       <div class="flex items-center justify-between gap-2 text-xs">
         <span class="text-lb-text font-medium truncate">${stats.backlog} en espera · ${stats.playing} en curso · ${stats.completed} completadas</span>
-        <span class="font-extrabold text-lb-green flex-shrink-0">${stats.percent}%</span>
+        <span class="font-extrabold text-lb-green flex-shrink-0 mv-tabular">${stats.percent}%</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width:${stats.percent}%;"></div>
       </div>
     </div>
 
+    <!-- Buscador Interno + Selector de Orden + Filtro de Año -->
+    <div class="grid grid-cols-1 md:grid-cols-12 gap-2 w-full">
+      <div class="md:col-span-6 relative">
+        <input id="format-internal-search"
+               type="text"
+               value="${esc(formatSearchQuery)}"
+               oninput="ShelfCatalog.onFormatSearch(this.value)"
+               placeholder="Filtrar en ${esc(fmtObj.name)} por título, plataforma, idioma..."
+               class="w-full h-9 pl-9 pr-8 rounded-xl bg-lb-surface border border-lb-border text-white text-xs placeholder:text-lb-text/60 focus:outline-none focus:border-lb-green" />
+        <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-lb-text text-xs"></i>
+        <button type="button" id="format-internal-search-clear"
+                onclick="ShelfCatalog.clearFormatSearch()"
+                class="${formatSearchQuery.trim() ? '' : 'hidden'} absolute right-2.5 top-2 text-lb-text hover:text-white text-xs px-1">✕</button>
+      </div>
+
+      <div class="md:col-span-3">
+        <select id="format-sort-select"
+                onchange="ShelfCatalog.setSortBy(this.value)"
+                aria-label="Ordenar obras"
+                class="w-full h-9 px-2.5 rounded-xl text-xs font-bold bg-lb-surface text-white border border-lb-border focus:outline-none focus:border-lb-green cursor-pointer">
+          ${SORT_OPTIONS.map((opt) => `
+            <option value="${opt.id}" ${formatSortBy === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>
+          `).join('')}
+        </select>
+      </div>
+
+      <div class="md:col-span-3">
+        <select id="format-year-select"
+                onchange="ShelfCatalog.setYearFilter(this.value)"
+                aria-label="Filtrar por año"
+                class="w-full h-9 px-2.5 rounded-xl text-xs font-semibold bg-lb-surface text-white border border-lb-border focus:outline-none focus:border-lb-green cursor-pointer">
+          <option value="all" ${uiState.formatYearFilter === 'all' ? 'selected' : ''}>📅 Todos los años</option>
+          ${sortedYears.map((y) => `<option value="${y}" ${uiState.formatYearFilter === y ? 'selected' : ''}>Año ${y}</option>`).join('')}
+          ${hasNoYear ? `<option value="__none__" ${uiState.formatYearFilter === '__none__' ? 'selected' : ''}>Sin año asignado</option>` : ''}
+        </select>
+      </div>
+    </div>
+
+    <!-- Píldoras de Estado + Ocultar Agrupadas -->
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 w-full">
       <div class="flex flex-wrap items-center gap-1.5">
         ${Object.entries(STATUS_MAP).map(([key, cfg]) => {
@@ -314,13 +457,6 @@ function renderFormatInterior(host) {
             </button>
           `;
         }).join('')}
-
-        <select onchange="ShelfCatalog.setYearFilter(this.value)"
-                class="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-lb-surface text-white border border-lb-border focus:outline-none focus:border-lb-green cursor-pointer">
-          <option value="all" ${uiState.formatYearFilter === 'all' ? 'selected' : ''}>📅 Todos los años</option>
-          ${sortedYears.map((y) => `<option value="${y}" ${uiState.formatYearFilter === y ? 'selected' : ''}>${y}</option>`).join('')}
-          ${hasNoYear ? `<option value="__none__" ${uiState.formatYearFilter === '__none__' ? 'selected' : ''}>Sin año</option>` : ''}
-        </select>
       </div>
 
       <label class="flex items-center gap-2 text-xs text-lb-text cursor-pointer select-none bg-lb-surface px-3 py-1.5 rounded-xl border border-lb-border self-start lg:self-auto flex-shrink-0">
@@ -332,47 +468,148 @@ function renderFormatInterior(host) {
       </label>
     </div>
 
-    <div class="space-y-2 w-full">
-      <div class="flex items-center justify-between text-[11px] text-lb-text px-0.5">
-        <span>${displayed.length === 1 ? 'Mostrando 1 obra' : `Mostrando ${displayed.length} obras`}</span>
-        ${canReorderHere ? `<span class="hidden sm:inline">Arrastra con el mouse o mantén pulsado (250 ms) en móvil para reordenar</span>` : ''}
-      </div>
+    <!-- Contenedor Dinámico de Resultados (No destruye el buscador al escribir) -->
+    <div id="format-results-container" class="space-y-2 w-full"></div>
+  `;
 
-      ${displayed.length === 0 ? `
-        <div class="text-center py-12 px-4 bg-lb-surface/40 rounded-2xl border border-dashed border-lb-border space-y-2.5">
-          <div class="w-11 h-11 rounded-full bg-lb-elevated mx-auto flex items-center justify-center text-lb-text">
-            <i class="fa-solid fa-images text-base"></i>
-          </div>
-          <h4 class="text-sm font-bold text-white">No hay portadas visibles con estos filtros</h4>
-          <p class="text-xs text-lb-text max-w-md mx-auto">Cambia el filtro de estado/año o agrega una nueva obra subiendo tu portada.</p>
-          <div class="flex flex-wrap justify-center gap-2 pt-1">
-            ${(uiState.formatStatusFilter !== 'all' || uiState.formatYearFilter !== 'all') ? `
-              <button type="button" onclick="ShelfCatalog.resetFilters()" class="px-3.5 py-2 rounded-xl bg-lb-elevated hover:bg-lb-border text-white font-bold text-xs">
-                Limpiar filtros
-              </button>
-            ` : ''}
-            <button type="button" onclick="ShelfCatalog.addWorkInCurrentFormat()" class="px-4 py-2 rounded-xl bg-lb-green text-black font-extrabold text-xs inline-flex items-center gap-1.5">
-              <i class="fa-solid fa-plus"></i><span>Agregar obra y portada</span>
+  mountFormatResultsGrid(displayed, !preserveDepth);
+}
+
+function mountFormatResultsGrid(displayed, resetLimit = true) {
+  disconnectGridObserver();
+  currentDisplayedList = displayed;
+
+  const container = document.getElementById('format-results-container');
+  const countBadge = document.getElementById('format-header-count');
+  if (countBadge) countBadge.textContent = String(displayed.length);
+  if (!container) return;
+
+  const hasFilters =
+    uiState.formatStatusFilter !== 'all' ||
+    uiState.formatYearFilter !== 'all' ||
+    Boolean(formatSearchQuery.trim());
+
+  if (displayed.length === 0) {
+    renderedCount = 0;
+    container.innerHTML = `
+      <div class="text-center py-12 px-4 bg-lb-surface/40 rounded-2xl border border-dashed border-lb-border space-y-2.5">
+        <div class="w-11 h-11 rounded-full bg-lb-elevated mx-auto flex items-center justify-center text-lb-text">
+          <i class="fa-solid fa-images text-base"></i>
+        </div>
+        <h4 class="text-sm font-bold text-white">No hay portadas visibles con estos filtros</h4>
+        <p class="text-xs text-lb-text max-w-md mx-auto">Cambia la búsqueda o el filtro activo, o agrega una nueva obra a esta categoría.</p>
+        <div class="flex flex-wrap justify-center gap-2 pt-1">
+          ${hasFilters ? `
+            <button type="button" onclick="ShelfCatalog.resetFilters()" class="px-3.5 py-2 rounded-xl bg-lb-elevated hover:bg-lb-border text-white font-bold text-xs">
+              Limpiar filtros
             </button>
-          </div>
+          ` : ''}
+          <button type="button" onclick="ShelfCatalog.addWorkInCurrentFormat()" class="px-4 py-2 rounded-xl bg-lb-green text-black font-extrabold text-xs inline-flex items-center gap-1.5">
+            <i class="fa-solid fa-plus"></i><span>Agregar obra y portada</span>
+          </button>
         </div>
-      ` : `
-        <div id="format-poster-grid" class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 w-full">
-          ${displayed.map((item, idx) => renderLetterboxdCardHTML(item, idx, canReorderHere)).join('')}
-        </div>
-      `}
+      </div>
+    `;
+    return;
+  }
+
+  const targetCount = resetLimit
+    ? Math.min(PAGE_SIZE, displayed.length)
+    : Math.min(Math.max(PAGE_SIZE, renderedCount), displayed.length);
+
+  const initialSlice = displayed.slice(0, targetCount);
+  renderedCount = initialSlice.length;
+  const sortMeta = SORT_OPTIONS.find((s) => s.id === formatSortBy) || SORT_OPTIONS[0];
+
+  container.innerHTML = `
+    <div class="flex items-center justify-between text-[11px] text-lb-text px-0.5">
+      <span id="format-visible-hint" class="mv-tabular">${buildVisibleHintText(renderedCount, displayed.length)}</span>
+      <span class="text-lb-text/80">${esc(sortMeta.label)}</span>
+    </div>
+
+    <div id="format-poster-grid" class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 w-full">
+      ${initialSlice.map((item) => renderLetterboxdCardHTML(item)).join('')}
+    </div>
+
+    <div id="format-scroll-sentinel" class="${renderedCount < displayed.length ? '' : 'hidden'} py-4 text-center">
+      <button type="button" id="format-load-more-btn"
+              onclick="ShelfCatalog.loadMoreFormatCards()"
+              class="px-4 py-2 rounded-xl bg-lb-surface hover:bg-lb-elevated border border-lb-border text-xs font-bold text-lb-text hover:text-white transition-colors mv-tabular">
+        Cargar más (${displayed.length - renderedCount} restantes)
+      </button>
     </div>
   `;
 
+  if (renderedCount < displayed.length) {
+    setupProgressiveScrollObserver();
+  }
+
   if (uiState.inlineYearEditItemId) {
-    setTimeout(() => {
-      const inp = document.getElementById(`mv-inline-year-inp-${uiState.inlineYearEditItemId}`);
-      if (inp) { inp.focus(); inp.select(); }
-    }, 20);
+    focusInlineYearInput(uiState.inlineYearEditItemId);
   }
 }
 
-export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
+function buildVisibleHintText(shown, total) {
+  if (total === 1) return 'Mostrando 1 obra';
+  if (shown >= total) return `Mostrando las ${total} obras`;
+  return `Mostrando ${shown} de ${total} obras`;
+}
+
+function appendNextFormatBatch() {
+  if (renderedCount >= currentDisplayedList.length) {
+    disconnectGridObserver();
+    const sentinel = document.getElementById('format-scroll-sentinel');
+    if (sentinel) sentinel.classList.add('hidden');
+    return;
+  }
+
+  const grid = document.getElementById('format-poster-grid');
+  if (!grid) return;
+
+  const nextSlice = currentDisplayedList.slice(renderedCount, renderedCount + PAGE_SIZE);
+  if (!nextSlice.length) return;
+
+  grid.insertAdjacentHTML(
+    'beforeend',
+    nextSlice.map((item) => renderLetterboxdCardHTML(item)).join('')
+  );
+  renderedCount += nextSlice.length;
+
+  const hint = document.getElementById('format-visible-hint');
+  if (hint) hint.textContent = buildVisibleHintText(renderedCount, currentDisplayedList.length);
+
+  const sentinel = document.getElementById('format-scroll-sentinel');
+  const btn = document.getElementById('format-load-more-btn');
+
+  if (renderedCount >= currentDisplayedList.length) {
+    if (sentinel) sentinel.classList.add('hidden');
+    disconnectGridObserver();
+  } else if (btn) {
+    btn.textContent = `Cargar más (${currentDisplayedList.length - renderedCount} restantes)`;
+  }
+}
+
+function setupProgressiveScrollObserver() {
+  disconnectGridObserver();
+  const sentinel = document.getElementById('format-scroll-sentinel');
+  if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+  gridObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        appendNextFormatBatch();
+      }
+    },
+    { root: null, rootMargin: '360px 0px', threshold: 0.01 }
+  );
+
+  gridObserver.observe(sentinel);
+}
+
+/* --------------------------------------------------------------------------
+ * 3. TARJETA LETTERBOXD UNIFICADA (10 ESTRELLAS + AÑO INLINE + TROFEO PODIO)
+ * -------------------------------------------------------------------------- */
+export function renderLetterboxdCardHTML(item) {
   const statusCfg = STATUS_MAP[item.status] || STATUS_MAP.backlog;
   const stars10Html = build10StarsHTML(item.rating);
   const hasNotes = Boolean(item.notes && item.notes.trim().length > 0);
@@ -392,37 +629,14 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
   const allExtrasDone = extras.length > 0 && doneExtras === extras.length;
   const charsCount = Array.isArray(item.characters) ? item.characters.length : 0;
 
-  const reorderAttrs = allowReorder
-    ? `draggable="true"
-       ondragstart="ShelfCatalog.onDragStart(event, '${item.id}')"
-       ondragover="ShelfCatalog.onDragOver(event)"
-       ondragleave="ShelfCatalog.onDragLeave(event)"
-       ondrop="ShelfCatalog.onDrop(event, '${item.id}')"
-       ondragend="ShelfCatalog.onDragEnd(event)"
-       ontouchstart="ShelfCatalog.onTouchStart(event, '${item.id}')"
-       ontouchmove="ShelfCatalog.onTouchMove(event)"
-       ontouchend="ShelfCatalog.onTouchEnd()"`
-    : '';
-
   return `
     <article class="lb-poster-item group"
              data-id="${item.id}"
-             ${reorderAttrs}
              onclick="ShelfCatalog.onCardClick('${item.id}')">
 
       <div class="poster-card cursor-pointer">
         <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" decoding="async" />
         <span title="${esc(statusCfg.label)}" class="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full ${statusCfg.dot} ring-2 ring-[#14181c] shadow"></span>
-
-        ${(allowReorder && uiState.reorderMode) ? `
-          <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent p-1.5 flex items-center justify-between gap-1" onclick="event.stopPropagation()">
-            <button type="button" onclick="ShelfCatalog.moveStep('${item.id}', -1)"
-                    class="flex-1 h-7 rounded-lg bg-lb-elevated hover:bg-lb-green hover:text-black text-white text-xs font-black border border-white/15 flex items-center justify-center transition-colors">◀</button>
-            <span class="text-[10px] font-extrabold text-white/90 px-0.5 mv-tabular">#${index + 1}</span>
-            <button type="button" onclick="ShelfCatalog.moveStep('${item.id}', 1)"
-                    class="flex-1 h-7 rounded-lg bg-lb-elevated hover:bg-lb-green hover:text-black text-white text-xs font-black border border-white/15 flex items-center justify-center transition-colors">▶</button>
-          </div>
-        ` : ''}
       </div>
 
       <div class="pt-1.5 px-0.5 flex flex-col gap-1 min-w-0">
@@ -485,34 +699,49 @@ export function renderLetterboxdCardHTML(item, index, allowReorder = true) {
   `;
 }
 
-async function reorderFormatItems(fromId, toId) {
-  if (!fromId || !toId || fromId === toId || !uiState.currentFormatId) return;
-  const ordered = getOrderedFormatItems(uiState.currentFormatId);
-  const fromIdx = ordered.findIndex((i) => i.id === fromId);
-  const toIdx = ordered.findIndex((i) => i.id === toId);
-  if (fromIdx < 0 || toIdx < 0) return;
-
-  const [moved] = ordered.splice(fromIdx, 1);
-  ordered.splice(toIdx, 0, moved);
-  ordered.forEach((it, idx) => { it.order = idx; });
-
-  await saveStateToDB();
-  renderCatalogView();
-  showToast('Orden guardado');
+function focusInlineYearInput(itemId) {
+  setTimeout(() => {
+    const inp = document.getElementById(`mv-inline-year-inp-${itemId}`);
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  }, 15);
 }
 
+function replaceSingleCardInDOM(itemId) {
+  const item = getWorkById(itemId);
+  if (!item) return false;
+  const nodes = document.querySelectorAll(`.lb-poster-item[data-id="${itemId}"]`);
+  if (!nodes.length) return false;
+  nodes.forEach((node) => {
+    node.outerHTML = renderLetterboxdCardHTML(item);
+  });
+  return true;
+}
+
+/* --------------------------------------------------------------------------
+ * 4. CONTROLADOR PÚBLICO DE ESTANTERÍA
+ * -------------------------------------------------------------------------- */
 export const ShelfCatalog = {
   openFormat: openFormatFolder,
   backHome: backToShelfHome,
 
+  // Búsqueda global desde Portada
   onGlobalSearch(val) {
     homeSearchQuery = val || '';
+    homeSearchLimit = PAGE_SIZE;
     updateGlobalSearchResults();
   },
   clearGlobalSearch() {
     homeSearchQuery = '';
+    homeSearchLimit = PAGE_SIZE;
     const inp = document.getElementById('home-global-search-input');
     if (inp) inp.value = '';
+    updateGlobalSearchResults();
+  },
+  loadMoreGlobalSearch() {
+    homeSearchLimit += PAGE_SIZE;
     updateGlobalSearchResults();
   },
 
@@ -520,57 +749,89 @@ export const ShelfCatalog = {
     openSearchModal(uiState.currentFormatId);
   },
 
+  // Búsqueda interna y Orden dentro de Categoría
+  onFormatSearch(val) {
+    formatSearchQuery = val || '';
+    const clearBtn = document.getElementById('format-internal-search-clear');
+    if (clearBtn) clearBtn.classList.toggle('hidden', !formatSearchQuery.trim());
+    if (!uiState.currentFormatId) return;
+    const { displayed } = computeFilteredFormatData(uiState.currentFormatId);
+    mountFormatResultsGrid(displayed, true);
+  },
+  clearFormatSearch() {
+    formatSearchQuery = '';
+    const inp = document.getElementById('format-internal-search');
+    if (inp) {
+      inp.value = '';
+      inp.focus();
+    }
+    const clearBtn = document.getElementById('format-internal-search-clear');
+    if (clearBtn) clearBtn.classList.add('hidden');
+    if (!uiState.currentFormatId) return;
+    const { displayed } = computeFilteredFormatData(uiState.currentFormatId);
+    mountFormatResultsGrid(displayed, true);
+  },
+  setSortBy(sortKey) {
+    formatSortBy = SORT_OPTIONS.some((o) => o.id === sortKey) ? sortKey : 'recent';
+    if (!uiState.currentFormatId) return;
+    const { displayed } = computeFilteredFormatData(uiState.currentFormatId);
+    mountFormatResultsGrid(displayed, true);
+  },
   setStatusFilter(statusKey) {
     uiState.formatStatusFilter = statusKey;
-    uiState.reorderMode = false;
+    renderedCount = 0;
     renderCatalogView();
   },
   setYearFilter(yearVal) {
     uiState.formatYearFilter = yearVal || 'all';
-    uiState.reorderMode = false;
+    renderedCount = 0;
     renderCatalogView();
   },
   resetFilters() {
     uiState.formatStatusFilter = 'all';
     uiState.formatYearFilter = 'all';
+    formatSearchQuery = '';
+    renderedCount = 0;
     renderCatalogView();
   },
   async toggleHideOrganized(checked) {
     appState.settings.hideOrganizedInFormatGrid = !!checked;
-    uiState.reorderMode = false;
+    renderedCount = 0;
     await saveStateToDB();
     renderCatalogView();
   },
-  toggleReorder() {
-    if (
-      uiState.formatStatusFilter !== 'all' ||
-      uiState.formatYearFilter !== 'all' ||
-      appState.settings.hideOrganizedInFormatGrid
-    ) {
-      showToast('Muestra todas las obras sin filtros para reordenar el formato.', 'info');
-      return;
-    }
-    uiState.reorderMode = !uiState.reorderMode;
-    renderCatalogView();
+  loadMoreFormatCards() {
+    appendNextFormatBatch();
   },
 
   onCardClick(itemId) {
-    if (isTouchDraggingCard) return;
     openDetailsModal(itemId);
   },
 
+  // Edición rápida de + Año sin saltar el scroll en listas largas
   startInlineYear(e, itemId) {
     e.stopPropagation();
     e.preventDefault();
+    const prevId = uiState.inlineYearEditItemId;
     uiState.inlineYearEditItemId = itemId;
-    if (uiState.currentFormatId) renderCatalogView();
-    else updateGlobalSearchResults();
+
+    if (prevId && prevId !== itemId) replaceSingleCardInDOM(prevId);
+    if (replaceSingleCardInDOM(itemId)) {
+      focusInlineYearInput(itemId);
+    } else if (uiState.currentFormatId) {
+      renderCatalogView();
+    } else {
+      updateGlobalSearchResults();
+    }
   },
   cancelInlineYear(e) {
     if (e) { e.stopPropagation(); e.preventDefault(); }
+    const prevId = uiState.inlineYearEditItemId;
     uiState.inlineYearEditItemId = null;
-    if (uiState.currentFormatId) renderCatalogView();
-    else updateGlobalSearchResults();
+    if (!prevId || !replaceSingleCardInDOM(prevId)) {
+      if (uiState.currentFormatId) renderCatalogView();
+      else updateGlobalSearchResults();
+    }
   },
   async saveInlineYear(e, itemId) {
     if (e) { e.stopPropagation(); e.preventDefault(); }
@@ -581,6 +842,7 @@ export const ShelfCatalog = {
       showToast('Escribe un año válido de 4 dígitos (ej: 2026) o déjalo vacío.', 'info');
       return;
     }
+
     const item = getWorkById(itemId);
     if (item) {
       item.gotyYear = valid;
@@ -588,94 +850,31 @@ export const ShelfCatalog = {
       showToast(valid ? `"${item.title}" asignada al año ${valid}` : 'Año quitado de la obra', valid ? 'success' : 'info');
     }
     uiState.inlineYearEditItemId = null;
-    if (uiState.currentFormatId) renderCatalogView();
-    else updateGlobalSearchResults();
-  },
 
-  async moveStep(itemId, delta) {
-    if (!uiState.currentFormatId) return;
-    const ordered = getOrderedFormatItems(uiState.currentFormatId);
-    const idx = ordered.findIndex((i) => i.id === itemId);
-    const targetIdx = idx + delta;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= ordered.length) return;
-    const [moved] = ordered.splice(idx, 1);
-    ordered.splice(targetIdx, 0, moved);
-    ordered.forEach((it, i) => { it.order = i; });
-    await saveStateToDB();
-    renderCatalogView();
-  },
-  onDragStart(e, itemId) {
-    dragCardId = itemId;
-    e.dataTransfer.effectAllowed = 'move';
-    const el = e.currentTarget;
-    setTimeout(() => el?.classList.add('dragging-source'), 0);
-  },
-  onDragOver(e) {
-    e.preventDefault();
-    if (e.currentTarget.dataset.id !== dragCardId) {
-      e.currentTarget.classList.add('drag-target-hover');
-    }
-  },
-  onDragLeave(e) {
-    e.currentTarget.classList.remove('drag-target-hover');
-  },
-  async onDrop(e, targetId) {
-    e.preventDefault();
-    e.currentTarget.classList.remove('drag-target-hover');
-    if (dragCardId && dragCardId !== targetId) {
-      await reorderFormatItems(dragCardId, targetId);
-    }
-  },
-  onDragEnd(e) {
-    e.currentTarget.classList.remove('dragging-source');
-    document.querySelectorAll('.drag-target-hover').forEach((el) => el.classList.remove('drag-target-hover'));
-    dragCardId = null;
-  },
-  onTouchStart(e, itemId) {
-    if (e.touches.length !== 1) return;
-    const card = e.currentTarget;
-    touchStartPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-    isTouchDraggingCard = false;
+    if (uiState.currentFormatId) {
+      const needsFullListRecalc =
+        uiState.formatYearFilter !== 'all' ||
+        formatSortBy === 'year_desc' ||
+        formatSortBy === 'year_asc';
 
-    touchPressTimer = setTimeout(() => {
-      isTouchDraggingCard = true;
-      dragCardId = itemId;
-      card.classList.add('touch-lifted');
-      if (navigator.vibrate) navigator.vibrate(25);
-      showToast('Tarjeta levantada: suéltala sobre otra para moverla', 'info');
-    }, 250);
-  },
-  onTouchMove(e) {
-    const t = e.touches[0];
-    if (!isTouchDraggingCard) {
-      if (Math.abs(t.clientX - touchStartPos.x) > 10 || Math.abs(t.clientY - touchStartPos.y) > 10) {
-        clearTimeout(touchPressTimer);
+      if (needsFullListRecalc) {
+        renderCatalogView();
+      } else {
+        replaceSingleCardInDOM(itemId);
+        // Actualizar opciones del selector de años sin mover el scroll
+        const yearSel = document.getElementById('format-year-select');
+        if (yearSel) {
+          const { sortedYears, hasNoYear } = computeFilteredFormatData(uiState.currentFormatId);
+          yearSel.innerHTML = `
+            <option value="all" ${uiState.formatYearFilter === 'all' ? 'selected' : ''}>📅 Todos los años</option>
+            ${sortedYears.map((y) => `<option value="${y}" ${uiState.formatYearFilter === y ? 'selected' : ''}>Año ${y}</option>`).join('')}
+            ${hasNoYear ? `<option value="__none__" ${uiState.formatYearFilter === '__none__' ? 'selected' : ''}>Sin año asignado</option>` : ''}
+          `;
+        }
       }
-      return;
+    } else {
+      replaceSingleCardInDOM(itemId) || updateGlobalSearchResults();
     }
-    e.preventDefault();
-    const el = document.elementFromPoint(t.clientX, t.clientY);
-    const targetCard = el ? el.closest('.lb-poster-item') : null;
-    document.querySelectorAll('.drag-target-hover').forEach((c) => c.classList.remove('drag-target-hover'));
-    if (targetCard && targetCard.dataset.id && targetCard.dataset.id !== dragCardId) {
-      targetCard.classList.add('drag-target-hover');
-    }
-  },
-  async onTouchEnd() {
-    clearTimeout(touchPressTimer);
-    if (!isTouchDraggingCard) return;
-    const hoverCard = document.querySelector('.drag-target-hover');
-    const targetId = hoverCard ? hoverCard.dataset.id : null;
-    document.querySelectorAll('.touch-lifted, .drag-target-hover').forEach((c) => {
-      c.classList.remove('touch-lifted', 'drag-target-hover');
-    });
-    if (dragCardId && targetId && dragCardId !== targetId) {
-      await reorderFormatItems(dragCardId, targetId);
-    }
-    setTimeout(() => {
-      isTouchDraggingCard = false;
-      dragCardId = null;
-    }, 80);
   }
 };
 
