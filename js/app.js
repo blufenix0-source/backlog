@@ -23,8 +23,9 @@ import {
 import { renderTierListsView, closeTierSubModals } from './tierlists/tierlists-v2.js';
 import { renderGotyView, closeGotyModals } from './awards/goty-release.js';
 import { renderConsumedView, closeConsumedModals } from './awards/consumed-year.js';
+import { renderGoatsView, closeGoatsModals } from './awards/goats-alltime.js';
 
-const TABS = ['catalog', 'franchises', 'tierlists', 'goty', 'consumed'];
+const TABS = ['catalog', 'franchises', 'tierlists', 'goty', 'consumed', 'goats'];
 
 function updateNavHighlight(activeTab) {
   TABS.forEach((t) => {
@@ -42,6 +43,7 @@ export function renderActiveTab() {
   else if (tab === 'tierlists') renderTierListsView();
   else if (tab === 'goty') renderGotyView();
   else if (tab === 'consumed') renderConsumedView();
+  else if (tab === 'goats') renderGoatsView();
 }
 
 export function switchTab(tab, resetSubViews = false) {
@@ -83,7 +85,6 @@ export const App = {
 
 window.App = App;
 
-// Gestión centralizada de teclado (Escape por capas + flechas en Lightbox)
 document.addEventListener('keydown', (e) => {
   const isVisible = (id) => {
     const el = document.getElementById(id);
@@ -108,6 +109,7 @@ document.addEventListener('keydown', (e) => {
     closeTierSubModals();
     closeGotyModals();
     closeConsumedModals();
+    closeGoatsModals();
     renderActiveTab();
   } else if (isVisible('modal-details')) {
     closeDetailsModal();
