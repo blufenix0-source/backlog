@@ -7,7 +7,9 @@ import {
   LANGUAGE_PRESETS,
   EXTRA_TIER_ROWS,
   UNIT_PRESETS,
-  REPLAY_PRESET_LABELS
+  REPLAY_PRESET_LABELS,
+  VAULT_KINDS,
+  VAULT_LINK_RELATIONS
 } from '../core/config.js';
 import {
   appState,
@@ -19,7 +21,17 @@ import {
   getDefaultUnitForFormat,
   formatDurationHM,
   formatClockHMS,
-  syncFranchiseMirrors
+  syncFranchiseMirrors,
+  ensureVaultStore,
+  getVaultEntityById,
+  getVaultKindMeta,
+  getDefinitiveVersion,
+  getEffectiveWorkIdsForEntity,
+  syncEntityWorkUnion,
+  getVaultEntitiesForWork,
+  resolveEntityVisual,
+  makeEmptyCombatStats,
+  makeEmptyQualityStats
 } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
 import {
@@ -44,15 +56,22 @@ import { openSearchModal } from './cover-search.js';
 
 const modalState = {
   itemId: null,
-  activeTab: 'info',        // 'info' | 'extras' | 'sessions' | 'replays' | 'characters'
+  activeTab: 'info',          // 'info' | 'extras' | 'sessions' | 'replays' | 'vault'
   draftRating: 0,
-  extrasViewMode: 'list',   // 'list' | 'tier'
+  extrasViewMode: 'list',     // 'list' | 'tier'
   selectedTierExtraId: null,
   expandedExtraId: null,
   expandedRunId: null,
   draggedExtraId: null,
   manualSessionBoxOpen: false,
-  activeCharId: null,
+
+  // Estado de la pestaña La Bóveda dentro de la obra
+  vaultKindFilter: 'all',
+  vaultSelectedEntityId: null,
+  vaultNewKind: 'character',
+  vaultLinkExistingOpen: false,
+  vaultLinkQuery: '',
+
   lightbox: null
 };
 
@@ -65,14 +84,21 @@ export function openDetailsModal(itemId, initialTab = 'info') {
   if (!Array.isArray(item.playthroughs)) item.playthroughs = [];
   if (!Array.isArray(item.characters)) item.characters = [];
 
+  const normalizedTab = initialTab === 'characters' ? 'vault' : (initialTab || 'info');
+
   modalState.itemId = item.id;
-  modalState.activeTab = initialTab || 'info';
+  modalState.activeTab = normalizedTab;
   modalState.draftRating = Math.max(0, Math.min(10, Math.round(Number(item.rating || 0) * 10) / 10));
   modalState.expandedExtraId = null;
   modalState.expandedRunId = null;
   modalState.selectedTierExtraId = null;
   modalState.manualSessionBoxOpen = false;
-  modalState.activeCharId = item.characters[0]?.id || null;
+
+  modalState.vaultKindFilter = 'all';
+  modalState.vaultLinkExistingOpen = false;
+  modalState.vaultLinkQuery = '';
+  const workEntities = getVaultEntitiesForWork(item.id);
+  modalState.vaultSelectedEntityId = workEntities[0]?.id || null;
 
   renderWorkModal();
 }
@@ -101,6 +127,7 @@ function renderWorkModal() {
   const totalMins = getWorkTotalMinutes(item);
   const activeTimer = getActiveTimerForWork(item.id);
   const runsCount = (item.playthroughs || []).length;
+  const vaultEntitiesCount = getVaultEntitiesForWork(item.id).length;
 
   host.innerHTML = `
     <div class="mv-ui-modal-card">
@@ -146,21 +173,21 @@ function renderWorkModal() {
           <span>Rejugadas</span>
           <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white/10 text-white mv-tabular">${runsCount}</span>
         </button>
-        <button type="button" onclick="ShelfWorkModal.selectTab('characters')"
-                class="mv-modal-tab-btn ${modalState.activeTab === 'characters' ? 'is-active border-b-[#feca57]' : ''}">
-          <i class="fa-solid fa-users text-[#feca57]"></i>
-          <span>Personajes</span>
-          <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white/10 text-white mv-tabular">${item.characters.length}</span>
+        <button type="button" onclick="ShelfWorkModal.selectTab('vault')"
+                class="mv-modal-tab-btn ${modalState.activeTab === 'vault' ? 'is-active border-b-[#feca57]' : ''}">
+          <i class="fa-solid fa-vault text-[#feca57]"></i>
+          <span>La Bóveda</span>
+          <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white/10 text-white mv-tabular">${vaultEntitiesCount}</span>
         </button>
       </div>
 
       <!-- Contenido -->
       <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
-        ${modalState.activeTab === 'info'       ? renderInfoTabHTML(item)       : ''}
-        ${modalState.activeTab === 'extras'     ? renderExtrasTabHTML(item)     : ''}
-        ${modalState.activeTab === 'sessions'   ? renderSessionsTabHTML(item)   : ''}
-        ${modalState.activeTab === 'replays'    ? renderReplaysTabHTML(item)    : ''}
-        ${modalState.activeTab === 'characters' ? renderCharactersTabHTML(item) : ''}
+        ${modalState.activeTab === 'info'     ? renderInfoTabHTML(item)     : ''}
+        ${modalState.activeTab === 'extras'   ? renderExtrasTabHTML(item)   : ''}
+        ${modalState.activeTab === 'sessions' ? renderSessionsTabHTML(item) : ''}
+        ${modalState.activeTab === 'replays'  ? renderReplaysTabHTML(item)  : ''}
+        ${modalState.activeTab === 'vault'    ? renderWorkVaultTabHTML(item) : ''}
       </div>
 
       <!-- Pie -->
@@ -176,7 +203,7 @@ function renderWorkModal() {
           </div>
         ` : `
           <span class="text-[11px] text-[#8c9baa] inline-flex items-center gap-1.5">
-            <i class="fa-solid fa-bolt text-[#00e054]"></i><span>Cambios guardados automáticamente offline</span>
+            <i class="fa-solid fa-bolt text-[#00e054]"></i><span>Cambios sincronizados automáticamente offline</span>
           </span>
           <button type="button" onclick="ShelfWorkModal.close()" class="px-4 py-2 rounded-xl bg-lb-elevated hover:bg-lb-border text-white text-xs font-bold">Cerrar</button>
         `}
@@ -824,7 +851,6 @@ function renderSessionsTabHTML(item) {
 
   return `
     <div class="space-y-4">
-      <!-- Panel del Cronómetro en Vivo -->
       <div class="p-4 rounded-2xl bg-gradient-to-r from-[#141920] via-[#19212b] to-[#141920] border ${
         activeTimer ? (activeTimer.isRunning ? 'border-[#00e054]/50' : 'border-amber-400/50') : 'border-white/10'
       } flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -887,7 +913,6 @@ function renderSessionsTabHTML(item) {
         </div>
       </div>
 
-      <!-- Estadísticas Acumuladas + Horas Previas -->
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <div class="p-3 rounded-xl bg-[#14181c] border border-white/[0.07]">
           <span class="block text-[10px] font-bold uppercase text-[#8c9baa]">Tiempo Total</span>
@@ -926,7 +951,6 @@ function renderSessionsTabHTML(item) {
         </div>
       ` : ''}
 
-      <!-- Historial de Sesiones -->
       <div class="bg-[#14181c] rounded-xl border border-white/[0.07] p-3.5 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h4 class="text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5">
@@ -1030,7 +1054,6 @@ function renderReplaysTabHTML(item) {
 
   return `
     <div class="space-y-3.5">
-      <!-- Barra Superior de Rejugadas -->
       <div class="p-3.5 rounded-2xl bg-[#14181f] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
         <div class="min-w-0">
           <h3 class="text-xs sm:text-sm font-black text-white flex items-center gap-2">
@@ -1088,7 +1111,6 @@ function renderReplaysTabHTML(item) {
               <div class="rounded-xl bg-[#14181c] border ${
                 isTimingThisRun ? 'border-[#00e054]/60' : isOpen ? 'border-[#c084fc]/55' : 'border-white/[0.08]'
               } overflow-hidden transition-colors">
-                <!-- Fila Resumen de la Pasada -->
                 <div class="p-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
                   <div onclick="ShelfWorkModal.toggleExpandRun('${run.id}')" class="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
                     <span class="px-2 py-1 rounded-lg bg-[#0d1116] border border-white/10 text-xs font-black text-[#c084fc] mv-tabular flex-shrink-0">
@@ -1129,7 +1151,6 @@ function renderReplaysTabHTML(item) {
                     </div>
                   </div>
 
-                  <!-- Botones de Acción Rápida -->
                   <div class="flex items-center gap-1 flex-shrink-0 ml-auto">
                     ${isTimingThisRun ? `
                       <span class="px-2 py-1 rounded-lg bg-[#00e054]/15 border border-[#00e054]/40 text-[#00e054] text-[10px] font-black">
@@ -1153,7 +1174,6 @@ function renderReplaysTabHTML(item) {
                   </div>
                 </div>
 
-                <!-- Editor Desplegable de la Pasada -->
                 ${isOpen ? `
                   <div class="p-3.5 border-t border-white/[0.07] bg-[#0f1318] space-y-3">
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1263,111 +1283,317 @@ function renderReplaysTabHTML(item) {
 }
 
 /* --------------------------------------------------------------------------
- * PESTAÑA 5: PERSONAJES Y GALERÍAS
+ * PESTAÑA 5: LA BÓVEDA ANCLADA A ESTA OBRA (SINCRONIZACIÓN BIDIRECCIONAL)
  * -------------------------------------------------------------------------- */
-function renderCharactersTabHTML(item) {
-  const chars = item.characters || [];
-  const activeChar = chars.find((c) => c.id === modalState.activeCharId) || chars[0] || null;
-  if (activeChar) modalState.activeCharId = activeChar.id;
+function renderWorkVaultTabHTML(item) {
+  const store = ensureVaultStore();
+  const workEntities = getVaultEntitiesForWork(item.id);
+
+  const kindCounts = { all: workEntities.length };
+  VAULT_KINDS.forEach((k) => { kindCounts[k.id] = 0; });
+  workEntities.forEach((e) => {
+    if (kindCounts[e.kind] !== undefined) kindCounts[e.kind]++;
+  });
+
+  const filtered = modalState.vaultKindFilter === 'all'
+    ? workEntities
+    : workEntities.filter((e) => e.kind === modalState.vaultKindFilter);
+
+  const activeEntity = filtered.find((e) => e.id === modalState.vaultSelectedEntityId)
+    || workEntities.find((e) => e.id === modalState.vaultSelectedEntityId)
+    || filtered[0]
+    || null;
+  if (activeEntity) modalState.vaultSelectedEntityId = activeEntity.id;
+
+  // Usuarios/Portadores potenciales en esta obra para vincular rápido al crear arma/habilidad/mecha
+  const workBearers = workEntities.filter((e) => ['character', 'bestiary', 'mecha'].includes(e.kind));
+  const workSystems = store.entities.filter((e) => e.kind === 'system');
+
+  // Candidatos externos para el panel "Traer existente de La Bóveda"
+  const anchoredIdSet = new Set(workEntities.map((e) => e.id));
+  const lq = modalState.vaultLinkQuery.trim().toLowerCase();
+  const externalCandidates = modalState.vaultLinkExistingOpen
+    ? store.entities
+        .filter((e) => !anchoredIdSet.has(e.id))
+        .filter((e) => !lq || `${e.name} ${e.alias || ''}`.toLowerCase().includes(lq))
+        .slice(0, 24)
+    : [];
 
   return `
     <div class="space-y-3.5">
-      <div class="flex flex-wrap items-center gap-2">
-        <input id="mv-new-char-name" type="text" placeholder="Nombre del personaje favorito..."
-               onkeydown="if(event.key==='Enter'){ event.preventDefault(); ShelfWorkModal.addChar(); }"
-               class="flex-1 min-w-[150px] h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#feca57]" />
-        <input id="mv-new-char-role" type="text" placeholder="Rol / nota corta (opcional)"
-               onkeydown="if(event.key==='Enter'){ event.preventDefault(); ShelfWorkModal.addChar(); }"
-               class="w-40 sm:w-52 h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none" />
-        <button type="button" onclick="ShelfWorkModal.addChar()"
-                class="h-9 px-3.5 rounded-xl bg-[#feca57] hover:brightness-105 text-black font-extrabold text-xs flex items-center gap-1.5">
-          <i class="fa-solid fa-user-plus"></i><span>Añadir</span>
-        </button>
+      <!-- Alta Rápida Anclada Automáticamente a esta Obra -->
+      <div class="bg-[#14181f] border border-white/[0.08] rounded-2xl p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#feca57] flex items-center gap-1.5">
+            <i class="fa-solid fa-anchor text-[#00e054]"></i>
+            <span>Crear en La Bóveda (Hereda "${esc(item.title)}" automáticamente)</span>
+          </span>
+
+          <button type="button" onclick="ShelfWorkModal.toggleVaultLinkExisting()"
+                  class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors flex items-center gap-1.5 ${
+                    modalState.vaultLinkExistingOpen
+                      ? 'bg-[#40bcf4] text-black border-[#40bcf4]'
+                      : 'bg-white/[0.05] hover:bg-white/[0.12] text-[#dce4ec] border-white/10'
+                  }">
+            <i class="fa-solid fa-link text-[10px]"></i>
+            <span>${modalState.vaultLinkExistingOpen ? 'Cerrar buscador' : 'Traer existente de Bóveda'}</span>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <div class="sm:col-span-3">
+            <select id="mv-wv-new-kind"
+                    onchange="ShelfWorkModal.onChangeNewVaultKind(this.value)"
+                    class="w-full h-9 px-2.5 rounded-xl bg-[#0e1217] border border-white/10 text-white text-xs font-extrabold focus:outline-none focus:border-[#feca57]">
+              ${VAULT_KINDS.map((k) => `<option value="${k.id}" ${modalState.vaultNewKind === k.id ? 'selected' : ''}>${esc(k.singular)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="sm:col-span-4">
+            <input id="mv-wv-new-name" type="text"
+                   placeholder="Nombre (ej: Personaje, Arma, Habilidad...)"
+                   onkeydown="if(event.key==='Enter'){ event.preventDefault(); ShelfWorkModal.quickCreateVaultEntity(); }"
+                   class="w-full h-9 px-3 rounded-xl bg-[#0e1217] border border-white/10 text-white text-xs font-bold placeholder:text-[#6e7d8c] focus:outline-none focus:border-[#00e054]" />
+          </div>
+
+          <div class="sm:col-span-3">
+            ${(workBearers.length > 0 && modalState.vaultNewKind !== 'system') ? `
+              <select id="mv-wv-new-bearer"
+                      class="w-full h-9 px-2.5 rounded-xl bg-[#0e1217] border border-white/10 text-[#7dd3fc] text-xs font-semibold focus:outline-none">
+                <option value="">Usuario / Portador (Opc.)</option>
+                ${workBearers.map((b) => `<option value="${b.id}">↳ ${esc(b.name)}</option>`).join('')}
+              </select>
+            ` : `
+              <input id="mv-wv-new-alias" type="text"
+                     placeholder="Rol o alias (opc.)"
+                     onkeydown="if(event.key==='Enter'){ event.preventDefault(); ShelfWorkModal.quickCreateVaultEntity(); }"
+                     class="w-full h-9 px-3 rounded-xl bg-[#0e1217] border border-white/10 text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none" />
+            `}
+          </div>
+
+          <div class="sm:col-span-2">
+            <button type="button" onclick="ShelfWorkModal.quickCreateVaultEntity()"
+                    class="w-full h-9 px-3 rounded-xl bg-[#feca57] hover:brightness-105 text-black font-extrabold text-xs flex items-center justify-center gap-1.5 shadow">
+              <i class="fa-solid fa-plus"></i><span>Añadir</span>
+            </button>
+          </div>
+        </div>
+
+        ${(modalState.vaultNewKind === 'ability' && workSystems.length > 0) ? `
+          <div class="flex items-center gap-2 pt-0.5">
+            <span class="text-[10.5px] font-bold text-[#c084fc]">Sistema padre (opc.):</span>
+            <select id="mv-wv-new-system"
+                    class="h-7 px-2.5 rounded-lg bg-[#0e1217] border border-white/10 text-white text-[11px] font-semibold focus:outline-none">
+              <option value="">Independiente</option>
+              ${workSystems.map((s) => `<option value="${s.id}">⚛ ${esc(s.name)}</option>`).join('')}
+            </select>
+          </div>
+        ` : ''}
       </div>
 
-      ${chars.length === 0 ? `
+      <!-- Panel Desplegable: Traer Ficha Existente de Otra Obra / Saga -->
+      ${modalState.vaultLinkExistingOpen ? `
+        <div class="bg-[#11161d] border border-[#40bcf4]/40 rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-extrabold text-[#7dd3fc]">Anclar entrada existente de La Bóveda a "${esc(item.title)}"</span>
+          </div>
+          <input id="mv-wv-link-q" type="text" value="${esc(modalState.vaultLinkQuery)}"
+                 oninput="ShelfWorkModal.setVaultLinkQuery(this.value)"
+                 placeholder="Buscar personaje, arma, sistema o habilidad de otras entregas..."
+                 class="w-full h-8 px-3 rounded-xl bg-[#0b0e13] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
+
+          ${externalCandidates.length === 0 ? `
+            <p class="text-xs text-[#7c8a99] py-2">No hay otras entradas fuera de esta obra que coincidan.</p>
+          ` : `
+            <div class="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+              ${externalCandidates.map((cand) => {
+                const km = getVaultKindMeta(cand.kind);
+                return `
+                  <div class="p-2 rounded-xl bg-[#161c24] border border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="px-1.5 py-0.5 rounded bg-black/45 text-[9.5px] font-black uppercase" style="color:${km.color}">${esc(km.short)}</span>
+                      <span class="text-xs font-bold text-white truncate">${esc(cand.name)}</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                      <button type="button" onclick="ShelfWorkModal.anchorExistingVaultEntity('${cand.id}', 'same')"
+                              class="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-[#00e054] text-white hover:text-black text-[10.5px] font-extrabold transition-colors">
+                        + Misma versión
+                      </button>
+                      <button type="button" onclick="ShelfWorkModal.anchorExistingVaultEntity('${cand.id}', 'new_ver')"
+                              class="px-2.5 py-1 rounded-lg bg-[#40bcf4]/20 hover:bg-[#40bcf4] text-[#7dd3fc] hover:text-black text-[10.5px] font-extrabold transition-colors">
+                        + Nueva versión aquí
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      ` : ''}
+
+      <!-- Filtro por los 6 Pilares dentro de la Obra -->
+      ${workEntities.length > 0 ? `
+        <div class="flex items-center gap-1.5 overflow-x-auto mv-no-scrollbar pb-0.5">
+          <button type="button" onclick="ShelfWorkModal.setVaultKindFilter('all')"
+                  class="flex-shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border ${
+                    modalState.vaultKindFilter === 'all'
+                      ? 'bg-[#262f3a] text-white border-white/25'
+                      : 'bg-[#14181c] text-[#8c9baa] hover:text-white border-white/[0.06]'
+                  }">
+            Todos (${kindCounts.all})
+          </button>
+          ${VAULT_KINDS.map((k) => {
+            if (!kindCounts[k.id]) return '';
+            const isAct = modalState.vaultKindFilter === k.id;
+            return `
+              <button type="button" onclick="ShelfWorkModal.setVaultKindFilter('${k.id}')"
+                      class="flex-shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border flex items-center gap-1.5 ${
+                        isAct
+                          ? 'bg-[#262f3a] text-white border-white/25'
+                          : 'bg-[#14181c] text-[#8c9baa] hover:text-white border-white/[0.06]'
+                      }">
+                <i class="fa-solid ${k.icon} text-[10px]" style="color:${k.color}"></i>
+                <span>${esc(k.name)}</span>
+                <span class="text-[10px] opacity-80 mv-tabular">${kindCounts[k.id]}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
+      ${filtered.length === 0 ? `
         <div class="text-center py-8 px-3 rounded-xl bg-[#14181c]/70 border border-dashed border-white/10 text-xs text-[#8c9baa]">
-          Aún no hay personajes favoritos registrados en esta obra. Añade uno arriba para guardar su galería de imágenes offline.
+          Aún no hay entradas de La Bóveda registradas en <strong>${esc(item.title)}</strong>. Añade personajes, criaturas, mechas, armas, sistemas o habilidades arriba.
         </div>
       ` : `
+        <!-- Cuadrícula de Entradas de esta Obra -->
         <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
-          ${chars.map((ch) => {
-            const photos = Array.isArray(ch.photos) ? ch.photos : [];
-            const avIdx = (ch.avatarIdx >= 0 && ch.avatarIdx < photos.length) ? ch.avatarIdx : 0;
-            const avatar = photos[avIdx] || photos[0] || '';
-            const isSel = activeChar && ch.id === activeChar.id;
+          ${filtered.map((ent) => {
+            const km = getVaultKindMeta(ent.kind);
+            const workVer = (ent.versions || []).find((v) => (v.workIds || []).includes(item.id)) || getDefinitiveVersion(ent);
+            const vis = resolveEntityVisual(ent, { versionId: workVer?.id || null });
+            const isSel = activeEntity && ent.id === activeEntity.id;
+            const linksCnt = store.links.filter((l) => l.sourceId === ent.id || l.targetId === ent.id).length;
 
             return `
-              <div onclick="ShelfWorkModal.selectChar('${ch.id}')"
+              <div onclick="ShelfWorkModal.selectWorkVaultEntity('${ent.id}')"
                    class="bg-[#14181c] border ${isSel ? 'border-[#feca57] ring-2 ring-[#feca57]/25' : 'border-white/[0.08] hover:border-white/25'} rounded-xl overflow-hidden cursor-pointer flex flex-col transition-all group">
                 <div class="relative aspect-[4/5] bg-[#0f1318] overflow-hidden flex items-center justify-center">
-                  ${avatar
-                    ? `<img src="${avatar}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />`
-                    : `<i class="fa-solid fa-user text-2xl text-[#3b4654]"></i>`}
-                  <div class="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/85 to-transparent pointer-events-none"></div>
-                  <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/75 text-[#dce4ec] border border-white/10 text-[8px] font-extrabold">
-                    <i class="fa-regular fa-images text-[7.5px] mr-0.5"></i>${photos.length}
+                  ${vis.coverData
+                    ? `<img src="${vis.coverData}" class="w-full h-full object-cover ${vis.inherited ? 'opacity-80' : ''} group-hover:scale-105 transition-transform duration-300" />`
+                    : `<i class="fa-solid ${km.icon} text-2xl opacity-40" style="color:${km.color}"></i>`}
+                  <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[8.5px] font-black uppercase" style="color:${km.color}">
+                    ${esc(km.short)}
                   </span>
+                  ${linksCnt > 0 ? `
+                    <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-black/80 text-[#7dd3fc] border border-white/10 text-[8px] font-extrabold">
+                      <i class="fa-solid fa-link text-[7px] mr-0.5"></i>${linksCnt}
+                    </span>
+                  ` : ''}
                 </div>
                 <div class="p-2">
-                  <div class="text-[11px] font-extrabold text-white truncate leading-tight">${esc(ch.name)}</div>
-                  <div class="text-[9.5px] text-[#8c9baa] truncate mt-0.5">${esc(ch.role || `${photos.length} fotos`)}</div>
+                  <div class="text-[11px] font-extrabold text-white truncate leading-tight">${esc(ent.name)}</div>
+                  <div class="text-[9.5px] text-[#8c9baa] truncate mt-0.5">
+                    ${esc(ent.versions.length > 1 && workVer ? `Ver: ${workVer.name}` : (ent.alias || km.singular))}
+                  </div>
                 </div>
               </div>
             `;
           }).join('')}
         </div>
 
-        ${activeChar ? renderActiveCharGalleryHTML(activeChar) : ''}
+        ${activeEntity ? renderSelectedWorkVaultEntityDetailHTML(item, activeEntity, store) : ''}
       `}
     </div>
   `;
 }
 
-function renderActiveCharGalleryHTML(charObj) {
-  const photos = Array.isArray(charObj.photos) ? charObj.photos : [];
-  const avIdx = (charObj.avatarIdx >= 0 && charObj.avatarIdx < photos.length) ? charObj.avatarIdx : 0;
+function renderSelectedWorkVaultEntityDetailHTML(item, ent, store) {
+  const km = getVaultKindMeta(ent.kind);
+  const workVer = (ent.versions || []).find((v) => (v.workIds || []).includes(item.id)) || getDefinitiveVersion(ent);
+  const photos = Array.isArray(workVer?.photos) ? workVer.photos : [];
+  const avIdx = (workVer && workVer.avatarIdx >= 0 && workVer.avatarIdx < photos.length) ? workVer.avatarIdx : 0;
+  const vis = resolveEntityVisual(ent, { versionId: workVer?.id || null });
+
+  const relatedLinks = store.links.filter((l) => l.sourceId === ent.id || l.targetId === ent.id);
+  const allAnchoredWorks = getEffectiveWorkIdsForEntity(ent);
+  const canJustUnlink = allAnchoredWorks.length > 1 || (ent.franchiseIds || []).length > 0;
 
   return `
-    <div class="bg-[#14181c] border border-white/[0.08] rounded-xl p-3.5 space-y-3">
+    <div class="bg-[#14181c] border border-white/[0.09] rounded-2xl p-3.5 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.06]">
         <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-10 h-10 rounded-xl overflow-hidden bg-[#1f252c] border border-white/15 flex items-center justify-center flex-shrink-0">
-            ${photos[avIdx] ? `<img src="${photos[avIdx]}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-[#6e7d8c]"></i>`}
+          <div class="w-11 h-14 rounded-xl overflow-hidden bg-[#1f252c] border border-white/15 flex items-center justify-center flex-shrink-0">
+            ${vis.coverData
+              ? `<img src="${vis.coverData}" class="w-full h-full object-cover" />`
+              : `<i class="fa-solid ${km.icon}" style="color:${km.color}"></i>`}
           </div>
           <div class="min-w-0">
-            <h4 class="text-sm font-extrabold text-white truncate">${esc(charObj.name)}</h4>
-            ${charObj.role ? `<p class="text-[11px] text-[#9ab] truncate">${esc(charObj.role)}</p>` : ''}
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="text-[9.5px] font-black uppercase px-1.5 py-0.5 rounded bg-black/50" style="color:${km.color}">${esc(km.singular)}</span>
+              ${workVer ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/[0.06] text-[#cbd5e1]">Versión: ${esc(workVer.name)}</span>` : ''}
+            </div>
+            <h4 class="text-sm font-extrabold text-white truncate mt-0.5">${esc(ent.name)}</h4>
           </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
-          <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] hover:opacity-95 text-black font-extrabold text-[11px] flex items-center gap-1.5">
-            <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir fotos</span>
-            <input type="file" accept="image/*" multiple onchange="ShelfWorkModal.uploadCharPhotos(event, '${charObj.id}')" class="hidden" />
-          </label>
-          <button type="button" onclick="ShelfWorkModal.deleteChar('${charObj.id}')" title="Eliminar personaje"
+          <button type="button" onclick="ShelfWorkModal.openFullVaultProfile('${ent.id}')"
+                  class="h-8 px-3 rounded-lg bg-[#feca57] hover:brightness-105 text-black font-extrabold text-[11px] flex items-center gap-1.5 shadow">
+            <i class="fa-solid fa-up-right-from-square text-[10px]"></i><span>Perfil Maestro</span>
+          </button>
+
+          ${workVer ? `
+            <label class="cursor-pointer h-8 px-3 rounded-lg bg-[#40bcf4] hover:opacity-95 text-black font-extrabold text-[11px] flex items-center gap-1.5">
+              <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir fotos</span>
+              <input type="file" accept="image/*" multiple onchange="ShelfWorkModal.uploadVaultEntityPhotos(event, '${ent.id}', '${workVer.id}')" class="hidden" />
+            </label>
+          ` : ''}
+
+          <button type="button" onclick="ShelfWorkModal.unlinkOrDeleteVaultEntity('${ent.id}')"
+                  title="${canJustUnlink ? 'Desvincular de esta obra' : 'Eliminar de La Bóveda'}"
                   class="h-8 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs border border-red-500/25">
-            <i class="fa-solid fa-trash-can"></i>
+            <i class="fa-solid ${canJustUnlink ? 'fa-link-slash' : 'fa-trash-can'}"></i>
           </button>
         </div>
       </div>
 
+      ${relatedLinks.length > 0 ? `
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[10px] font-bold uppercase text-[#8c9baa] mr-1">Vínculos:</span>
+          ${relatedLinks.map((lk) => {
+            const otherId = lk.sourceId === ent.id ? lk.targetId : lk.sourceId;
+            const other = getVaultEntityById(otherId);
+            if (!other) return '';
+            const okm = getVaultKindMeta(other.kind);
+            return `
+              <button type="button" onclick="ShelfWorkModal.openFullVaultProfile('${other.id}')"
+                      class="px-2 py-0.5 rounded-lg bg-[#1b222c] hover:bg-[#252f3d] border border-white/10 text-[10.5px] font-bold text-white flex items-center gap-1.5">
+                <i class="fa-solid ${okm.icon} text-[9px]" style="color:${okm.color}"></i>
+                <span>${esc(other.name)}</span>
+                <span class="text-[9.5px] text-[#8c9baa]">(${esc(lk.relation)})</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
       ${photos.length === 0 ? `
-        <div class="py-6 text-center text-xs text-[#7c8a99]">
-          Sin fotos aún. Pulsa <strong>Subir fotos</strong> para añadir capturas o ilustraciones de ${esc(charObj.name)}.
+        <div class="py-4 text-center text-xs text-[#7c8a99]">
+          Sin fotos propias en esta versión (${vis.coverData ? `usando imagen heredada de ${esc(vis.sourceLabel)}` : 'sin imagen'}). Pulsa <strong>Subir fotos</strong> o abre su <strong>Perfil Maestro</strong> para editar formas, técnicas y combate.
         </div>
       ` : `
         <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
           ${photos.map((src, idx) => `
-            <div onclick="ShelfWorkModal.openCharGalleryLightbox('${charObj.id}', ${idx})"
+            <div onclick="ShelfWorkModal.openVaultGalleryLightbox('${ent.id}', '${workVer.id}', ${idx})"
                  class="group relative aspect-square rounded-lg overflow-hidden border ${idx === avIdx ? 'border-[#feca57]' : 'border-white/15'} bg-[#1f252c] cursor-pointer">
               <img src="${src}" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />
               ${idx === avIdx ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[#feca57] text-[9px] font-extrabold">Avatar</span>` : ''}
               <div class="absolute inset-x-0 bottom-0 p-1 bg-gradient-to-t from-black/85 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-between" onclick="event.stopPropagation()">
-                <button type="button" onclick="ShelfWorkModal.setCharAvatar('${charObj.id}', ${idx})" title="Usar como avatar"
+                <button type="button" onclick="ShelfWorkModal.setVaultEntityAvatar('${ent.id}', '${workVer.id}', ${idx})" title="Usar como avatar"
                         class="px-1.5 py-0.5 rounded bg-black/75 hover:bg-[#feca57] hover:text-black text-white text-[9px] font-bold">★</button>
-                <button type="button" onclick="ShelfWorkModal.deleteCharPhoto('${charObj.id}', ${idx})" title="Eliminar foto"
+                <button type="button" onclick="ShelfWorkModal.deleteVaultEntityPhoto('${ent.id}', '${workVer.id}', ${idx})" title="Eliminar foto"
                         class="px-1.5 py-0.5 rounded bg-black/75 hover:bg-red-500 text-white text-[9px] font-bold">✕</button>
               </div>
             </div>
@@ -1378,6 +1604,9 @@ function renderActiveCharGalleryHTML(charObj) {
   `;
 }
 
+/* --------------------------------------------------------------------------
+ * VISOR LIGHTBOX GLOBAL
+ * -------------------------------------------------------------------------- */
 export function openCharLightbox(photos = [], idx = 0, title = '') {
   if (!Array.isArray(photos) || !photos.length) return;
   modalState.lightbox = { photos, idx: ((idx % photos.length) + photos.length) % photos.length, title };
@@ -1430,6 +1659,9 @@ function renderGlobalLightbox() {
   host.onclick = (e) => { if (e.target === host) closeCharLightbox(); };
 }
 
+/* --------------------------------------------------------------------------
+ * CONTROLADOR PÚBLICO DEL MODAL DE OBRA
+ * -------------------------------------------------------------------------- */
 export const ShelfWorkModal = {
   open: openDetailsModal,
   close: closeDetailsModal,
@@ -1445,7 +1677,7 @@ export const ShelfWorkModal = {
   },
 
   selectTab(tabName) {
-    modalState.activeTab = tabName;
+    modalState.activeTab = tabName === 'characters' ? 'vault' : tabName;
     renderWorkModal();
   },
 
@@ -1458,7 +1690,7 @@ export const ShelfWorkModal = {
     }
   },
 
-  // Contador de Capítulos / Episodios en Ficha (no borra otros inputs no guardados)
+  // Contador de Capítulos / Episodios en Ficha
   async onUnitFieldsChanged() {
     const item = getWorkById(modalState.itemId);
     if (!item) return;
@@ -1656,6 +1888,14 @@ export const ShelfWorkModal = {
           appState.settings.activeTimer = null;
           PlayTimer.refreshBar();
         }
+
+        const vStore = ensureVaultStore();
+        vStore.entities.forEach((ent) => {
+          ent.workIds = (ent.workIds || []).filter((id) => id !== removeId);
+          (ent.versions || []).forEach((v) => {
+            v.workIds = (v.workIds || []).filter((id) => id !== removeId);
+          });
+        });
 
         (appState.settings?.franchiseHubV3?.list || []).forEach((fr) => {
           fr.entries = (fr.entries || []).filter((e) => e.itemId !== removeId);
@@ -2006,7 +2246,6 @@ export const ShelfWorkModal = {
     const transferredManual = Math.max(0, Number(item.manualMinutes || 0));
     item.manualMinutes = 0;
 
-    // Vincular sesiones previas sin pasada asignada a esta Pasada #1 para no duplicar horas
     (item.sessions || []).forEach((s) => {
       if (!s.runId && !s.extraId) s.runId = firstRunId;
     });
@@ -2188,69 +2427,246 @@ export const ShelfWorkModal = {
     showToast('Pasada eliminada', 'info');
   },
 
-  // Personajes
-  async addChar() {
+  /* ------------------------------------------------------------------------
+   * ACCIONES DE LA BÓVEDA DESDE LA OBRA (HERENCIA AUTOMÁTICA)
+   * ------------------------------------------------------------------------ */
+  onChangeNewVaultKind(kindId) {
+    const prevName = document.getElementById('mv-wv-new-name')?.value || '';
+    modalState.vaultNewKind = kindId;
+    renderWorkModal();
+    const inp = document.getElementById('mv-wv-new-name');
+    if (inp) inp.value = prevName;
+  },
+
+  setVaultKindFilter(kindId) {
+    modalState.vaultKindFilter = kindId;
+    renderWorkModal();
+  },
+
+  selectWorkVaultEntity(entityId) {
+    modalState.vaultSelectedEntityId = entityId;
+    renderWorkModal();
+  },
+
+  toggleVaultLinkExisting() {
+    modalState.vaultLinkExistingOpen = !modalState.vaultLinkExistingOpen;
+    modalState.vaultLinkQuery = '';
+    renderWorkModal();
+  },
+
+  setVaultLinkQuery(val) {
+    modalState.vaultLinkQuery = val || '';
+    const pos = document.getElementById('mv-wv-link-q')?.selectionStart || modalState.vaultLinkQuery.length;
+    renderWorkModal();
+    const inp = document.getElementById('mv-wv-link-q');
+    if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+  },
+
+  async quickCreateVaultEntity() {
     const item = getWorkById(modalState.itemId);
-    const name = (document.getElementById('mv-new-char-name')?.value || '').trim();
-    const role = (document.getElementById('mv-new-char-role')?.value || '').trim();
+    const name = (document.getElementById('mv-wv-new-name')?.value || '').trim();
     if (!item || !name) return;
-    const ch = { id: uid('chr'), name, role, avatarIdx: 0, photos: [] };
-    item.characters.push(ch);
-    modalState.activeCharId = ch.id;
+
+    const kind = document.getElementById('mv-wv-new-kind')?.value || modalState.vaultNewKind || 'character';
+    const alias = (document.getElementById('mv-wv-new-alias')?.value || '').trim();
+    const bearerId = document.getElementById('mv-wv-new-bearer')?.value || '';
+    const parentSystemId = kind === 'ability' ? (document.getElementById('mv-wv-new-system')?.value || '') : '';
+
+    const store = ensureVaultStore();
+    const newEnt = {
+      id: uid('ven'),
+      kind,
+      name,
+      alias,
+      folderId: null,
+      codexIds: [],
+      workIds: [item.id],
+      franchiseIds: [],
+      parentSystemId,
+      rating: 0,
+      notes: '',
+      techniques: [],
+      versions: [{
+        id: uid('vvr'),
+        name: 'Base',
+        isDefinitive: true,
+        workIds: [item.id],
+        rating: 0,
+        notes: alias,
+        avatarIdx: 0,
+        photos: [],
+        combatStats: makeEmptyCombatStats(),
+        qualityStats: makeEmptyQualityStats(),
+        forms: []
+      }],
+      createdAt: Date.now()
+    };
+
+    store.entities.unshift(newEnt);
+
+    if (bearerId) {
+      const bearer = getVaultEntityById(bearerId);
+      if (bearer) {
+        const relation = kind === 'weapon' ? 'Portador Actual' : kind === 'mecha' ? 'Piloto' : 'Usuario';
+        const bearerIsSource = !['character'].includes(kind);
+        store.links.push({
+          id: uid('vlk'),
+          sourceId: bearerIsSource ? bearer.id : newEnt.id,
+          sourceVersionId: '',
+          targetId: bearerIsSource ? newEnt.id : bearer.id,
+          targetVersionId: '',
+          relation,
+          techIds: [],
+          note: ''
+        });
+      }
+    }
+
+    modalState.vaultSelectedEntityId = newEnt.id;
+    modalState.vaultKindFilter = 'all';
     await saveStateToDB();
     renderWorkModal();
     window.App?.refreshCurrentView?.();
+    showToast(`"${name}" añadido a La Bóveda`);
   },
-  selectChar(charId) {
-    modalState.activeCharId = charId;
-    renderWorkModal();
-  },
-  async uploadCharPhotos(event, charId) {
-    const files = Array.from(event.target.files || []);
+
+  async anchorExistingVaultEntity(entityId, mode = 'same') {
     const item = getWorkById(modalState.itemId);
-    const ch = item?.characters?.find((c) => c.id === charId);
-    if (!ch || !files.length) return;
-    if (!Array.isArray(ch.photos)) ch.photos = [];
+    const ent = getVaultEntityById(entityId);
+    if (!item || !ent) return;
+
+    if (mode === 'new_ver') {
+      const nv = {
+        id: uid('vvr'),
+        name: item.title,
+        isDefinitive: false,
+        workIds: [item.id],
+        rating: 0,
+        notes: '',
+        avatarIdx: 0,
+        photos: [],
+        combatStats: makeEmptyCombatStats(),
+        qualityStats: makeEmptyQualityStats(),
+        forms: []
+      };
+      ent.versions.push(nv);
+    } else {
+      const defVer = getDefinitiveVersion(ent) || ent.versions[0];
+      if (defVer) {
+        if (!Array.isArray(defVer.workIds)) defVer.workIds = [];
+        if (!defVer.workIds.includes(item.id)) defVer.workIds.push(item.id);
+      }
+    }
+
+    syncEntityWorkUnion(ent);
+    modalState.vaultSelectedEntityId = ent.id;
+    modalState.vaultLinkExistingOpen = false;
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+    showToast(mode === 'new_ver' ? `Nueva versión creada para "${item.title}"` : `"${ent.name}" anclado a esta obra`);
+  },
+
+  async uploadVaultEntityPhotos(event, entityId, versionId) {
+    const files = Array.from(event.target.files || []);
+    const ent = getVaultEntityById(entityId);
+    const ver = ent?.versions?.find((v) => v.id === versionId) || getDefinitiveVersion(ent);
+    if (!ver || !files.length) return;
+    if (!Array.isArray(ver.photos)) ver.photos = [];
+
     showToast(`Guardando ${files.length} foto(s)...`, 'info');
     for (const f of files) {
-      const b64 = await compressImageFile(f, 720, 0.82);
-      ch.photos.push(b64);
+      ver.photos.push(await compressImageFile(f, 720, 0.82));
     }
     await saveStateToDB();
     renderWorkModal();
     showToast(`${files.length} foto(s) añadidas`);
   },
-  async setCharAvatar(charId, idx) {
-    const item = getWorkById(modalState.itemId);
-    const ch = item?.characters?.find((c) => c.id === charId);
-    if (!ch) return;
-    ch.avatarIdx = idx;
+
+  async setVaultEntityAvatar(entityId, versionId, idx) {
+    const ent = getVaultEntityById(entityId);
+    const ver = ent?.versions?.find((v) => v.id === versionId);
+    if (!ver) return;
+    ver.avatarIdx = idx;
     await saveStateToDB();
     renderWorkModal();
   },
-  async deleteCharPhoto(charId, idx) {
-    const item = getWorkById(modalState.itemId);
-    const ch = item?.characters?.find((c) => c.id === charId);
-    if (!ch || !Array.isArray(ch.photos)) return;
-    ch.photos.splice(idx, 1);
-    if (ch.avatarIdx >= ch.photos.length) ch.avatarIdx = 0;
+
+  async deleteVaultEntityPhoto(entityId, versionId, idx) {
+    const ent = getVaultEntityById(entityId);
+    const ver = ent?.versions?.find((v) => v.id === versionId);
+    if (!ver || !Array.isArray(ver.photos)) return;
+    ver.photos.splice(idx, 1);
+    if (ver.avatarIdx >= ver.photos.length) ver.avatarIdx = 0;
     await saveStateToDB();
     renderWorkModal();
   },
-  async deleteChar(charId) {
+
+  openVaultGalleryLightbox(entityId, versionId, idx) {
     const item = getWorkById(modalState.itemId);
-    if (!item) return;
-    item.characters = item.characters.filter((c) => c.id !== charId);
-    if (modalState.activeCharId === charId) modalState.activeCharId = item.characters[0]?.id || null;
-    await saveStateToDB();
-    renderWorkModal();
-    window.App?.refreshCurrentView?.();
+    const ent = getVaultEntityById(entityId);
+    const ver = ent?.versions?.find((v) => v.id === versionId);
+    if (!ent || !ver?.photos?.length) return;
+    openCharLightbox(ver.photos, idx, `${ent.name} (${ver.name}) — ${item?.title || ''}`);
   },
-  openCharGalleryLightbox(charId, idx) {
+
+  async unlinkOrDeleteVaultEntity(entityId) {
     const item = getWorkById(modalState.itemId);
-    const ch = item?.characters?.find((c) => c.id === charId);
-    if (!ch || !Array.isArray(ch.photos) || !ch.photos.length) return;
-    openCharLightbox(ch.photos, idx, `${ch.name} — ${item.title}`);
+    const ent = getVaultEntityById(entityId);
+    if (!item || !ent) return;
+
+    const allWorks = getEffectiveWorkIdsForEntity(ent);
+    const canJustUnlink = allWorks.length > 1 || (ent.franchiseIds || []).length > 0;
+
+    if (canJustUnlink) {
+      ent.workIds = (ent.workIds || []).filter((w) => w !== item.id);
+      (ent.versions || []).forEach((v) => {
+        v.workIds = (v.workIds || []).filter((w) => w !== item.id);
+      });
+      syncEntityWorkUnion(ent);
+      const rem = getVaultEntitiesForWork(item.id);
+      modalState.vaultSelectedEntityId = rem[0]?.id || null;
+      await saveStateToDB();
+      renderWorkModal();
+      window.App?.refreshCurrentView?.();
+      showToast(`"${ent.name}" desvinculado de esta obra`, 'info');
+      return;
+    }
+
+    openConfirmModal({
+      title: `Eliminar "${ent.name}" de La Bóveda`,
+      message: 'Esta obra es su única ancla de origen. ¿Deseas eliminar esta entrada por completo de La Bóveda?',
+      confirmLabel: 'Eliminar',
+      onConfirm: async () => {
+        const store = ensureVaultStore();
+        store.entities = store.entities.filter((e) => e.id !== entityId);
+        store.entities.forEach((e) => { if (e.parentSystemId === entityId) e.parentSystemId = ''; });
+        store.links = store.links.filter((l) => l.sourceId !== entityId && l.targetId !== entityId);
+
+        (appState.tierLists || []).forEach((tl) => {
+          (tl.rows || []).forEach((r) => {
+            r.itemIds = (r.itemIds || []).filter((tok) => !String(tok).includes(`::${entityId}`));
+          });
+        });
+
+        const rem = getVaultEntitiesForWork(item.id);
+        modalState.vaultSelectedEntityId = rem[0]?.id || null;
+        await saveStateToDB();
+        renderWorkModal();
+        window.App?.refreshCurrentView?.();
+        showToast('Entrada eliminada de La Bóveda', 'info');
+      }
+    });
+  },
+
+  openFullVaultProfile(entityId) {
+    closeDetailsModal();
+    if (window.App?.openVaultEntity) {
+      window.App.openVaultEntity(entityId);
+    } else {
+      window.App?.switchTab?.('vault', false);
+      window.VaultHub?.openEntity?.(entityId);
+    }
   }
 };
 
