@@ -138,3 +138,46 @@ export const LANGUAGE_PRESETS = [
   'Español España',
   'Original Subtitulado'
 ];
+
+/* --------------------------------------------------------------------------
+ * LA BÓVEDA: PILARES, EJES DE COMBATE, SUB-NOTAS Y RELACIONES
+ * -------------------------------------------------------------------------- */
+export const VAULT_KINDS = [
+  { id: 'character', name: 'Personajes',  singular: 'Personaje',        short: 'Pers.',   icon: 'fa-user',          color: '#feca57', hasTechniques: false },
+  { id: 'bestiary',  name: 'Bestiario',   singular: 'Criatura / Jefe',  short: 'Bestia',  icon: 'fa-dragon',        color: '#f43f5e', hasTechniques: false },
+  { id: 'mecha',     name: 'Mechas',      singular: 'Mecha / Unidad',   short: 'Mecha',   icon: 'fa-robot',         color: '#38bdf8', hasTechniques: false },
+  { id: 'weapon',    name: 'Armas',       singular: 'Arma / Artefacto', short: 'Arma',    icon: 'fa-shield-halved', color: '#fb923c', hasTechniques: false },
+  { id: 'system',    name: 'Sistemas',    singular: 'Sistema de Poder', short: 'Sistema', icon: 'fa-atom',          color: '#c084fc', hasTechniques: true  },
+  { id: 'ability',   name: 'Habilidades', singular: 'Habilidad',        short: 'Hab.',    icon: 'fa-bolt',          color: '#00e054', hasTechniques: true  }
+];
+
+export const VAULT_COMBAT_AXES = [
+  { id: 'ap',  label: 'Potencia / AP', short: 'AP' },
+  { id: 'spd', label: 'Velocidad',     short: 'VEL' },
+  { id: 'dur', label: 'Resistencia',   short: 'RES' },
+  { id: 'rng', label: 'Alcance',       short: 'ALC' },
+  { id: 'biq', label: 'Battle IQ',     short: 'BIQ' },
+  { id: 'hax', label: 'Hax / Esp.',    short: 'HAX' }
+];
+
+export const VAULT_QUALITY_AXES = [
+  { id: 'writing',  label: 'Escritura / Rol' },
+  { id: 'design',   label: 'Diseño Visual' },
+  { id: 'charisma', label: 'Carisma / Impacto' },
+  { id: 'kit',      label: 'Creatividad de Kit' },
+  { id: 'lore',     label: 'Trasfondo / Lore' },
+  { id: 'peaks',    label: 'Momentos Cumbre' }
+];
+
+export const VAULT_LINK_RELATIONS = [
+  'Usuario',
+  'Portador Actual',
+  'Portador Anterior',
+  'Piloto',
+  'Invocador / Domador',
+  'Huésped / Jinchuriki',
+  'Avatar / Stand / Persona',
+  'Creador / Forjador',
+  'Compañero / Dúo',
+  'Fusión / Evolución'
+];
