@@ -46,6 +46,36 @@ export const EXTRA_TIER_ROWS = [
   { id: 'D', label: 'D', color: '#1dd1a1' }
 ];
 
+export const UNIT_PRESETS = [
+  { id: 'Cap.',   label: 'Capítulos (Cap.)' },
+  { id: 'Ep.',    label: 'Episodios (Ep.)' },
+  { id: 'Pág.',   label: 'Páginas (Pág.)' },
+  { id: 'Tomo',   label: 'Tomos / Volúmenes' },
+  { id: '%',      label: 'Porcentaje (%)' },
+  { id: 'Misión', label: 'Misiones / Niveles' },
+  { id: 'Arco',   label: 'Arcos / Rutas' },
+  { id: 'Parte',  label: 'Partes / Actos' }
+];
+
+export const DEFAULT_UNIT_BY_FORMAT = {
+  libros:      'Pág.',
+  videojuegos: 'Cap.',
+  peliculas:   'Parte',
+  series:      'Ep.',
+  anime:       'Ep.',
+  comics:      'Cap.'
+};
+
+export const REPLAY_PRESET_LABELS = [
+  'Pasada #1 (Original)',
+  'Nueva Partida+ (NG+)',
+  'Segunda Ruta / Final Verdadero',
+  'Práctica de Idioma / Voces JP',
+  'Otra Versión / Remake',
+  'Modo Difícil / 100%',
+  'Relectura / Rewatch'
+];
+
 export const CANON_TAGS = [
   { id: 'main',      label: 'Canon Principal',          color: '#00e054' },
   { id: 'spinoff',   label: 'Spin-off / Secundario',    color: '#40bcf4' },
