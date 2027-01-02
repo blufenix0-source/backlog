@@ -38,6 +38,14 @@ export const DEFAULT_TIER_ROWS = [
   { label: 'D', color: '#1dd1a1' }
 ];
 
+export const EXTRA_TIER_ROWS = [
+  { id: 'S', label: 'S', color: '#ff5252' },
+  { id: 'A', label: 'A', color: '#ff9f43' },
+  { id: 'B', label: 'B', color: '#feca57' },
+  { id: 'C', label: 'C', color: '#40bcf4' },
+  { id: 'D', label: 'D', color: '#1dd1a1' }
+];
+
 export const CANON_TAGS = [
   { id: 'main',      label: 'Canon Principal',          color: '#00e054' },
   { id: 'spinoff',   label: 'Spin-off / Secundario',    color: '#40bcf4' },
@@ -69,18 +77,25 @@ export const FR_STATUS = [
 ];
 
 export const MONTHS_ES = [
-  { id: '01', name: 'Enero',      short: 'Ene' },
-  { id: '02', name: 'Febrero',    short: 'Feb' },
-  { id: '03', name: 'Marzo',      short: 'Mar' },
-  { id: '04', name: 'Abril',      short: 'Abr' },
-  { id: '05', name: 'Mayo',       short: 'May' },
-  { id: '06', name: 'Junio',      short: 'Jun' },
-  { id: '07', name: 'Julio',      short: 'Jul' },
-  { id: '08', name: 'Agosto',     short: 'Ago' },
-  { id: '09', name: 'Septiembre', short: 'Sep' },
-  { id: '10', name: 'Octubre',    short: 'Oct' },
-  { id: '11', name: 'Noviembre',  short: 'Nov' },
-  { id: '12', name: 'Diciembre',  short: 'Dic' }
+  { id: '01', name: 'Enero',      short: 'Ene', seasonId: 'winter' },
+  { id: '02', name: 'Febrero',    short: 'Feb', seasonId: 'winter' },
+  { id: '03', name: 'Marzo',      short: 'Mar', seasonId: 'winter' },
+  { id: '04', name: 'Abril',      short: 'Abr', seasonId: 'spring' },
+  { id: '05', name: 'Mayo',       short: 'May', seasonId: 'spring' },
+  { id: '06', name: 'Junio',      short: 'Jun', seasonId: 'spring' },
+  { id: '07', name: 'Julio',      short: 'Jul', seasonId: 'summer' },
+  { id: '08', name: 'Agosto',     short: 'Ago', seasonId: 'summer' },
+  { id: '09', name: 'Septiembre', short: 'Sep', seasonId: 'summer' },
+  { id: '10', name: 'Octubre',    short: 'Oct', seasonId: 'autumn' },
+  { id: '11', name: 'Noviembre',  short: 'Nov', seasonId: 'autumn' },
+  { id: '12', name: 'Diciembre',  short: 'Dic', seasonId: 'autumn' }
+];
+
+export const SEASONS_ES = [
+  { id: 'winter', name: 'Invierno',  emoji: '❄️', icon: 'fa-snowflake', color: '#38bdf8', rangeLabel: 'Ene – Mar', months: ['01', '02', '03'], defaultMonth: '01' },
+  { id: 'spring', name: 'Primavera', emoji: '🌸', icon: 'fa-seedling',  color: '#4ade80', rangeLabel: 'Abr – Jun', months: ['04', '05', '06'], defaultMonth: '04' },
+  { id: 'summer', name: 'Verano',    emoji: '☀️', icon: 'fa-sun',       color: '#facc15', rangeLabel: 'Jul – Sep', months: ['07', '08', '09'], defaultMonth: '07' },
+  { id: 'autumn', name: 'Otoño',     emoji: '🍂', icon: 'fa-leaf',      color: '#fb923c', rangeLabel: 'Oct – Dic', months: ['10', '11', '12'], defaultMonth: '10' }
 ];
 
 export const LANGUAGE_PRESETS = [
