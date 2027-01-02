@@ -1,476 +1,141 @@
-import { FORMATS, PRESET_COLORS } from '../core/config.js';
-import { appState, makeDefaultTierRows, getWorkById } from '../core/state.js';
+import { FORMATS, PRESET_COLORS, VAULT_KINDS } from '../core/config.js';
+import {
+  appState,
+  makeDefaultTierRows,
+  getWorkById,
+  ensureVaultStore,
+  getVaultEntityById,
+  getVaultKindMeta,
+  getEffectiveWorkIdsForEntity,
+  getEffectiveFranchiseIdsForEntity,
+  resolveTierItemDisplay
+} from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
 import {
   esc,
   uid,
+  getTrafficColor,
   compressImageFile,
   loadCanvasImage,
   drawCoverFit,
-  showToast
+  showToast,
+  openConfirmModal
 } from '../core/utils.js';
 
-const tlState = {
-  activeGroup: 'General',
-  currentTierListId: null,
-  trayTab: 'catalog',     // 'catalog' | 'custom'
-  customScope: 'sublist', // 'sublist' | 'group'
-  thumbSize: 'md',        // 'sm' | 'md' | 'lg'
-  thumbRatio: 'poster',   // 'poster' | 'square'
-  trayFormat: 'all',
-  trayFranchise: 'all',
-  trayQuery: '',
-  selectedCoverId: null,
-  draggedCoverId: null,
-  draggedRowId: null,
-  editingRowId: null,
-  openMenu: null,         // 'group' | 'sublist' | null
-  dialog: null            // { type, payload }
+const TRAY_PAGE_SIZE = 60;
+
+const tlUI = {
+  activeGroup: 'all',
+  activeListId: null,
+  selectedToken: null,
+  dragToken: null,
+  showLabelsOnBoard: true,
+  showRatingsOnBoard: false,
+
+  // Bandeja inferior: 'catalog' | 'vault' | 'custom'
+  traySource: 'catalog',
+  traySearch: '',
+  trayLimit: TRAY_PAGE_SIZE,
+
+  // Filtros de Mi Catálogo
+  catFormat: 'all',
+  catFranchise: 'all',
+  catStatus: 'all',
+
+  // Embudo de 3 pasos de La Bóveda
+  vltOriginMode: 'work_fr',   // 'work_fr' | 'folder_codex'
+  vltFranchise: 'all',
+  vltWork: 'all',
+  vltFolder: 'all',
+  vltCodex: 'all',
+  vltKind: 'all',             // 'all' | 'character' | 'bestiary' | 'mecha' | 'weapon' | 'system' | 'ability'
+  vltLayer: 'master',         // 'master' | 'ver' | 'form' | 'tech'
+
+  // Sub-modales
+  modal: null
 };
 
-function ensureTierData() {
+function ensureTierSettings() {
+  if (!Array.isArray(appState.tierLists) || !appState.tierLists.length) {
+    appState.tierLists = [{
+      id: 'tier_default_1',
+      name: 'Principal',
+      group: 'General',
+      rows: makeDefaultTierRows()
+    }];
+  }
   if (!Array.isArray(appState.settings.tierGroups) || !appState.settings.tierGroups.length) {
     appState.settings.tierGroups = ['General'];
   }
   if (!Array.isArray(appState.settings.tierCustomImages)) {
     appState.settings.tierCustomImages = [];
   }
-  if (!Array.isArray(appState.tierLists) || !appState.tierLists.length) {
-    appState.tierLists = [{
-      id: uid('tier'),
-      name: 'Principal',
-      group: 'General',
-      rows: makeDefaultTierRows()
-    }];
-  }
   appState.tierLists.forEach((t) => {
-    if (!t.group || !String(t.group).trim()) t.group = 'General';
+    if (!t.group) t.group = 'General';
     if (!appState.settings.tierGroups.includes(t.group)) {
       appState.settings.tierGroups.push(t.group);
     }
   });
-  if (!appState.settings.tierGroups.includes(tlState.activeGroup)) {
-    tlState.activeGroup = appState.settings.tierGroups[0];
-  }
 }
 
-function getListsInGroup(groupName) {
-  ensureTierData();
-  return appState.tierLists.filter((t) => (t.group || 'General') === groupName);
-}
+function getActiveTierList() {
+  ensureTierSettings();
+  const visibleLists = tlUI.activeGroup === 'all'
+    ? appState.tierLists
+    : appState.tierLists.filter((t) => t.group === tlUI.activeGroup);
 
-function getActiveSubList() {
-  ensureTierData();
-  let groupLists = getListsInGroup(tlState.activeGroup);
-  if (!groupLists.length) {
-    const created = {
-      id: uid('tier'),
-      name: 'Principal',
-      group: tlState.activeGroup,
-      rows: makeDefaultTierRows()
-    };
-    appState.tierLists.push(created);
-    groupLists = [created];
-  }
-  let found = groupLists.find((t) => t.id === tlState.currentTierListId);
+  let found = visibleLists.find((t) => t.id === tlUI.activeListId);
   if (!found) {
-    found = groupLists[0];
-    tlState.currentTierListId = found.id;
+    found = visibleLists[0] || appState.tierLists[0];
+    if (found) tlUI.activeListId = found.id;
   }
   return found;
 }
 
-function getAnyTierItem(id) {
-  const fromCatalog = getWorkById(id);
-  if (fromCatalog) return { ...fromCatalog, isCustom: false };
-  const fromCustom = (appState.settings.tierCustomImages || []).find((c) => c.id === id);
-  if (fromCustom) return { ...fromCustom, isCustom: true };
-  return null;
-}
-
-function getFilteredTrayItems(tier, placedIds) {
-  let trayItems = [];
-  if (tlState.trayTab === 'custom') {
-    trayItems = (appState.settings.tierCustomImages || []).filter((img) => {
-      if (placedIds.has(img.id)) return false;
-      return tlState.customScope === 'sublist'
-        ? img.tierListId === tier.id
-        : img.group === tlState.activeGroup;
-    });
-  } else {
-    trayItems = (appState.items || []).filter((i) => !placedIds.has(i.id));
-    if (tlState.trayFormat !== 'all') {
-      trayItems = trayItems.filter((i) => i.format === tlState.trayFormat);
-    }
-    if (tlState.trayFranchise !== 'all') {
-      const fr = (appState.settings?.franchiseHubV3?.list || []).find((f) => f.id === tlState.trayFranchise);
-      if (fr) {
-        const allowed = new Set((fr.entries || []).map((e) => e.itemId));
-        trayItems = trayItems.filter((i) => allowed.has(i.id));
+function getDescendantFolderSet(folderId, allFolders) {
+  const set = new Set([folderId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    allFolders.forEach((f) => {
+      if (f.parentId && set.has(f.parentId) && !set.has(f.id)) {
+        set.add(f.id);
+        changed = true;
       }
-    }
+    });
   }
-  if (tlState.trayQuery.trim()) {
-    const q = tlState.trayQuery.trim().toLowerCase();
-    trayItems = trayItems.filter((i) => (i.title || '').toLowerCase().includes(q));
-  }
-  return trayItems;
+  return set;
 }
 
-function renderThumbHTML(item, rowId = null) {
-  const sizeClass = tlState.thumbSize === 'sm' ? 'mv-thumb-sm' : tlState.thumbSize === 'lg' ? 'mv-thumb-lg' : 'mv-thumb-md';
-  const ratioClass = tlState.thumbRatio === 'square' ? 'mv-ratio-square' : 'mv-ratio-poster';
-  const isSel = tlState.selectedCoverId === item.id;
-  const dropOnPoster = rowId
-    ? `ondragover="event.preventDefault(); event.stopPropagation();" ondrop="TierListsModule.onDropOnPoster(event, '${rowId}', '${item.id}')"`
-    : '';
-
-  return `
-    <div draggable="true"
-         ondragstart="TierListsModule.onCoverDragStart(event, '${item.id}')"
-         ${dropOnPoster}
-         onclick="TierListsModule.onTapCover(event, '${item.id}')"
-         title="${esc(item.title || '')}"
-         class="${sizeClass} ${ratioClass} rounded-md overflow-hidden border border-white/15 shadow cursor-pointer flex-shrink-0 transition-transform bg-[#1f252c] ${
-           isSel ? 'tier-selected-cover' : 'hover:scale-105'
-         }">
-      <img src="${item.coverData || ''}" alt="${esc(item.title || '')}" loading="lazy" class="w-full h-full object-cover pointer-events-none" />
-    </div>
-  `;
-}
-
-function renderTrayGridOnly() {
-  const trayEl = document.getElementById('tier-unranked-tray');
-  if (!trayEl) return;
-  const tier = getActiveSubList();
-  const placedIds = new Set();
-  (tier.rows || []).forEach((r) => (r.itemIds || []).forEach((id) => placedIds.add(id)));
-
-  const trayItems = getFilteredTrayItems(tier, placedIds);
-  if (!trayItems.length) {
-    trayEl.innerHTML = `
-      <div class="w-full py-7 px-4 text-center">
-        <p class="text-xs font-medium text-[#9ab]">
-          ${tlState.trayQuery.trim()
-            ? `No hay coincidencias para "${esc(tlState.trayQuery)}".`
-            : tlState.trayTab === 'custom'
-              ? 'Esta bandeja está vacía. Pulsa "Subir imágenes" para clasificar retratos, jefes o portadas sueltas.'
-              : 'No hay más obras de tu catálogo sin clasificar con este filtro.'}
-        </p>
-      </div>
-    `;
-  } else {
-    trayEl.innerHTML = trayItems.map((item) => renderThumbHTML(item, null)).join('');
+function getFolderPath(folderId, allFolders) {
+  const names = [];
+  let cur = allFolders.find((f) => f.id === folderId) || null;
+  let guard = 0;
+  while (cur && guard < 25) {
+    names.unshift(cur.name);
+    cur = cur.parentId ? (allFolders.find((f) => f.id === cur.parentId) || null) : null;
+    guard++;
   }
+  return names.join(' / ');
 }
 
-export function renderTierListsView() {
-  ensureTierData();
-  const host = document.getElementById('view-tierlists');
-  if (!host) return;
+function getPlacedTokensSet(tl) {
+  const set = new Set();
+  (tl?.rows || []).forEach((r) => {
+    (r.itemIds || []).forEach((tok) => set.add(tok));
+  });
+  return set;
+}
 
-  const groups = appState.settings.tierGroups;
-  const activeGroup = tlState.activeGroup;
-  const subLists = getListsInGroup(activeGroup);
-  const tier = getActiveSubList();
-
-  const customCountHere = (appState.settings.tierCustomImages || []).filter((img) =>
-    tlState.customScope === 'sublist' ? img.tierListId === tier.id : img.group === activeGroup
-  ).length;
-
-  const selectedItemObj = tlState.selectedCoverId ? getAnyTierItem(tlState.selectedCoverId) : null;
-  const selectedInRow = selectedItemObj
-    ? (tier.rows || []).find((r) => (r.itemIds || []).includes(selectedItemObj.id)) || null
-    : null;
-  const franchises = appState.settings?.franchiseHubV3?.list || [];
-
-  host.innerHTML = `
-    <div class="space-y-4 w-full">
-      <!-- NIVEL 1: CATEGORÍAS -->
-      <div class="flex items-center gap-2 overflow-x-auto mv-no-scrollbar pb-0.5">
-        ${groups.map((g, idx) => {
-          const isAct = g === activeGroup;
-          const count = getListsInGroup(g).length;
-          return `
-            <button type="button" onclick="TierListsModule.selectGroupByIdx(${idx})"
-                    class="flex-shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 border ${
-                      isAct
-                        ? 'bg-[#262f3a] text-white border-white/15 shadow-sm'
-                        : 'bg-transparent text-[#9ab] hover:text-white hover:bg-white/[0.04] border-transparent'
-                    }">
-              <span class="w-1.5 h-1.5 rounded-full ${isAct ? 'bg-[#00e054]' : 'bg-[#45505e]'}"></span>
-              <span>${esc(g)}</span>
-              <span class="text-[10px] px-1.5 py-0.5 rounded-md ${isAct ? 'bg-black/30 text-white/80' : 'bg-white/[0.04] text-[#7c8a99]'}">${count}</span>
-            </button>
-          `;
-        }).join('')}
-
-        <button type="button" onclick="TierListsModule.openDialog('createGroup')"
-                class="flex-shrink-0 px-3 py-2 rounded-xl text-xs font-semibold text-[#9ab] hover:text-white hover:bg-white/[0.05] border border-dashed border-white/15 hover:border-white/30 transition-colors flex items-center gap-1.5">
-          <i class="fa-solid fa-plus text-[10px]"></i><span>Nueva categoría</span>
-        </button>
-      </div>
-
-      <!-- NIVEL 2: ESPACIO DE TRABAJO + PESTAÑAS DE SUB-LISTAS -->
-      <div class="bg-[#1b2128] rounded-2xl border border-white/[0.08] shadow-lg overflow-visible">
-        <div class="px-4 sm:px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-3">
-          <div class="min-w-0">
-            <span class="block text-[10px] font-bold uppercase tracking-widest text-[#7c8a99]">Categoría</span>
-            <div class="flex items-center gap-1.5">
-              <h2 class="text-lg sm:text-xl font-extrabold text-white tracking-tight truncate">${esc(activeGroup)}</h2>
-              <div class="relative mv-tl-popover">
-                <button type="button" onclick="TierListsModule.toggleMenu(event, 'group')" title="Opciones de categoría"
-                        class="w-7 h-7 rounded-lg text-[#7c8a99] hover:text-white hover:bg-white/[0.07] flex items-center justify-center">
-                  <i class="fa-solid fa-ellipsis text-xs"></i>
-                </button>
-                ${tlState.openMenu === 'group' ? `
-                  <div class="mv-anim-in absolute left-0 mt-1.5 w-48 rounded-xl bg-[#222a33] border border-white/10 shadow-2xl py-1.5 z-40 text-xs">
-                    <button type="button" onclick="TierListsModule.openDialog('renameGroup')" class="w-full px-3.5 py-2 text-left text-white hover:bg-white/[0.07] flex items-center gap-2.5">
-                      <i class="fa-solid fa-pen text-[#9ab] w-3.5"></i><span>Renombrar categoría</span>
-                    </button>
-                    <button type="button" onclick="TierListsModule.openDialog('createSub')" class="w-full px-3.5 py-2 text-left text-white hover:bg-white/[0.07] flex items-center gap-2.5">
-                      <i class="fa-solid fa-plus text-[#00e054] w-3.5"></i><span>Añadir sub-lista</span>
-                    </button>
-                    ${groups.length > 1 ? `
-                      <div class="my-1 border-t border-white/[0.07]"></div>
-                      <button type="button" onclick="TierListsModule.openDialog('deleteGroup')" class="w-full px-3.5 py-2 text-left text-red-300 hover:bg-red-500/15 flex items-center gap-2.5">
-                        <i class="fa-solid fa-trash-can w-3.5"></i><span>Eliminar categoría</span>
-                      </button>
-                    ` : ''}
-                  </div>
-                ` : ''}
-              </div>
-            </div>
-          </div>
-
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="TierListsModule.addRow()"
-                    class="h-8 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#dce4ec] text-xs font-semibold border border-white/[0.08] flex items-center gap-1.5">
-              <i class="fa-solid fa-plus text-[10px] text-[#9ab]"></i><span>Fila</span>
-            </button>
-            <button type="button" onclick="TierListsModule.exportPNG()"
-                    class="h-8 px-3.5 rounded-lg bg-[#00e054] hover:bg-[#00c84b] text-black text-xs font-bold flex items-center gap-1.5 shadow-sm">
-              <i class="fa-solid fa-download text-[11px]"></i><span>Exportar PNG</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="px-4 sm:px-5 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div class="flex items-center gap-1 overflow-x-auto mv-no-scrollbar -mb-px pt-1">
-            ${subLists.map((sub) => {
-              const isAct = sub.id === tier.id;
-              const rankedCount = (sub.rows || []).reduce((acc, r) => acc + (r.itemIds || []).length, 0);
-              return `
-                <button type="button" onclick="TierListsModule.selectSubList('${sub.id}')"
-                        class="flex-shrink-0 px-3 py-2.5 text-xs font-semibold transition-colors flex items-center gap-1.5 border-b-2 ${
-                          isAct ? 'text-white border-[#00e054]' : 'text-[#8c9baa] hover:text-white border-transparent'
-                        }">
-                  <span>${esc(sub.name)}</span>
-                  ${rankedCount > 0 ? `<span class="text-[10px] mv-tabular ${isAct ? 'text-[#00e054]' : 'text-[#637180]'}">${rankedCount}</span>` : ''}
-                </button>
-              `;
-            }).join('')}
-
-            <button type="button" onclick="TierListsModule.openDialog('createSub')"
-                    class="flex-shrink-0 ml-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[#7c8a99] hover:text-white hover:bg-white/[0.05] flex items-center gap-1">
-              <i class="fa-solid fa-plus text-[10px]"></i><span class="hidden sm:inline">Sub-lista</span>
-            </button>
-          </div>
-
-          <div class="flex items-center justify-between sm:justify-end gap-2 py-2 sm:py-1.5 border-t sm:border-t-0 border-white/[0.05]">
-            <div class="flex items-center gap-1.5 text-[11px]">
-              <div class="inline-flex bg-[#14181c] p-0.5 rounded-lg border border-white/[0.06]">
-                <button type="button" onclick="TierListsModule.setRatio('poster')"
-                        class="px-2 py-1 rounded-md font-semibold ${tlState.thumbRatio === 'poster' ? 'bg-[#2a333e] text-white' : 'text-[#7c8a99] hover:text-white'}">2:3</button>
-                <button type="button" onclick="TierListsModule.setRatio('square')"
-                        class="px-2 py-1 rounded-md font-semibold ${tlState.thumbRatio === 'square' ? 'bg-[#2a333e] text-white' : 'text-[#7c8a99] hover:text-white'}">1:1</button>
-              </div>
-
-              <div class="inline-flex bg-[#14181c] p-0.5 rounded-lg border border-white/[0.06]">
-                <button type="button" onclick="TierListsModule.setSize('sm')" class="px-2 py-1 rounded-md font-semibold ${tlState.thumbSize === 'sm' ? 'bg-[#2a333e] text-white' : 'text-[#7c8a99] hover:text-white'}">S</button>
-                <button type="button" onclick="TierListsModule.setSize('md')" class="px-2 py-1 rounded-md font-semibold ${tlState.thumbSize === 'md' ? 'bg-[#2a333e] text-white' : 'text-[#7c8a99] hover:text-white'}">M</button>
-                <button type="button" onclick="TierListsModule.setSize('lg')" class="px-2 py-1 rounded-md font-semibold ${tlState.thumbSize === 'lg' ? 'bg-[#2a333e] text-white' : 'text-[#7c8a99] hover:text-white'}">L</button>
-              </div>
-            </div>
-
-            <div class="relative mv-tl-popover">
-              <button type="button" onclick="TierListsModule.toggleMenu(event, 'sublist')"
-                      class="h-7 px-2 rounded-lg text-[#8c9baa] hover:text-white hover:bg-white/[0.07] flex items-center text-xs">
-                <i class="fa-solid fa-ellipsis-vertical"></i>
-              </button>
-              ${tlState.openMenu === 'sublist' ? `
-                <div class="mv-anim-in absolute right-0 mt-1.5 w-52 rounded-xl bg-[#222a33] border border-white/10 shadow-2xl py-1.5 z-40 text-xs">
-                  <div class="px-3.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#7c8a99] truncate">
-                    Sub-lista: ${esc(tier.name)}
-                  </div>
-                  <button type="button" onclick="TierListsModule.openDialog('renameSub')" class="w-full px-3.5 py-2 text-left text-white hover:bg-white/[0.07] flex items-center gap-2.5">
-                    <i class="fa-solid fa-pen text-[#9ab] w-3.5"></i><span>Renombrar sub-lista</span>
-                  </button>
-                  ${groups.length > 1 ? `
-                    <button type="button" onclick="TierListsModule.openDialog('moveSub')" class="w-full px-3.5 py-2 text-left text-white hover:bg-white/[0.07] flex items-center gap-2.5">
-                      <i class="fa-solid fa-folder-tree text-[#40bcf4] w-3.5"></i><span>Mover a otra categoría</span>
-                    </button>
-                  ` : ''}
-                  <button type="button" onclick="TierListsModule.openDialog('clearSub')" class="w-full px-3.5 py-2 text-left text-white hover:bg-white/[0.07] flex items-center gap-2.5">
-                    <i class="fa-solid fa-rotate-left text-[#ff9f43] w-3.5"></i><span>Vaciar tablero</span>
-                  </button>
-                  <div class="my-1 border-t border-white/[0.07]"></div>
-                  <button type="button" onclick="TierListsModule.openDialog('deleteSub')" class="w-full px-3.5 py-2 text-left text-red-300 hover:bg-red-500/15 flex items-center gap-2.5">
-                    <i class="fa-solid fa-trash-can w-3.5"></i><span>Eliminar sub-lista</span>
-                  </button>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- BARRA FLOTANTE DE ASIGNACIÓN EN 1 TOQUE -->
-      ${selectedItemObj ? `
-        <div class="sticky top-16 z-30 bg-[#181e25]/95 backdrop-blur-md border border-[#00e054]/60 rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-2xl">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <img src="${selectedItemObj.coverData || ''}" class="w-7 h-9 object-cover rounded border border-white/20 flex-shrink-0" />
-            <span class="text-xs font-bold text-white truncate max-w-[170px]">${esc(selectedItemObj.title || 'Imagen')}</span>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            ${selectedInRow ? `
-              <button type="button" onclick="TierListsModule.moveSelectedInRow(-1)" title="Mover a la izquierda"
-                      class="w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-white text-xs font-black">◀</button>
-              <button type="button" onclick="TierListsModule.moveSelectedInRow(1)" title="Mover a la derecha"
-                      class="w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-white text-xs font-black mr-1">▶</button>
-            ` : ''}
-            ${(tier.rows || []).map((r) => `
-              <button type="button" onclick="TierListsModule.quickAssign('${r.id}')" style="background:${r.color}"
-                      class="min-w-[28px] h-7 px-2 rounded-lg text-black font-black text-xs shadow-sm hover:opacity-90">
-                ${esc(r.label)}
-              </button>
-            `).join('')}
-            <button type="button" onclick="TierListsModule.quickUnrank()" class="h-7 px-2.5 rounded-lg bg-[#2a333e] hover:bg-[#35404d] text-white text-xs font-semibold">Bandeja</button>
-            ${selectedItemObj.isCustom ? `
-              <button type="button" onclick="TierListsModule.openDialog('deleteCustomImg', '${selectedItemObj.id}')" title="Eliminar imagen subida"
-                      class="w-7 h-7 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs flex items-center justify-center border border-red-500/30">
-                <i class="fa-solid fa-trash-can"></i>
-              </button>
-            ` : ''}
-            <button type="button" onclick="TierListsModule.clearSelection()" class="w-7 h-7 rounded-lg text-[#9ab] hover:text-white hover:bg-white/[0.06] flex items-center justify-center text-xs">✕</button>
-          </div>
-        </div>
-      ` : ''}
-
-      <!-- NIVEL 3: TABLERO -->
-      <div id="tier-board" class="rounded-2xl overflow-hidden border border-white/[0.08] bg-[#101418] divide-y divide-white/[0.07] shadow-xl w-full">
-        ${(tier.rows || []).map((row) => {
-          const rowItems = (row.itemIds || []).map((id) => getAnyTierItem(id)).filter(Boolean);
-          return `
-            <div data-row-id="${row.id}"
-                 ondragover="TierListsModule.onRowDragOver(event, '${row.id}')"
-                 ondragleave="TierListsModule.onRowDragLeave(event)"
-                 ondrop="TierListsModule.onRowDrop(event, '${row.id}')"
-                 class="flex min-h-[78px] bg-[#161b21] transition-colors">
-              <div draggable="true"
-                   ondragstart="TierListsModule.onRowDragStart(event, '${row.id}')"
-                   ondragend="TierListsModule.onRowDragEnd()"
-                   onclick="TierListsModule.onTapRow('${row.id}')"
-                   title="Arrastra para reordenar esta fila"
-                   style="background-color:${row.color}"
-                   class="mv-tier-handle w-16 sm:w-24 flex-shrink-0 flex items-center justify-center p-2 text-black font-black text-center text-sm sm:text-lg leading-tight break-words">
-                <span>${esc(row.label)}</span>
-              </div>
-
-              <div onclick="TierListsModule.onTapRow('${row.id}')"
-                   ondragover="event.preventDefault()"
-                   ondrop="TierListsModule.onCoverDropToRow(event, '${row.id}')"
-                   class="flex-1 p-1.5 sm:p-2 flex flex-wrap items-center gap-1.5 min-h-[78px] cursor-pointer hover:bg-white/[0.015] min-w-0">
-                ${rowItems.map((item) => renderThumbHTML(item, row.id)).join('')}
-              </div>
-
-              <div class="w-9 flex-shrink-0 flex items-center justify-center border-l border-white/[0.05] bg-[#13171c]">
-                <button type="button" onclick="TierListsModule.openRowConfig('${row.id}')" title="Configurar fila"
-                        class="w-7 h-7 rounded-lg text-[#6e7d8c] hover:text-white hover:bg-white/[0.06] flex items-center justify-center text-xs">
-                  <i class="fa-solid fa-sliders"></i>
-                </button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-
-      <!-- NIVEL 4: BANDEJA DUAL (CATÁLOGO + MIS IMÁGENES) -->
-      <div class="bg-[#1b2128] rounded-2xl border border-white/[0.08] overflow-hidden w-full">
-        <div class="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
-          <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.06]">
-            <button type="button" onclick="TierListsModule.setTrayTab('catalog')"
-                    class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
-                      tlState.trayTab === 'catalog' ? 'bg-[#262f3a] text-white shadow-sm' : 'text-[#8c9baa] hover:text-white'
-                    }">
-              <i class="fa-solid fa-layer-group text-[11px]"></i><span>Mi catálogo</span>
-            </button>
-            <button type="button" onclick="TierListsModule.setTrayTab('custom')"
-                    class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 ${
-                      tlState.trayTab === 'custom' ? 'bg-[#262f3a] text-white shadow-sm' : 'text-[#8c9baa] hover:text-white'
-                    }">
-              <i class="fa-regular fa-images text-[11px]"></i>
-              <span>Mis imágenes</span>
-              <span class="text-[10px] opacity-70">(${customCountHere})</span>
-            </button>
-          </div>
-
-          <label class="cursor-pointer h-8 px-3.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-white font-semibold text-xs border border-white/10 flex items-center gap-2 transition-colors">
-            <i class="fa-solid fa-cloud-arrow-up text-[#40bcf4]"></i>
-            <span>Subir imágenes</span>
-            <input type="file" accept="image/*" multiple onchange="TierListsModule.handleMultiUpload(event)" class="hidden" />
-          </label>
-        </div>
-
-        <div class="p-3.5 space-y-3">
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="relative flex-1 min-w-[160px]">
-              <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-[#6e7d8c] text-xs pointer-events-none"></i>
-              <input id="mv-tray-search-inp" type="text" value="${esc(tlState.trayQuery)}"
-                     oninput="TierListsModule.setTrayQuery(this.value)"
-                     placeholder="Filtrar imágenes en bandeja..."
-                     class="w-full h-8 pl-8 pr-3 rounded-lg bg-[#14181c] border border-white/[0.07] text-white text-xs placeholder:text-[#6e7d8c] focus:outline-none focus:border-white/25" />
-            </div>
-
-            ${tlState.trayTab === 'custom' ? `
-              <select onchange="TierListsModule.setCustomScope(this.value)"
-                      class="h-8 bg-[#14181c] text-[#dce4ec] text-xs px-2.5 rounded-lg border border-white/[0.07] focus:outline-none">
-                <option value="sublist" ${tlState.customScope === 'sublist' ? 'selected' : ''}>Solo de "${esc(tier.name)}"</option>
-                <option value="group" ${tlState.customScope === 'group' ? 'selected' : ''}>Todas en "${esc(activeGroup)}"</option>
-              </select>
-            ` : `
-              <select onchange="TierListsModule.setTrayFormat(this.value)"
-                      class="h-8 bg-[#14181c] text-[#dce4ec] text-xs px-2.5 rounded-lg border border-white/[0.07] focus:outline-none">
-                <option value="all" ${tlState.trayFormat === 'all' ? 'selected' : ''}>Todos los formatos</option>
-                ${FORMATS.map((f) => `<option value="${f.id}" ${tlState.trayFormat === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
-              </select>
-
-              <select onchange="TierListsModule.setTrayFranchise(this.value)"
-                      class="h-8 bg-[#14181c] text-[#dce4ec] text-xs px-2.5 rounded-lg border border-white/[0.07] focus:outline-none max-w-[195px]">
-                <option value="all" ${tlState.trayFranchise === 'all' ? 'selected' : ''}>Todas las franquicias</option>
-                ${franchises.map((f) => `<option value="${f.id}" ${tlState.trayFranchise === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
-              </select>
-            `}
-          </div>
-
-          <div id="tier-unranked-tray"
-               ondragover="event.preventDefault()"
-               ondrop="TierListsModule.onCoverDropToTray(event)"
-               class="min-h-[96px] p-2.5 rounded-xl bg-[#14181c] border border-white/[0.06] flex flex-wrap gap-1.5 items-center w-full">
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-
-  renderTrayGridOnly();
-  renderTierSubModalIfNeeded();
+function getPosterSizeClasses() {
+  const sz = appState.settings?.tierPosterSize || 'compact';
+  if (sz === 'large') return 'w-20 sm:w-24';
+  if (sz === 'normal') return 'w-16 sm:w-20';
+  return 'w-14 sm:w-16';
 }
 
 export function closeTierSubModals() {
-  tlState.editingRowId = null;
-  tlState.dialog = null;
-  tlState.openMenu = null;
+  tlUI.modal = null;
   const host = document.getElementById('modal-sub');
   if (host) {
     host.classList.add('hidden');
@@ -478,643 +143,1169 @@ export function closeTierSubModals() {
   }
 }
 
-function renderTierSubModalIfNeeded() {
-  const host = document.getElementById('modal-sub');
+export function renderTierListsView() {
+  ensureTierSettings();
+  const host = document.getElementById('view-tierlists');
   if (!host) return;
-  const tier = getActiveSubList();
 
-  if (tlState.editingRowId) {
-    const rows = tier.rows || [];
-    const idx = rows.findIndex((r) => r.id === tlState.editingRowId);
-    const row = rows[idx];
-    if (!row) {
-      tlState.editingRowId = null;
-      return;
-    }
+  const tl = getActiveTierList();
+  const groups = appState.settings.tierGroups;
+  const listsInGroup = tlUI.activeGroup === 'all'
+    ? appState.tierLists
+    : appState.tierLists.filter((t) => t.group === tlUI.activeGroup);
 
-    host.innerHTML = `
-      <div class="mv-anim-in bg-[#1b2128] border border-white/10 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
-        <div class="flex items-center justify-between">
-          <h3 class="text-sm font-extrabold text-white">Editar fila</h3>
-          <button type="button" onclick="TierListsModule.closeModal()" class="w-7 h-7 rounded-lg text-[#9ab] hover:text-white hover:bg-white/[0.06] flex items-center justify-center">
-            <i class="fa-solid fa-xmark"></i>
-          </button>
-        </div>
+  const placedSet = getPlacedTokensSet(tl);
+  const selectedDisp = tlUI.selectedToken ? resolveTierItemDisplay(tlUI.selectedToken) : null;
+  if (tlUI.selectedToken && !selectedDisp) tlUI.selectedToken = null;
 
-        <div class="space-y-3.5">
-          <div>
-            <label class="block text-[11px] font-semibold text-[#9ab] mb-1.5">Nombre de la fila</label>
-            <input id="mv-row-label-inp" type="text" value="${esc(row.label)}"
-                   onkeydown="if(event.key==='Enter') TierListsModule.saveRowLabel('${row.id}')"
-                   class="w-full px-3 py-2 rounded-xl bg-[#14181c] border border-white/10 text-white font-bold text-sm focus:outline-none focus:border-[#00e054]" />
+  const sizeMode = appState.settings.tierPosterSize || 'compact';
+
+  host.innerHTML = `
+    <div class="space-y-4 w-full">
+      <!-- Cabecera: Grupos y Selector de Tier Lists -->
+      <div class="bg-[#1b2128] rounded-2xl border border-white/[0.08] p-3.5 sm:p-4 space-y-3 shadow-lg">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 overflow-x-auto mv-no-scrollbar pb-0.5">
+            <button type="button" onclick="TierListsModule.setGroup('all')"
+                    class="flex-shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors ${
+                      tlUI.activeGroup === 'all' ? 'bg-lb-blue text-black' : 'bg-[#12161b] text-[#9ab] hover:text-white'
+                    }">
+              Todas (${appState.tierLists.length})
+            </button>
+            ${groups.map((g) => {
+              const cnt = appState.tierLists.filter((t) => t.group === g).length;
+              const isAct = tlUI.activeGroup === g;
+              return `
+                <button type="button" onclick="TierListsModule.setGroup('${esc(g)}')"
+                        class="flex-shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold transition-colors ${
+                          isAct ? 'bg-lb-blue text-black' : 'bg-[#12161b] text-[#9ab] hover:text-white'
+                        }">
+                  ${esc(g)} <span class="opacity-70 mv-tabular">(${cnt})</span>
+                </button>
+              `;
+            }).join('')}
+            <button type="button" onclick="TierListsModule.openModal('newGroup')"
+                    class="flex-shrink-0 px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] text-xs font-bold text-[#9ab] hover:text-white">
+              + Categoría
+            </button>
           </div>
 
-          <div>
-            <label class="block text-[11px] font-semibold text-[#9ab] mb-2">Color</label>
-            <div class="flex flex-wrap items-center gap-2">
-              ${PRESET_COLORS.map((c) => `
-                <button type="button" onclick="TierListsModule.setRowColor('${row.id}', '${c}')"
-                        style="background:${c}"
-                        class="w-6 h-6 rounded-full transition-transform ${row.color.toLowerCase() === c ? 'ring-2 ring-white ring-offset-2 ring-offset-[#1b2128] scale-105' : 'hover:scale-110'}"></button>
-              `).join('')}
-              <label class="w-6 h-6 rounded-full border border-white/25 flex items-center justify-center cursor-pointer overflow-hidden" title="Color personalizado">
-                <input type="color" value="${row.color}" onchange="TierListsModule.setRowColor('${row.id}', this.value)" class="opacity-0 w-0 h-0" />
-                <i class="fa-solid fa-eye-dropper text-[10px] text-white"></i>
-              </label>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="TierListsModule.openModal('newList')"
+                    class="h-8 px-3 rounded-xl bg-[#00e054] hover:bg-[#00c84b] text-black text-xs font-extrabold flex items-center gap-1.5 shadow">
+              <i class="fa-solid fa-plus"></i><span>Nueva Tier List</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Píldoras de Listas dentro de la Categoría -->
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+          <div class="flex items-center gap-1.5 overflow-x-auto mv-no-scrollbar">
+            ${listsInGroup.map((itemTl) => {
+              const isAct = tl && itemTl.id === tl.id;
+              return `
+                <button type="button" onclick="TierListsModule.selectList('${itemTl.id}')"
+                        class="flex-shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                          isAct
+                            ? 'bg-[#262f3a] text-white border-lb-blue/60 shadow'
+                            : 'bg-[#13171d] text-[#8c9baa] hover:text-white border-white/[0.06]'
+                        }">
+                  <i class="fa-solid fa-ranking-star mr-1 ${isAct ? 'text-lb-blue' : 'opacity-50'}"></i>${esc(itemTl.name)}
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${tl ? `
+            <div class="flex flex-wrap items-center gap-1.5">
+              <div class="inline-flex bg-[#12161b] p-0.5 rounded-lg border border-white/[0.07] text-[10.5px]">
+                ${[
+                  { id: 'compact', label: 'S' },
+                  { id: 'normal',  label: 'M' },
+                  { id: 'large',   label: 'L' }
+                ].map((sz) => `
+                  <button type="button" onclick="TierListsModule.setPosterSize('${sz.id}')"
+                          class="px-2 py-1 rounded font-black ${sizeMode === sz.id ? 'bg-[#262f3a] text-white' : 'text-[#7c8a99] hover:text-white'}">${sz.label}</button>
+                `).join('')}
+              </div>
+
+              <button type="button" onclick="TierListsModule.toggleBoardLabels()"
+                      title="Mostrar/ocultar nombres en el tablero"
+                      class="h-8 px-2.5 rounded-lg border text-[11px] font-bold ${
+                        tlUI.showLabelsOnBoard ? 'bg-[#262f3a] text-white border-white/20' : 'bg-[#12161b] text-[#8c9baa] border-white/[0.07]'
+                      }">
+                Aa
+              </button>
+
+              <button type="button" onclick="TierListsModule.toggleBoardRatings()"
+                      title="Mostrar/ocultar notas ★ en el tablero"
+                      class="h-8 px-2.5 rounded-lg border text-[11px] font-bold ${
+                        tlUI.showRatingsOnBoard ? 'bg-[#262f3a] text-amber-300 border-amber-400/35' : 'bg-[#12161b] text-[#8c9baa] border-white/[0.07]'
+                      }">
+                ★
+              </button>
+
+              <button type="button" onclick="TierListsModule.openModal('editList')" title="Editar nombre o categoría"
+                      class="h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-[#dce4ec] text-xs">
+                <i class="fa-solid fa-pen"></i>
+              </button>
+              <button type="button" onclick="TierListsModule.addRow()" title="Añadir fila"
+                      class="h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-[#dce4ec] text-xs font-bold">
+                + Fila
+              </button>
+              <button type="button" onclick="TierListsModule.clearBoard()" title="Devolver todas a la bandeja"
+                      class="h-8 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.12] text-[#9ab] hover:text-white text-xs font-semibold">
+                Vaciar
+              </button>
+              <button type="button" onclick="TierListsModule.exportPNG()"
+                      class="h-8 px-3 rounded-lg bg-[#00e054] hover:bg-[#00c84b] text-black text-xs font-extrabold flex items-center gap-1 shadow">
+                <i class="fa-solid fa-download text-[10px]"></i><span>PNG</span>
+              </button>
+              ${appState.tierLists.length > 1 ? `
+                <button type="button" onclick="TierListsModule.deleteList()" title="Eliminar Tier List"
+                        class="h-8 px-2.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs">
+                  <i class="fa-solid fa-trash-can"></i>
+                </button>
+              ` : ''}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- Barra Rápida Táctil cuando hay una Ficha Seleccionada -->
+      ${(tl && selectedDisp) ? `
+        <div class="sticky top-14 z-30 bg-[#18202a]/95 backdrop-blur-md border border-[#00e054]/60 rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xl">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-8 h-11 rounded-lg overflow-hidden bg-[#101419] border border-white/20 flex-shrink-0">
+              ${selectedDisp.coverData ? `<img src="${selectedDisp.coverData}" class="w-full h-full object-cover" />` : ''}
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-extrabold text-white truncate max-w-[180px] sm:max-w-[280px]">${esc(selectedDisp.title)}</div>
+              <div class="text-[10px] text-[#7dd3fc] font-bold">Toca una fila para colocarla o usa los botones:</div>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-2 pt-1">
-            <button type="button" onclick="TierListsModule.moveRowPos('${row.id}', -1)" ${idx === 0 ? 'disabled' : ''}
-                    class="py-2 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-35 text-white text-xs font-semibold">▲ Subir fila</button>
-            <button type="button" onclick="TierListsModule.moveRowPos('${row.id}', 1)" ${idx === rows.length - 1 ? 'disabled' : ''}
-                    class="py-2 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-35 text-white text-xs font-semibold">▼ Bajar fila</button>
-            <button type="button" onclick="TierListsModule.clearSingleRow('${row.id}')"
-                    class="py-2 px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-[#dce4ec] text-xs font-semibold">Vaciar fila</button>
-            <button type="button" onclick="TierListsModule.deleteSingleRow('${row.id}')" ${rows.length <= 1 ? 'disabled' : ''}
-                    class="py-2 px-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 disabled:opacity-35 text-red-300 text-xs font-semibold border border-red-500/20">Eliminar fila</button>
+          <div class="flex flex-wrap items-center gap-1">
+            ${placedSet.has(selectedDisp.id) ? `
+              <button type="button" onclick="TierListsModule.shiftSelected(-1)" class="w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white/15 text-white text-xs font-black">◀</button>
+              <button type="button" onclick="TierListsModule.shiftSelected(1)" class="w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-white/15 text-white text-xs font-black mr-0.5">▶</button>
+            ` : ''}
+
+            ${tl.rows.map((r) => `
+              <button type="button" onclick="TierListsModule.placeTokenInRow('${esc(selectedDisp.id)}', '${r.id}')"
+                      style="background:${r.color}"
+                      class="h-7 px-2.5 rounded-lg text-black font-black text-xs shadow hover:opacity-90">
+                ${esc(r.label)}
+              </button>
+            `).join('')}
+
+            ${placedSet.has(selectedDisp.id) ? `
+              <button type="button" onclick="TierListsModule.unrankToken('${esc(selectedDisp.id)}')"
+                      class="h-7 px-2.5 rounded-lg bg-[#2a333e] hover:bg-[#364250] text-white text-[11px] font-bold">
+                Bandeja
+              </button>
+            ` : ''}
+
+            ${selectedDisp.sourceType === 'vault' && selectedDisp.entityId ? `
+              <button type="button" onclick="App.openVaultEntity('${selectedDisp.entityId}')"
+                      title="Abrir Perfil Maestro en La Bóveda"
+                      class="h-7 px-2.5 rounded-lg bg-[#feca57]/20 hover:bg-[#feca57] text-[#feca57] hover:text-black border border-[#feca57]/40 text-[11px] font-extrabold transition-colors">
+                <i class="fa-solid fa-vault mr-1"></i>Bóveda
+              </button>
+            ` : ''}
+
+            <button type="button" onclick="TierListsModule.clearSelection()" class="w-7 h-7 rounded-lg text-[#9ab] hover:text-white text-xs">✕</button>
           </div>
         </div>
+      ` : ''}
 
-        <div class="flex justify-end gap-2 pt-3 border-t border-white/[0.07]">
-          <button type="button" onclick="TierListsModule.closeModal()" class="px-3.5 py-2 rounded-xl bg-white/[0.05] text-white text-xs font-semibold">Cancelar</button>
-          <button type="button" onclick="TierListsModule.saveRowLabel('${row.id}')" class="px-4 py-2 rounded-xl bg-[#00e054] text-black font-bold text-xs">Guardar</button>
+      <!-- Tablero de Filas de la Tier List -->
+      ${tl ? renderTierBoardHTML(tl) : ''}
+
+      <!-- Bandeja Inferior con 3 Fuentes (Mi Catálogo | La Bóveda | Mis Imágenes) -->
+      ${tl ? renderTraySectionHTML(tl, placedSet) : ''}
+    </div>
+  `;
+}
+
+function renderTierCardHTML(token, inBoard = false) {
+  const disp = resolveTierItemDisplay(token);
+  if (!disp) return '';
+
+  const isSelected = tlUI.selectedToken === token;
+  const sizeCls = getPosterSizeClasses();
+  const showName = disp.sourceType === 'vault'
+    ? (inBoard ? tlUI.showLabelsOnBoard : true)
+    : (disp.showOverlayLabel || (inBoard && tlUI.showLabelsOnBoard));
+  const showRate = (inBoard ? tlUI.showRatingsOnBoard : true) && disp.rating > 0;
+
+  return `
+    <div draggable="true"
+         ondragstart="TierListsModule.onCardDragStart(event, '${esc(token)}')"
+         ondragover="event.preventDefault(); event.stopPropagation();"
+         ondrop="TierListsModule.onDropOnCard(event, '${esc(token)}')"
+         onclick="TierListsModule.selectToken(event, '${esc(token)}')"
+         title="${esc(disp.title)}${disp.rating > 0 ? ` · ★ ${disp.rating.toFixed(1)}` : ''}"
+         class="relative ${sizeCls} aspect-[2/3] rounded-lg overflow-hidden bg-[#14181c] border ${
+           isSelected ? 'border-[#00e054] ring-2 ring-[#00e054]/50 scale-105 z-20' : 'border-white/15 hover:border-white/40'
+         } shadow-md cursor-pointer flex-shrink-0 transition-transform select-none group">
+      ${disp.coverData
+        ? `<img src="${disp.coverData}" alt="${esc(disp.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover pointer-events-none" />`
+        : `<div class="w-full h-full flex items-center justify-center p-1 text-center text-[10px] font-extrabold text-white bg-[#1e2631]">${esc(disp.shortLabel)}</div>`
+      }
+
+      ${disp.sourceType === 'vault' && disp.subBadge ? `
+        <span class="absolute top-1 left-1 px-1 py-[0.5px] rounded bg-black/80 text-[8px] font-black uppercase truncate max-w-[75%]"
+              style="color:${disp.accent}">
+          ${esc(disp.subBadge)}
+        </span>
+      ` : ''}
+
+      ${showRate ? `
+        <span class="absolute top-1 right-1 px-1 py-[0.5px] rounded bg-black/85 text-[8.5px] font-black mv-tabular"
+              style="color:${getTrafficColor(disp.rating)}">
+          ★${disp.rating.toFixed(1)}
+        </span>
+      ` : ''}
+
+      ${showName ? `
+        <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent pt-4 pb-1 px-1 pointer-events-none">
+          <div class="text-[9px] sm:text-[9.5px] font-extrabold text-white text-center leading-tight line-clamp-2 drop-shadow">
+            ${esc(disp.shortLabel)}
+          </div>
         </div>
-      </div>
-    `;
-    host.classList.remove('hidden');
-    host.onclick = (e) => { if (e.target === host) closeTierSubModals(); };
-    return;
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderTierBoardHTML(tl) {
+  return `
+    <div class="rounded-2xl overflow-hidden border border-white/12 bg-[#101419] divide-y divide-white/[0.08] shadow-xl">
+      ${(tl.rows || []).map((row, idx) => {
+        const validIds = (row.itemIds || []).filter((tok) => Boolean(resolveTierItemDisplay(tok)));
+        if (validIds.length !== (row.itemIds || []).length) {
+          row.itemIds = validIds;
+        }
+
+        return `
+          <div class="flex min-h-[96px] sm:min-h-[108px] bg-[#161b22]">
+            <!-- Cabecera de Fila -->
+            <div onclick="TierListsModule.onRowTap('${row.id}')"
+                 style="background:${row.color}"
+                 class="w-16 sm:w-24 flex-shrink-0 p-1.5 flex flex-col items-center justify-between text-black select-none cursor-pointer relative group">
+              <div class="w-full flex items-center justify-between opacity-0 group-hover:opacity-100 transition-opacity">
+                <button type="button" onclick="event.stopPropagation(); TierListsModule.moveRow('${row.id}', -1)" ${idx === 0 ? 'disabled' : ''}
+                        class="w-5 h-5 rounded bg-black/20 hover:bg-black/35 text-[9px] font-black disabled:opacity-25">▲</button>
+                <button type="button" onclick="event.stopPropagation(); TierListsModule.openRowEdit('${row.id}')"
+                        class="w-5 h-5 rounded bg-black/20 hover:bg-black/35 text-[9px]"><i class="fa-solid fa-gear"></i></button>
+              </div>
+
+              <span class="text-sm sm:text-base font-black text-center leading-tight break-words px-0.5">
+                ${esc(row.label)}
+              </span>
+
+              <div class="w-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                <button type="button" onclick="event.stopPropagation(); TierListsModule.moveRow('${row.id}', 1)" ${idx === tl.rows.length - 1 ? 'disabled' : ''}
+                        class="w-5 h-5 rounded bg-black/20 hover:bg-black/35 text-[9px] font-black disabled:opacity-25">▼</button>
+              </div>
+            </div>
+
+            <!-- Carril de Tarjetas -->
+            <div onclick="TierListsModule.onRowTap('${row.id}')"
+                 ondragover="event.preventDefault()"
+                 ondrop="TierListsModule.onDropToRow(event, '${row.id}')"
+                 class="flex-1 p-2 sm:p-2.5 flex flex-wrap items-center gap-2 min-h-[96px] hover:bg-white/[0.015] transition-colors">
+              ${validIds.map((tok) => renderTierCardHTML(tok, true)).join('')}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+/* --------------------------------------------------------------------------
+ * BANDEJA INFERIOR CON EMBUDO DE 3 FILTROS PARA LA BÓVEDA
+ * -------------------------------------------------------------------------- */
+function computeVaultTrayTokens(placedSet) {
+  const store = ensureVaultStore();
+  const q = tlUI.traySearch.trim().toLowerCase();
+
+  // Paso 1: Filtrar entidades por Origen
+  const folderSet = (tlUI.vltOriginMode === 'folder_codex' && tlUI.vltFolder !== 'all')
+    ? getDescendantFolderSet(tlUI.vltFolder, store.folders)
+    : null;
+
+  const matchingEntities = store.entities.filter((ent) => {
+    // Paso 2: Pilar
+    if (tlUI.vltKind !== 'all' && ent.kind !== tlUI.vltKind) return false;
+
+    // Paso 1: Origen
+    if (tlUI.vltOriginMode === 'folder_codex') {
+      if (folderSet && (!ent.folderId || !folderSet.has(ent.folderId))) return false;
+      if (tlUI.vltCodex !== 'all' && !(ent.codexIds || []).includes(tlUI.vltCodex)) return false;
+    } else {
+      if (tlUI.vltWork !== 'all') {
+        const wIds = getEffectiveWorkIdsForEntity(ent);
+        if (!wIds.includes(tlUI.vltWork)) return false;
+      } else if (tlUI.vltFranchise !== 'all') {
+        const fIds = getEffectiveFranchiseIdsForEntity(ent);
+        if (!fIds.includes(tlUI.vltFranchise)) return false;
+      }
+    }
+    return true;
+  });
+
+  // Paso 3: Desglosar según la Capa elegida ('master' | 'ver' | 'form' | 'tech')
+  const tokens = [];
+
+  matchingEntities.forEach((ent) => {
+    if (tlUI.vltLayer === 'master') {
+      tokens.push(`vlt::master::${ent.id}`);
+    } else if (tlUI.vltLayer === 'ver') {
+      (ent.versions || []).forEach((ver) => {
+        // Si se filtró por una obra concreta y la versión tiene obras propias, mostrar solo las versiones de esa obra
+        if (
+          tlUI.vltOriginMode === 'work_fr' &&
+          tlUI.vltWork !== 'all' &&
+          Array.isArray(ver.workIds) &&
+          ver.workIds.length > 0 &&
+          !ver.workIds.includes(tlUI.vltWork)
+        ) {
+          return;
+        }
+        tokens.push(`vlt::ver::${ent.id}::${ver.id}`);
+      });
+    } else if (tlUI.vltLayer === 'form') {
+      (ent.versions || []).forEach((ver) => {
+        if (
+          tlUI.vltOriginMode === 'work_fr' &&
+          tlUI.vltWork !== 'all' &&
+          Array.isArray(ver.workIds) &&
+          ver.workIds.length > 0 &&
+          !ver.workIds.includes(tlUI.vltWork)
+        ) {
+          return;
+        }
+        (ver.forms || []).forEach((fm) => {
+          tokens.push(`vlt::form::${ent.id}::${ver.id}::${fm.id}`);
+        });
+      });
+    } else if (tlUI.vltLayer === 'tech') {
+      (ent.techniques || []).forEach((tc) => {
+        tokens.push(`vlt::tech::${ent.id}::${tc.id}`);
+      });
+    }
+  });
+
+  return tokens.filter((tok) => {
+    if (placedSet.has(tok)) return false;
+    if (!q) return true;
+    const disp = resolveTierItemDisplay(tok);
+    return Boolean(disp && `${disp.title} ${disp.subBadge || ''}`.toLowerCase().includes(q));
+  });
+}
+
+function computeCatalogTrayTokens(placedSet) {
+  const q = tlUI.traySearch.trim().toLowerCase();
+  const franchises = appState.settings?.franchiseHubV3?.list || [];
+  let frWorkSet = null;
+  if (tlUI.catFranchise !== 'all') {
+    const fr = franchises.find((x) => x.id === tlUI.catFranchise);
+    frWorkSet = new Set((fr?.entries || []).map((e) => e.itemId));
   }
 
-  if (tlState.dialog) {
-    const d = tlState.dialog;
-    const groups = appState.settings.tierGroups;
-    const activeGroup = tlState.activeGroup;
-    let title = '';
-    let subtitle = '';
-    let bodyHtml = '';
-    let confirmLabel = 'Guardar';
-    let danger = false;
+  return (appState.items || [])
+    .filter((w) => {
+      if (placedSet.has(w.id)) return false;
+      if (tlUI.catFormat !== 'all' && w.format !== tlUI.catFormat) return false;
+      if (tlUI.catStatus !== 'all' && w.status !== tlUI.catStatus) return false;
+      if (frWorkSet && !frWorkSet.has(w.id)) return false;
+      if (q && !`${w.title || ''} ${w.gotyYear || ''} ${w.platform || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .map((w) => w.id);
+}
 
-    if (d.type === 'createGroup') {
-      title = 'Nueva categoría';
-      subtitle = 'Agrupa varias Tier Lists bajo un mismo tema o franquicia.';
-      confirmLabel = 'Crear categoría';
-      bodyHtml = `
-        <div class="space-y-3">
-          <div>
-            <label class="block text-[11px] font-semibold text-[#9ab] mb-1.5">Nombre de la categoría</label>
-            <input id="mv-dialog-input" type="text" placeholder="Ej: Persona, Zelda, Anime..."
-                   onkeydown="if(event.key==='Enter') TierListsModule.submitDialog()"
-                   class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-[#00e054]" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-[#9ab] mb-1.5">Primera sub-lista</label>
-            <input id="mv-dialog-input-2" type="text" value="Juegos" placeholder="Ej: Juegos, Personajes, Jefes, OST..."
-                   onkeydown="if(event.key==='Enter') TierListsModule.submitDialog()"
-                   class="w-full px-3.5 py-2 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs font-semibold focus:outline-none focus:border-[#00e054]" />
-          </div>
-        </div>
-      `;
-    } else if (d.type === 'renameGroup') {
-      title = 'Renombrar categoría';
-      bodyHtml = `<input id="mv-dialog-input" type="text" value="${esc(activeGroup)}"
-                         onkeydown="if(event.key==='Enter') TierListsModule.submitDialog()"
-                         class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-[#00e054]" />`;
-    } else if (d.type === 'deleteGroup') {
-      title = `¿Eliminar "${activeGroup}"?`;
-      subtitle = 'Se eliminarán sus sub-listas e imágenes subidas exclusivas. Tu Estantería permanece intacta.';
-      confirmLabel = 'Eliminar categoría';
-      danger = true;
-    } else if (d.type === 'createSub') {
-      title = `Nueva sub-lista en ${activeGroup}`;
-      subtitle = 'Crea una pestaña independiente dentro de esta misma categoría.';
-      confirmLabel = 'Crear sub-lista';
-      bodyHtml = `<input id="mv-dialog-input" type="text" placeholder="Ej: Personajes, Jefes, Banda sonora..."
-                         onkeydown="if(event.key==='Enter') TierListsModule.submitDialog()"
-                         class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-[#00e054]" />`;
-    } else if (d.type === 'renameSub') {
-      title = 'Renombrar sub-lista';
-      bodyHtml = `<input id="mv-dialog-input" type="text" value="${esc(tier.name)}"
-                         onkeydown="if(event.key==='Enter') TierListsModule.submitDialog()"
-                         class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-[#00e054]" />`;
-    } else if (d.type === 'moveSub') {
-      title = `Mover "${tier.name}"`;
-      subtitle = 'Elige a qué categoría trasladar esta sub-lista.';
-      confirmLabel = 'Mover';
-      const otherGroups = groups.filter((g) => g !== activeGroup);
-      bodyHtml = `
-        <select id="mv-dialog-select" class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none">
-          ${otherGroups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
-        </select>
-      `;
-    } else if (d.type === 'clearSub') {
-      title = '¿Vaciar el tablero?';
-      subtitle = 'Todas las portadas clasificadas volverán a la bandeja inferior.';
-      confirmLabel = 'Vaciar tablero';
-    } else if (d.type === 'deleteSub') {
-      const onlyOne = getListsInGroup(activeGroup).length <= 1;
-      title = onlyOne ? '¿Vaciar la única sub-lista?' : `¿Eliminar "${tier.name}"?`;
-      subtitle = onlyOne
-        ? 'Como es la única sub-lista de esta categoría, se vaciarán sus filas.'
-        : 'Se borrará esta sub-lista y sus imágenes subidas exclusivas.';
-      confirmLabel = onlyOne ? 'Vaciar' : 'Eliminar';
-      danger = !onlyOne;
-    } else if (d.type === 'deleteCustomImg') {
-      title = '¿Eliminar imagen subida?';
-      subtitle = 'Se quitará de la bandeja y de cualquier fila donde esté colocada.';
-      confirmLabel = 'Eliminar imagen';
-      danger = true;
-    }
+function computeCustomTrayTokens(placedSet) {
+  const q = tlUI.traySearch.trim().toLowerCase();
+  return (appState.settings?.tierCustomImages || [])
+    .filter((img) => {
+      if (placedSet.has(img.id)) return false;
+      if (q && !(img.name || '').toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .map((img) => img.id);
+}
 
-    host.innerHTML = `
-      <div class="mv-anim-in bg-[#1b2128] border border-white/10 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
-        <div class="space-y-1">
-          <h3 class="text-base font-extrabold text-white">${esc(title)}</h3>
-          ${subtitle ? `<p class="text-xs text-[#9ab] leading-relaxed">${esc(subtitle)}</p>` : ''}
-        </div>
-        ${bodyHtml}
-        <div class="flex justify-end gap-2 pt-2 border-t border-white/[0.07]">
-          <button type="button" onclick="TierListsModule.closeModal()" class="px-3.5 py-2 rounded-xl bg-white/[0.05] text-white text-xs font-semibold">Cancelar</button>
-          <button type="button" onclick="TierListsModule.submitDialog()"
-                  class="px-4 py-2 rounded-xl text-xs font-bold ${danger ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-[#00e054] hover:bg-[#00c84b] text-black'}">
-            ${esc(confirmLabel)}
+function renderTraySectionHTML(tl, placedSet) {
+  const franchises = appState.settings?.franchiseHubV3?.list || [];
+  const store = ensureVaultStore();
+
+  let trayTokens = [];
+  if (tlUI.traySource === 'catalog') trayTokens = computeCatalogTrayTokens(placedSet);
+  else if (tlUI.traySource === 'vault') trayTokens = computeVaultTrayTokens(placedSet);
+  else trayTokens = computeCustomTrayTokens(placedSet);
+
+  const visibleTokens = trayTokens.slice(0, tlUI.trayLimit);
+
+  // Obras seleccionables en el Paso 1 de La Bóveda
+  const allWorks = (appState.items || []).slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+  let vaultSelectableWorks = allWorks;
+  if (tlUI.vltFranchise !== 'all') {
+    const fr = franchises.find((x) => x.id === tlUI.vltFranchise);
+    const fSet = new Set((fr?.entries || []).map((e) => e.itemId));
+    vaultSelectableWorks = allWorks.filter((w) => fSet.has(w.id));
+    if (tlUI.vltWork !== 'all' && !fSet.has(tlUI.vltWork)) tlUI.vltWork = 'all';
+  }
+
+  return `
+    <div ondragover="event.preventDefault()"
+         ondrop="TierListsModule.onDropToTray(event)"
+         class="bg-[#1b2128] rounded-2xl border border-white/[0.08] p-3.5 sm:p-4 space-y-3.5 shadow-lg">
+
+      <!-- Conmutador de las 3 Fuentes + Buscador -->
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+        <div class="inline-flex bg-[#12161b] p-1 rounded-xl border border-white/10 self-start">
+          <button type="button" onclick="TierListsModule.setTraySource('catalog')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors flex items-center gap-1.5 ${
+                    tlUI.traySource === 'catalog' ? 'bg-[#00e054] text-black shadow' : 'text-[#9ab] hover:text-white'
+                  }">
+            <i class="fa-solid fa-layer-group"></i><span>Mi Catálogo</span>
+          </button>
+          <button type="button" onclick="TierListsModule.setTraySource('vault')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors flex items-center gap-1.5 ${
+                    tlUI.traySource === 'vault' ? 'bg-[#feca57] text-black shadow' : 'text-[#9ab] hover:text-white'
+                  }">
+            <i class="fa-solid fa-vault"></i><span>La Bóveda (${store.entities.length})</span>
+          </button>
+          <button type="button" onclick="TierListsModule.setTraySource('custom')"
+                  class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors flex items-center gap-1.5 ${
+                    tlUI.traySource === 'custom' ? 'bg-[#40bcf4] text-black shadow' : 'text-[#9ab] hover:text-white'
+                  }">
+            <i class="fa-solid fa-images"></i><span>Mis Imágenes</span>
           </button>
         </div>
+
+        <div class="flex items-center gap-2 flex-1 md:max-w-sm">
+          <div class="relative flex-1">
+            <input id="mv-tl-tray-q" type="text" value="${esc(tlUI.traySearch)}"
+                   oninput="TierListsModule.setTraySearch(this.value)"
+                   placeholder="Filtrar en la bandeja..."
+                   class="w-full h-8 pl-8 pr-7 rounded-xl bg-[#12161b] border border-white/10 text-white text-xs focus:outline-none focus:border-lb-blue" />
+            <i class="fa-solid fa-magnifying-glass absolute left-2.5 top-2 text-[#6e7d8c] text-xs"></i>
+            ${tlUI.traySearch ? `
+              <button type="button" onclick="TierListsModule.setTraySearch('')" class="absolute right-2 top-1.5 text-[#8c9baa] hover:text-white text-xs">✕</button>
+            ` : ''}
+          </div>
+
+          ${trayTokens.length > 0 && tlUI.traySource !== 'custom' ? `
+            <button type="button" onclick="TierListsModule.autoRankVisibleByRating()"
+                    title="Clasificar automáticamente las fichas filtradas que tengan nota"
+                    class="h-8 px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-extrabold text-[#dce4ec] flex-shrink-0">
+              <i class="fa-solid fa-wand-magic-sparkles text-amber-400 mr-1"></i>Auto ★
+            </button>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- CONTROLES ESPECÍFICOS SEGÚN LA FUENTE -->
+      ${tlUI.traySource === 'catalog' ? `
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <select onchange="TierListsModule.setCatFormat(this.value)"
+                  class="h-8 px-2.5 rounded-xl bg-[#12161b] border border-white/10 text-white text-xs font-bold">
+            <option value="all">Todos los Formatos</option>
+            ${FORMATS.map((f) => `<option value="${f.id}" ${tlUI.catFormat === f.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}
+          </select>
+          <select onchange="TierListsModule.setCatFranchise(this.value)"
+                  class="h-8 px-2.5 rounded-xl bg-[#12161b] border border-white/10 text-white text-xs font-bold">
+            <option value="all">Todas las Franquicias</option>
+            ${franchises.map((fr) => `<option value="${fr.id}" ${tlUI.catFranchise === fr.id ? 'selected' : ''}>Saga: ${esc(fr.name)}</option>`).join('')}
+          </select>
+          <select onchange="TierListsModule.setCatStatus(this.value)"
+                  class="h-8 px-2.5 rounded-xl bg-[#12161b] border border-white/10 text-white text-xs font-bold">
+            <option value="all">Todos los Estados</option>
+            <option value="completed" ${tlUI.catStatus === 'completed' ? 'selected' : ''}>✅ Solo Completadas</option>
+            <option value="playing" ${tlUI.catStatus === 'playing' ? 'selected' : ''}>🔥 En curso</option>
+            <option value="backlog" ${tlUI.catStatus === 'backlog' ? 'selected' : ''}>⏳ En espera</option>
+          </select>
+        </div>
+      ` : tlUI.traySource === 'vault' ? `
+        <!-- EMBUDO DE 3 PASOS DE LA BÓVEDA -->
+        <div class="p-3 rounded-xl bg-[#12161c] border border-[#feca57]/25 space-y-2.5">
+          <!-- PASO 1: ORIGEN -->
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[10px] font-black uppercase tracking-wider text-[#feca57] px-2 py-0.5 rounded bg-[#feca57]/15">
+              1. Origen
+            </span>
+            <div class="inline-flex bg-[#0c1015] p-0.5 rounded-lg border border-white/10 text-[11px]">
+              <button type="button" onclick="TierListsModule.setVltOriginMode('work_fr')"
+                      class="px-2.5 py-1 rounded font-bold ${tlUI.vltOriginMode === 'work_fr' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                Por Saga / Obra
+              </button>
+              <button type="button" onclick="TierListsModule.setVltOriginMode('folder_codex')"
+                      class="px-2.5 py-1 rounded font-bold ${tlUI.vltOriginMode === 'folder_codex' ? 'bg-[#262f3a] text-white' : 'text-[#8c9baa] hover:text-white'}">
+                Por Carpeta / Códice
+              </button>
+            </div>
+
+            ${tlUI.vltOriginMode === 'work_fr' ? `
+              <select onchange="TierListsModule.setVltFranchise(this.value)"
+                      class="h-8 px-2.5 rounded-lg bg-[#181e26] border border-white/10 text-white text-xs font-bold flex-1 min-w-[150px]">
+                <option value="all">🌐 Todas las Franquicias</option>
+                ${franchises.map((fr) => `<option value="${fr.id}" ${tlUI.vltFranchise === fr.id ? 'selected' : ''}>Saga: ${esc(fr.name)}</option>`).join('')}
+              </select>
+              <select onchange="TierListsModule.setVltWork(this.value)"
+                      class="h-8 px-2.5 rounded-lg bg-[#181e26] border border-white/10 text-white text-xs font-bold flex-1 min-w-[160px]">
+                <option value="all">📚 Todas las Obras (${vaultSelectableWorks.length})</option>
+                ${vaultSelectableWorks.map((w) => `<option value="${w.id}" ${tlUI.vltWork === w.id ? 'selected' : ''}>${esc(w.title)}</option>`).join('')}
+              </select>
+            ` : `
+              <select onchange="TierListsModule.setVltFolder(this.value)"
+                      class="h-8 px-2.5 rounded-lg bg-[#181e26] border border-white/10 text-white text-xs font-bold flex-1 min-w-[150px]">
+                <option value="all">📁 Todas las Carpetas</option>
+                ${store.folders.map((f) => `<option value="${f.id}" ${tlUI.vltFolder === f.id ? 'selected' : ''}>📁 ${esc(getFolderPath(f.id, store.folders))}</option>`).join('')}
+              </select>
+              <select onchange="TierListsModule.setVltCodex(this.value)"
+                      class="h-8 px-2.5 rounded-lg bg-[#181e26] border border-white/10 text-white text-xs font-bold flex-1 min-w-[150px]">
+                <option value="all">🔖 Todo el Códice</option>
+                ${store.codex.map((cx) => `<option value="${cx.id}" ${tlUI.vltCodex === cx.id ? 'selected' : ''}>🔖 ${esc(cx.name)}</option>`).join('')}
+              </select>
+            `}
+          </div>
+
+          <!-- PASO 2: PILAR -->
+          <div class="flex items-center gap-1.5 overflow-x-auto mv-no-scrollbar pt-1 border-t border-white/[0.06]">
+            <span class="text-[10px] font-black uppercase tracking-wider text-[#40bcf4] px-2 py-0.5 rounded bg-[#40bcf4]/15 flex-shrink-0">
+              2. Pilar
+            </span>
+            <button type="button" onclick="TierListsModule.setVltKind('all')"
+                    class="flex-shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${
+                      tlUI.vltKind === 'all' ? 'bg-white text-black' : 'bg-[#181e26] text-[#9ab] hover:text-white'
+                    }">Todos</button>
+            ${VAULT_KINDS.map((k) => `
+              <button type="button" onclick="TierListsModule.setVltKind('${k.id}')"
+                      class="flex-shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-extrabold flex items-center gap-1 ${
+                        tlUI.vltKind === k.id ? 'bg-[#262f3a] text-white border border-white/25' : 'bg-[#181e26] text-[#9ab] hover:text-white'
+                      }">
+                <i class="fa-solid ${k.icon} text-[10px]" style="color:${k.color}"></i>
+                <span>${esc(k.name)}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          <!-- PASO 3: CAPA / NIVEL -->
+          <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.06]">
+            <span class="text-[10px] font-black uppercase tracking-wider text-[#00e054] px-2 py-0.5 rounded bg-[#00e054]/15">
+              3. Capa
+            </span>
+            ${[
+              { id: 'master', label: '👑 Maestros (1 por ficha)',    desc: 'Usa la Versión Definitiva' },
+              { id: 'ver',    label: '🧬 Versiones',                 desc: 'Desglosa cada encarnación' },
+              { id: 'form',   label: '⚡ Formas / Transformaciones', desc: 'Solo fases o modos' },
+              { id: 'tech',   label: '💥 Técnicas Derivadas',        desc: 'Movimientos de habilidades/sistemas' }
+            ].map((ly) => `
+              <button type="button" onclick="TierListsModule.setVltLayer('${ly.id}')"
+                      title="${esc(ly.desc)}"
+                      class="px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors ${
+                        tlUI.vltLayer === ly.id ? 'bg-[#00e054] text-black' : 'bg-[#181e26] text-[#9ab] hover:text-white'
+                      }">${esc(ly.label)}</button>
+            `).join('')}
+          </div>
+        </div>
+      ` : `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs text-[#9ab]">Sube imágenes sueltas offline exclusivas para tus Tier Lists.</span>
+          <label class="cursor-pointer h-8 px-3.5 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold flex items-center gap-1.5">
+            <i class="fa-solid fa-cloud-arrow-up"></i><span>Subir Imágenes</span>
+            <input type="file" accept="image/*" multiple class="hidden" onchange="TierListsModule.uploadCustomImages(event)" />
+          </label>
+        </div>
+      `}
+
+      <!-- Contenedor de Fichas Disponibles en Bandeja -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between text-[11px] text-[#8c9baa]">
+          <span>Disponibles sin clasificar: <strong class="text-white mv-tabular">${trayTokens.length}</strong></span>
+          <span>Arrastra a una fila o toca una ficha para colocarla</span>
+        </div>
+
+        ${visibleTokens.length === 0 ? `
+          <div class="py-8 text-center text-xs text-[#7c8a99] bg-[#14181c]/70 rounded-xl border border-dashed border-white/10">
+            No hay fichas pendientes con estos filtros (o ya están clasificadas arriba en el tablero).
+          </div>
+        ` : `
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            ${visibleTokens.map((tok) => renderTierCardHTML(tok, false)).join('')}
+          </div>
+          ${trayTokens.length > tlUI.trayLimit ? `
+            <div class="pt-2 text-center">
+              <button type="button" onclick="TierListsModule.showMoreTray()"
+                      class="px-4 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-xs font-bold text-white mv-tabular">
+                Mostrar más (${trayTokens.length - tlUI.trayLimit} restantes)
+              </button>
+            </div>
+          ` : ''}
+        `}
+      </div>
+    </div>
+  `;
+}
+
+/* --------------------------------------------------------------------------
+ * MODALES DE EDICIÓN DE TIER LIST Y FILAS
+ * -------------------------------------------------------------------------- */
+function renderTierModalDOM() {
+  const host = document.getElementById('modal-sub');
+  const md = tlUI.modal;
+  if (!host || !md) return;
+
+  if (md.type === 'rowEdit') {
+    host.innerHTML = `
+      <div class="mv-anim-in w-full max-w-sm bg-[#181d24] border border-white/12 rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-black text-white">Configurar Fila</h3>
+          <button type="button" onclick="TierListsModule.closeModal()" class="text-[#8c9baa] hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <div>
+          <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Etiqueta de la Fila</label>
+          <input id="mv-tl-row-lbl" type="text" value="${esc(md.label)}"
+                 onkeydown="if(event.key==='Enter') TierListsModule.saveRowEdit()"
+                 class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-black focus:outline-none focus:border-lb-blue" />
+        </div>
+
+        <div>
+          <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1.5">Color</label>
+          <div class="flex flex-wrap gap-1.5">
+            ${PRESET_COLORS.map((col) => `
+              <button type="button" onclick="TierListsModule.pickRowColor('${col}')"
+                      style="background:${col}"
+                      class="w-7 h-7 rounded-full ${md.color === col ? 'ring-2 ring-white scale-110' : 'opacity-75'}"></button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between pt-2 border-t border-white/[0.08]">
+          <button type="button" onclick="TierListsModule.deleteRow('${md.rowId}')"
+                  class="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-300 text-xs font-bold">
+            Eliminar fila
+          </button>
+          <div class="flex gap-2">
+            <button type="button" onclick="TierListsModule.closeModal()" class="px-3.5 py-2 rounded-xl bg-white/[0.06] text-white text-xs font-bold">Cancelar</button>
+            <button type="button" onclick="TierListsModule.saveRowEdit()" class="px-4 py-2 rounded-xl bg-[#00e054] text-black text-xs font-extrabold">Guardar</button>
+          </div>
+        </div>
       </div>
     `;
-    host.classList.remove('hidden');
-    host.onclick = (e) => { if (e.target === host) closeTierSubModals(); };
-    setTimeout(() => {
-      const inp = document.getElementById('mv-dialog-input');
-      if (inp) { inp.focus(); inp.select(); }
-    }, 25);
+  } else if (md.type === 'newGroup') {
+    host.innerHTML = `
+      <div class="mv-anim-in w-full max-w-sm bg-[#181d24] border border-white/12 rounded-2xl p-5 space-y-4 shadow-2xl">
+        <h3 class="text-sm font-black text-white">Nueva Categoría de Tier Lists</h3>
+        <input id="mv-tl-grp-inp" type="text" placeholder="Ej: JoJo's, Videojuegos, Jefes, Armas..."
+               onkeydown="if(event.key==='Enter') TierListsModule.saveNewGroup()"
+               class="w-full h-10 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-bold focus:outline-none focus:border-lb-blue" />
+        <div class="flex justify-end gap-2">
+          <button type="button" onclick="TierListsModule.closeModal()" class="px-3.5 py-2 rounded-xl bg-white/[0.06] text-white text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="TierListsModule.saveNewGroup()" class="px-4 py-2 rounded-xl bg-lb-blue text-black text-xs font-extrabold">Crear</button>
+        </div>
+      </div>
+    `;
+  } else {
+    const groups = appState.settings.tierGroups;
+    host.innerHTML = `
+      <div class="mv-anim-in w-full max-w-sm bg-[#181d24] border border-white/12 rounded-2xl p-5 space-y-3.5 shadow-2xl">
+        <h3 class="text-sm font-black text-white">${md.type === 'editList' ? 'Editar Tier List' : 'Nueva Tier List'}</h3>
+        <div>
+          <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nombre</label>
+          <input id="mv-tl-list-name" type="text" value="${esc(md.name || '')}" placeholder="Ej: Stands Parte 3, Mejores Armas..."
+                 onkeydown="if(event.key==='Enter') TierListsModule.saveListModal()"
+                 class="w-full h-9 px-3 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-bold focus:outline-none focus:border-[#00e054]" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Categoría</label>
+          <select id="mv-tl-list-grp" class="w-full h-9 px-2.5 rounded-xl bg-[#0e1218] border border-white/12 text-white text-xs font-bold">
+            ${groups.map((g) => `<option value="${esc(g)}" ${md.group === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t border-white/[0.08]">
+          <button type="button" onclick="TierListsModule.closeModal()" class="px-3.5 py-2 rounded-xl bg-white/[0.06] text-white text-xs font-bold">Cancelar</button>
+          <button type="button" onclick="TierListsModule.saveListModal()" class="px-4 py-2 rounded-xl bg-[#00e054] text-black text-xs font-extrabold">Guardar</button>
+        </div>
+      </div>
+    `;
   }
-}
 
-async function moveTierItem(itemId, targetRowId) {
-  const tier = getActiveSubList();
-  tier.rows.forEach((r) => { r.itemIds = (r.itemIds || []).filter((id) => id !== itemId); });
-  if (targetRowId) {
-    const target = tier.rows.find((r) => r.id === targetRowId);
-    if (target) target.itemIds.push(itemId);
-  }
-  await saveStateToDB();
-}
-
-export async function createTierListFromFranchise(frId) {
-  const fr = (appState.settings?.franchiseHubV3?.list || []).find((f) => f.id === frId);
-  if (!fr) return;
-  ensureTierData();
-
-  if (!appState.settings.tierGroups.includes(fr.name)) {
-    appState.settings.tierGroups.push(fr.name);
-  }
-
-  let sub = appState.tierLists.find((t) => t.group === fr.name && t.name === 'Entregas');
-  if (!sub) {
-    sub = {
-      id: uid('tier'),
-      name: 'Entregas',
-      group: fr.name,
-      rows: makeDefaultTierRows()
-    };
-    appState.tierLists.push(sub);
-  }
-
-  tlState.activeGroup = fr.name;
-  tlState.currentTierListId = sub.id;
-  tlState.trayTab = 'catalog';
-  tlState.trayFranchise = fr.id;
-  tlState.trayFormat = 'all';
-  tlState.trayQuery = '';
-
-  await saveStateToDB();
-  window.App?.switchTab?.('tierlists', false);
-  showToast(`Bandeja filtrada con las entregas de "${fr.name}"`);
+  host.classList.remove('hidden');
+  host.onclick = (e) => { if (e.target === host) closeTierSubModals(); };
+  setTimeout(() => {
+    const inp = host.querySelector('input');
+    if (inp) { inp.focus(); inp.select(); }
+  }, 25);
 }
 
 export const TierListsModule = {
-  createFromFranchise: createTierListFromFranchise,
-  closeModal() {
-    closeTierSubModals();
+  closeModal: closeTierSubModals,
+
+  setGroup(g) { tlUI.activeGroup = g; tlUI.selectedToken = null; renderTierListsView(); },
+  selectList(id) { tlUI.activeListId = id; tlUI.selectedToken = null; renderTierListsView(); },
+
+  async setPosterSize(sz) {
+    appState.settings.tierPosterSize = sz;
+    await saveStateToDB();
     renderTierListsView();
   },
+  toggleBoardLabels() { tlUI.showLabelsOnBoard = !tlUI.showLabelsOnBoard; renderTierListsView(); },
+  toggleBoardRatings() { tlUI.showRatingsOnBoard = !tlUI.showRatingsOnBoard; renderTierListsView(); },
 
-  toggleMenu(e, menuName) {
+  // Fuentes y Filtros de Bandeja
+  setTraySource(src) { tlUI.traySource = src; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setTraySearch(val) {
+    tlUI.traySearch = val || '';
+    tlUI.trayLimit = TRAY_PAGE_SIZE;
+    const pos = document.getElementById('mv-tl-tray-q')?.selectionStart || tlUI.traySearch.length;
+    renderTierListsView();
+    const inp = document.getElementById('mv-tl-tray-q');
+    if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+  },
+  showMoreTray() { tlUI.trayLimit += TRAY_PAGE_SIZE; renderTierListsView(); },
+
+  setCatFormat(v) { tlUI.catFormat = v; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setCatFranchise(v) { tlUI.catFranchise = v; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setCatStatus(v) { tlUI.catStatus = v; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+
+  // Embudo de 3 pasos de La Bóveda
+  setVltOriginMode(m) { tlUI.vltOriginMode = m; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setVltFranchise(fid) { tlUI.vltFranchise = fid; tlUI.vltWork = 'all'; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setVltWork(wid) { tlUI.vltWork = wid; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setVltFolder(fid) { tlUI.vltFolder = fid; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setVltCodex(cid) { tlUI.vltCodex = cid; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setVltKind(k) { tlUI.vltKind = k; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+  setVltLayer(ly) { tlUI.vltLayer = ly; tlUI.trayLimit = TRAY_PAGE_SIZE; renderTierListsView(); },
+
+  // Selección Táctil y Colocación
+  selectToken(e, tok) {
     e.stopPropagation();
-    tlState.openMenu = tlState.openMenu === menuName ? null : menuName;
+    tlUI.selectedToken = tlUI.selectedToken === tok ? null : tok;
     renderTierListsView();
   },
-  openDialog(type, payload = null) {
-    tlState.openMenu = null;
-    tlState.editingRowId = null;
-    tlState.dialog = { type, payload };
-    renderTierListsView();
-  },
-  async submitDialog() {
-    const d = tlState.dialog;
-    if (!d) return;
-    ensureTierData();
-    const tier = getActiveSubList();
-    const inp1 = document.getElementById('mv-dialog-input');
-    const inp2 = document.getElementById('mv-dialog-input-2');
-    const sel = document.getElementById('mv-dialog-select');
+  clearSelection() { tlUI.selectedToken = null; renderTierListsView(); },
 
-    if (d.type === 'createGroup') {
-      const name = (inp1?.value || '').trim();
-      if (!name) return;
-      const firstSub = (inp2?.value || '').trim() || 'Principal';
-      if (!appState.settings.tierGroups.includes(name)) appState.settings.tierGroups.push(name);
-      const newTier = { id: uid('tier'), name: firstSub, group: name, rows: makeDefaultTierRows() };
-      appState.tierLists.push(newTier);
-      tlState.activeGroup = name;
-      tlState.currentTierListId = newTier.id;
-      showToast(`Categoría "${name}" creada`);
-    } else if (d.type === 'renameGroup') {
-      const next = (inp1?.value || '').trim();
-      const old = tlState.activeGroup;
-      if (next && next !== old) {
-        appState.settings.tierGroups = [...new Set(appState.settings.tierGroups.map((g) => (g === old ? next : g)))];
-        appState.tierLists.forEach((t) => { if (t.group === old) t.group = next; });
-        appState.settings.tierCustomImages.forEach((img) => { if (img.group === old) img.group = next; });
-        tlState.activeGroup = next;
-        showToast(`Renombrada a "${next}"`);
-      }
-    } else if (d.type === 'deleteGroup') {
-      if (appState.settings.tierGroups.length > 1) {
-        const g = tlState.activeGroup;
-        appState.tierLists = appState.tierLists.filter((t) => t.group !== g);
-        appState.settings.tierCustomImages = appState.settings.tierCustomImages.filter((i) => i.group !== g);
-        appState.settings.tierGroups = appState.settings.tierGroups.filter((x) => x !== g);
-        tlState.activeGroup = appState.settings.tierGroups[0];
-        tlState.currentTierListId = getListsInGroup(tlState.activeGroup)[0]?.id || null;
-        showToast(`Categoría "${g}" eliminada`, 'info');
-      }
-    } else if (d.type === 'createSub') {
-      const name = (inp1?.value || '').trim();
-      if (!name) return;
-      const newTier = { id: uid('tier'), name, group: tlState.activeGroup, rows: makeDefaultTierRows() };
-      appState.tierLists.push(newTier);
-      tlState.currentTierListId = newTier.id;
-      showToast(`Sub-lista "${name}" creada`);
-    } else if (d.type === 'renameSub') {
-      const next = (inp1?.value || '').trim();
-      if (next) {
-        tier.name = next;
-        showToast(`Renombrada a "${next}"`);
-      }
-    } else if (d.type === 'moveSub') {
-      const targetGroup = sel?.value;
-      if (targetGroup) {
-        tier.group = targetGroup;
-        appState.settings.tierCustomImages.forEach((img) => {
-          if (img.tierListId === tier.id) img.group = targetGroup;
-        });
-        tlState.activeGroup = targetGroup;
-        showToast(`Movida a "${targetGroup}"`);
-      }
-    } else if (d.type === 'clearSub') {
-      tier.rows.forEach((r) => { r.itemIds = []; });
-      tlState.selectedCoverId = null;
-      showToast('Tablero vaciado', 'info');
-    } else if (d.type === 'deleteSub') {
-      const groupLists = getListsInGroup(tlState.activeGroup);
-      if (groupLists.length <= 1) {
-        tier.rows.forEach((r) => { r.itemIds = []; });
+  async placeTokenInRow(tok, rowId, beforeToken = null) {
+    const tl = getActiveTierList();
+    if (!tl || !tok) return;
+    tl.rows.forEach((r) => {
+      r.itemIds = (r.itemIds || []).filter((id) => id !== tok);
+    });
+    const targetRow = tl.rows.find((r) => r.id === rowId);
+    if (targetRow) {
+      if (beforeToken) {
+        const idx = targetRow.itemIds.indexOf(beforeToken);
+        if (idx >= 0) targetRow.itemIds.splice(idx, 0, tok);
+        else targetRow.itemIds.push(tok);
       } else {
-        appState.tierLists = appState.tierLists.filter((t) => t.id !== tier.id);
-        appState.settings.tierCustomImages = appState.settings.tierCustomImages.filter((i) => i.tierListId !== tier.id);
-        tlState.currentTierListId = getListsInGroup(tlState.activeGroup)[0]?.id || null;
+        targetRow.itemIds.push(tok);
       }
-      showToast('Sub-lista eliminada', 'info');
-    } else if (d.type === 'deleteCustomImg' && d.payload) {
-      const imgId = d.payload;
-      appState.settings.tierCustomImages = appState.settings.tierCustomImages.filter((i) => i.id !== imgId);
-      appState.tierLists.forEach((t) => t.rows.forEach((r) => {
-        r.itemIds = (r.itemIds || []).filter((id) => id !== imgId);
-      }));
-      if (tlState.selectedCoverId === imgId) tlState.selectedCoverId = null;
-      showToast('Imagen eliminada', 'info');
     }
-
-    closeTierSubModals();
+    tlUI.selectedToken = null;
     await saveStateToDB();
     renderTierListsView();
   },
 
-  selectGroupByIdx(idx) {
-    ensureTierData();
-    const g = appState.settings.tierGroups[idx];
-    if (!g) return;
-    tlState.activeGroup = g;
-    tlState.selectedCoverId = null;
-    tlState.openMenu = null;
-    tlState.currentTierListId = getListsInGroup(g)[0]?.id || null;
-    renderTierListsView();
+  async onRowTap(rowId) {
+    if (!tlUI.selectedToken) return;
+    await this.placeTokenInRow(tlUI.selectedToken, rowId);
   },
-  selectSubList(id) {
-    tlState.currentTierListId = id;
-    tlState.selectedCoverId = null;
-    tlState.openMenu = null;
+
+  async unrankToken(tok) {
+    const tl = getActiveTierList();
+    if (!tl) return;
+    tl.rows.forEach((r) => {
+      r.itemIds = (r.itemIds || []).filter((id) => id !== tok);
+    });
+    tlUI.selectedToken = null;
+    await saveStateToDB();
     renderTierListsView();
   },
 
-  setSize(s) { tlState.thumbSize = s; renderTierListsView(); },
-  setRatio(r) { tlState.thumbRatio = r; renderTierListsView(); },
-  setTrayTab(t) { tlState.trayTab = t; renderTierListsView(); },
-  setCustomScope(s) { tlState.customScope = s; renderTierListsView(); },
-  setTrayFormat(f) { tlState.trayFormat = f; renderTrayGridOnly(); },
-  setTrayFranchise(frId) { tlState.trayFranchise = frId; renderTrayGridOnly(); },
-  setTrayQuery(q) { tlState.trayQuery = q || ''; renderTrayGridOnly(); },
+  async shiftSelected(delta) {
+    const tl = getActiveTierList();
+    const tok = tlUI.selectedToken;
+    if (!tl || !tok) return;
+    const row = tl.rows.find((r) => (r.itemIds || []).includes(tok));
+    if (!row) return;
+    const idx = row.itemIds.indexOf(tok);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= row.itemIds.length) return;
+    const [moved] = row.itemIds.splice(idx, 1);
+    row.itemIds.splice(to, 0, moved);
+    await saveStateToDB();
+    renderTierListsView();
+  },
 
-  async handleMultiUpload(event) {
+  // Drag & Drop
+  onCardDragStart(e, tok) {
+    e.stopPropagation();
+    tlUI.dragToken = tok;
+    e.dataTransfer.setData('text/plain', tok);
+  },
+  async onDropToRow(e, rowId) {
+    e.preventDefault();
+    const tok = tlUI.dragToken || e.dataTransfer.getData('text/plain');
+    tlUI.dragToken = null;
+    if (!tok) return;
+    await this.placeTokenInRow(tok, rowId);
+  },
+  async onDropOnCard(e, targetTok) {
+    e.preventDefault();
+    e.stopPropagation();
+    const fromTok = tlUI.dragToken || e.dataTransfer.getData('text/plain');
+    tlUI.dragToken = null;
+    if (!fromTok || fromTok === targetTok) return;
+    const tl = getActiveTierList();
+    const targetRow = tl?.rows?.find((r) => (r.itemIds || []).includes(targetTok));
+    if (!targetRow) return;
+    await this.placeTokenInRow(fromTok, targetRow.id, targetTok);
+  },
+  async onDropToTray(e) {
+    e.preventDefault();
+    const tok = tlUI.dragToken || e.dataTransfer.getData('text/plain');
+    tlUI.dragToken = null;
+    if (!tok) return;
+    await this.unrankToken(tok);
+  },
+
+  // Auto-clasificar visibles por nota ★
+  async autoRankVisibleByRating() {
+    const tl = getActiveTierList();
+    if (!tl || !tl.rows.length) return;
+    const placedSet = getPlacedTokensSet(tl);
+    const pool = tlUI.traySource === 'vault'
+      ? computeVaultTrayTokens(placedSet)
+      : computeCatalogTrayTokens(placedSet);
+
+    const rated = pool
+      .map((tok) => ({ tok, disp: resolveTierItemDisplay(tok) }))
+      .filter((x) => x.disp && x.disp.rating > 0)
+      .sort((a, b) => b.disp.rating - a.disp.rating);
+
+    if (!rated.length) {
+      showToast('Las fichas visibles en la bandeja no tienen calificación ★ asignada aún.', 'info');
+      return;
+    }
+
+    const rowCount = tl.rows.length;
+    rated.forEach(({ tok, disp }) => {
+      const r = disp.rating;
+      let idx = 0;
+      if (r >= 9.0) idx = 0;
+      else if (r >= 7.5) idx = Math.min(1, rowCount - 1);
+      else if (r >= 6.0) idx = Math.min(2, rowCount - 1);
+      else if (r >= 4.0) idx = Math.min(3, rowCount - 1);
+      else idx = rowCount - 1;
+      tl.rows[idx].itemIds.push(tok);
+    });
+
+    await saveStateToDB();
+    renderTierListsView();
+    showToast(`${rated.length} ficha(s) clasificadas según su nota`);
+  },
+
+  // Imágenes Personalizadas
+  async uploadCustomImages(event) {
     const files = Array.from(event.target.files || []);
     if (!files.length) return;
-    ensureTierData();
-    const tier = getActiveSubList();
-    showToast(`Procesando ${files.length} imagen(es)...`, 'info');
-
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      const base64 = await compressImageFile(f, 340, 0.80);
-      appState.settings.tierCustomImages.push({
-        id: uid('timg'),
-        title: f.name.replace(/\.[^/.]+$/, ''),
-        coverData: base64,
-        group: tlState.activeGroup,
-        tierListId: tier.id,
-        createdAt: Date.now()
+    ensureTierSettings();
+    showToast(`Subiendo ${files.length} imagen(es)...`, 'info');
+    for (const f of files) {
+      const b64 = await compressImageFile(f, 480, 0.82);
+      const cleanName = f.name.replace(/\.[^/.]+$/, '');
+      appState.settings.tierCustomImages.unshift({
+        id: `custom::${uid('cimg')}`,
+        name: cleanName,
+        coverData: b64,
+        showLabel: false
       });
     }
-    tlState.trayTab = 'custom';
     await saveStateToDB();
     renderTierListsView();
-    showToast(`${files.length} imagen(es) guardadas offline`);
+    showToast('Imágenes listas en la bandeja');
   },
 
-  // Drag & Drop de Filas
-  onRowDragStart(e, rowId) {
-    tlState.draggedRowId = rowId;
-    tlState.draggedCoverId = null;
-    e.currentTarget.closest('[data-row-id]')?.classList.add('mv-tier-row-dragging');
+  // Gestión de Filas, Grupos y Listas
+  openModal(type) {
+    const tl = getActiveTierList();
+    if (type === 'newGroup') {
+      tlUI.modal = { type: 'newGroup' };
+    } else if (type === 'editList' && tl) {
+      tlUI.modal = { type: 'editList', name: tl.name, group: tl.group };
+    } else {
+      tlUI.modal = {
+        type: 'newList',
+        name: '',
+        group: tlUI.activeGroup !== 'all' ? tlUI.activeGroup : (appState.settings.tierGroups[0] || 'General')
+      };
+    }
+    renderTierModalDOM();
   },
-  onRowDragEnd() {
-    tlState.draggedRowId = null;
-    document.querySelectorAll('.mv-tier-row-dragging, .mv-tier-row-over').forEach((el) => {
-      el.classList.remove('mv-tier-row-dragging', 'mv-tier-row-over');
+
+  async saveNewGroup() {
+    const raw = (document.getElementById('mv-tl-grp-inp')?.value || '').trim();
+    if (!raw) return;
+    if (!appState.settings.tierGroups.includes(raw)) {
+      appState.settings.tierGroups.push(raw);
+    }
+    tlUI.activeGroup = raw;
+    closeTierSubModals();
+    await saveStateToDB();
+    renderTierListsView();
+  },
+
+  async saveListModal() {
+    const md = tlUI.modal;
+    const name = (document.getElementById('mv-tl-list-name')?.value || '').trim();
+    const grp = document.getElementById('mv-tl-list-grp')?.value || 'General';
+    if (!md || !name) return;
+
+    if (md.type === 'editList') {
+      const tl = getActiveTierList();
+      if (tl) { tl.name = name; tl.group = grp; }
+    } else {
+      const created = {
+        id: uid('tl'),
+        name,
+        group: grp,
+        rows: makeDefaultTierRows()
+      };
+      appState.tierLists.unshift(created);
+      tlUI.activeListId = created.id;
+    }
+
+    if (tlUI.activeGroup !== 'all') tlUI.activeGroup = grp;
+    closeTierSubModals();
+    await saveStateToDB();
+    renderTierListsView();
+  },
+
+  deleteList() {
+    const tl = getActiveTierList();
+    if (!tl || appState.tierLists.length <= 1) return;
+    openConfirmModal({
+      title: `Eliminar "${tl.name}"`,
+      message: 'Se borrará este tablero de Tier List. Tus obras y entradas de La Bóveda siguen intactas.',
+      confirmLabel: 'Eliminar',
+      onConfirm: async () => {
+        appState.tierLists = appState.tierLists.filter((x) => x.id !== tl.id);
+        tlUI.activeListId = appState.tierLists[0]?.id || null;
+        await saveStateToDB();
+        renderTierListsView();
+      }
     });
   },
-  onRowDragOver(e, rowId) {
-    if (!tlState.draggedRowId || tlState.draggedRowId === rowId) return;
-    e.preventDefault();
-    e.currentTarget.classList.add('mv-tier-row-over');
-  },
-  onRowDragLeave(e) {
-    e.currentTarget.classList.remove('mv-tier-row-over');
-  },
-  async onRowDrop(e, targetRowId) {
-    if (!tlState.draggedRowId || tlState.draggedRowId === targetRowId) return;
-    e.preventDefault();
-    const tier = getActiveSubList();
-    const fromIdx = tier.rows.findIndex((r) => r.id === tlState.draggedRowId);
-    const toIdx = tier.rows.findIndex((r) => r.id === targetRowId);
-    if (fromIdx > -1 && toIdx > -1) {
-      const [moved] = tier.rows.splice(fromIdx, 1);
-      tier.rows.splice(toIdx, 0, moved);
-      await saveStateToDB();
-    }
-    tlState.draggedRowId = null;
-    renderTierListsView();
+
+  clearBoard() {
+    const tl = getActiveTierList();
+    if (!tl) return;
+    openConfirmModal({
+      title: '¿Vaciar filas de esta Tier List?',
+      message: 'Todas las fichas colocadas volverán a la bandeja inferior.',
+      confirmLabel: 'Vaciar filas',
+      onConfirm: async () => {
+        tl.rows.forEach((r) => { r.itemIds = []; });
+        tlUI.selectedToken = null;
+        await saveStateToDB();
+        renderTierListsView();
+      }
+    });
   },
 
-  // Drag & Drop y Toque de Portadas
-  onCoverDragStart(e, itemId) {
-    e.stopPropagation();
-    tlState.draggedCoverId = itemId;
-    tlState.draggedRowId = null;
-    e.dataTransfer.setData('text/plain', itemId);
-  },
-  onTapCover(e, itemId) {
-    e.stopPropagation();
-    tlState.selectedCoverId = tlState.selectedCoverId === itemId ? null : itemId;
-    renderTierListsView();
-  },
-  async onTapRow(rowId) {
-    if (!tlState.selectedCoverId) return;
-    await moveTierItem(tlState.selectedCoverId, rowId);
-    tlState.selectedCoverId = null;
-    renderTierListsView();
-  },
-  async onCoverDropToRow(e, rowId) {
-    if (tlState.draggedRowId) return;
-    e.preventDefault();
-    const id = tlState.draggedCoverId || e.dataTransfer.getData('text/plain');
-    if (!id) return;
-    await moveTierItem(id, rowId);
-    tlState.draggedCoverId = null;
-    tlState.selectedCoverId = null;
-    renderTierListsView();
-  },
-  async onDropOnPoster(e, targetRowId, targetItemId) {
-    if (tlState.draggedRowId) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const itemId = tlState.draggedCoverId || e.dataTransfer.getData('text/plain');
-    if (!itemId || itemId === targetItemId) return;
-    const tier = getActiveSubList();
-    tier.rows.forEach((r) => { r.itemIds = (r.itemIds || []).filter((id) => id !== itemId); });
-    const row = tier.rows.find((r) => r.id === targetRowId);
-    if (row) {
-      const idx = row.itemIds.indexOf(targetItemId);
-      if (idx >= 0) row.itemIds.splice(idx, 0, itemId);
-      else row.itemIds.push(itemId);
-    }
-    tlState.draggedCoverId = null;
-    tlState.selectedCoverId = null;
-    await saveStateToDB();
-    renderTierListsView();
-  },
-  async onCoverDropToTray(e) {
-    e.preventDefault();
-    const id = tlState.draggedCoverId || tlState.selectedCoverId || e.dataTransfer.getData('text/plain');
-    if (!id) return;
-    await moveTierItem(id, null);
-    tlState.draggedCoverId = null;
-    tlState.selectedCoverId = null;
-    renderTierListsView();
-  },
-  async quickAssign(rowId) {
-    if (!tlState.selectedCoverId) return;
-    await moveTierItem(tlState.selectedCoverId, rowId);
-    tlState.selectedCoverId = null;
-    renderTierListsView();
-  },
-  async moveSelectedInRow(delta) {
-    if (!tlState.selectedCoverId) return;
-    const tier = getActiveSubList();
-    const row = (tier.rows || []).find((r) => (r.itemIds || []).includes(tlState.selectedCoverId));
-    if (!row) return;
-    const idx = row.itemIds.indexOf(tlState.selectedCoverId);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= row.itemIds.length) return;
-    const [moved] = row.itemIds.splice(idx, 1);
-    row.itemIds.splice(target, 0, moved);
-    await saveStateToDB();
-    renderTierListsView();
-  },
-  async quickUnrank() {
-    if (!tlState.selectedCoverId) return;
-    await moveTierItem(tlState.selectedCoverId, null);
-    tlState.selectedCoverId = null;
-    renderTierListsView();
-  },
-  clearSelection() {
-    tlState.selectedCoverId = null;
-    renderTierListsView();
-  },
-
-  // Gestión de Filas
   async addRow() {
-    const tier = getActiveSubList();
-    tier.rows.push({
+    const tl = getActiveTierList();
+    if (!tl) return;
+    tl.rows.push({
       id: uid('row'),
-      label: String.fromCharCode(65 + (tier.rows.length % 26)),
-      color: PRESET_COLORS[tier.rows.length % PRESET_COLORS.length],
+      label: 'E',
+      color: PRESET_COLORS[tl.rows.length % PRESET_COLORS.length],
       itemIds: []
     });
     await saveStateToDB();
     renderTierListsView();
   },
-  openRowConfig(rowId) {
-    tlState.openMenu = null;
-    tlState.dialog = null;
-    tlState.editingRowId = rowId;
-    renderTierSubModalIfNeeded();
+
+  async moveRow(rowId, delta) {
+    const tl = getActiveTierList();
+    if (!tl) return;
+    const idx = tl.rows.findIndex((r) => r.id === rowId);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= tl.rows.length) return;
+    const [moved] = tl.rows.splice(idx, 1);
+    tl.rows.splice(to, 0, moved);
+    await saveStateToDB();
+    renderTierListsView();
   },
-  async saveRowLabel(rowId) {
-    const tier = getActiveSubList();
-    const row = tier.rows.find((r) => r.id === rowId);
-    const inp = document.getElementById('mv-row-label-inp');
-    if (row && inp && inp.value.trim()) row.label = inp.value.trim();
+
+  openRowEdit(rowId) {
+    const tl = getActiveTierList();
+    const row = tl?.rows?.find((r) => r.id === rowId);
+    if (!row) return;
+    tlUI.modal = { type: 'rowEdit', rowId: row.id, label: row.label, color: row.color };
+    renderTierModalDOM();
+  },
+  pickRowColor(col) {
+    if (!tlUI.modal) return;
+    const inp = document.getElementById('mv-tl-row-lbl');
+    if (inp) tlUI.modal.label = inp.value;
+    tlUI.modal.color = col;
+    renderTierModalDOM();
+  },
+  async saveRowEdit() {
+    const md = tlUI.modal;
+    const tl = getActiveTierList();
+    const row = tl?.rows?.find((r) => r.id === md?.rowId);
+    const lbl = (document.getElementById('mv-tl-row-lbl')?.value || '').trim();
+    if (row && lbl) {
+      row.label = lbl;
+      row.color = md.color || row.color;
+    }
     closeTierSubModals();
     await saveStateToDB();
     renderTierListsView();
   },
-  async setRowColor(rowId, color) {
-    const tier = getActiveSubList();
-    const row = tier.rows.find((r) => r.id === rowId);
-    if (row) row.color = color;
-    await saveStateToDB();
-    renderTierListsView();
-  },
-  async moveRowPos(rowId, delta) {
-    const tier = getActiveSubList();
-    const idx = tier.rows.findIndex((r) => r.id === rowId);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= tier.rows.length) return;
-    const [moved] = tier.rows.splice(idx, 1);
-    tier.rows.splice(target, 0, moved);
-    await saveStateToDB();
-    renderTierListsView();
-  },
-  async clearSingleRow(rowId) {
-    const tier = getActiveSubList();
-    const row = tier.rows.find((r) => r.id === rowId);
-    if (row) row.itemIds = [];
-    closeTierSubModals();
-    await saveStateToDB();
-    renderTierListsView();
-  },
-  async deleteSingleRow(rowId) {
-    const tier = getActiveSubList();
-    if (tier.rows.length <= 1) return;
-    tier.rows = tier.rows.filter((r) => r.id !== rowId);
+  async deleteRow(rowId) {
+    const tl = getActiveTierList();
+    if (!tl || tl.rows.length <= 1) {
+      showToast('La Tier List debe conservar al menos una fila.', 'info');
+      return;
+    }
+    tl.rows = tl.rows.filter((r) => r.id !== rowId);
     closeTierSubModals();
     await saveStateToDB();
     renderTierListsView();
   },
 
-  // Exportación PNG Multilínea de Alta Resolución
+  // Puente desde Franquicias -> Crear Tier List prefiltrada
+  async createFromFranchise(frId) {
+    const fr = (appState.settings?.franchiseHubV3?.list || []).find((f) => f.id === frId);
+    if (!fr) return;
+    ensureTierSettings();
+    if (!appState.settings.tierGroups.includes('Franquicias')) {
+      appState.settings.tierGroups.push('Franquicias');
+    }
+    const created = {
+      id: uid('tl'),
+      name: fr.name,
+      group: 'Franquicias',
+      rows: makeDefaultTierRows()
+    };
+    appState.tierLists.unshift(created);
+    tlUI.activeGroup = 'Franquicias';
+    tlUI.activeListId = created.id;
+    tlUI.traySource = 'catalog';
+    tlUI.catFranchise = fr.id;
+    tlUI.vltFranchise = fr.id;
+    tlUI.vltWork = 'all';
+
+    await saveStateToDB();
+    window.App?.switchTab?.('tierlists', false);
+    showToast(`Tier List creada para "${fr.name}"`);
+  },
+
+  // Exportar Tablero a PNG de Alta Resolución
   async exportPNG() {
-    const tier = getActiveSubList();
-    showToast('Generando imagen PNG...', 'info');
+    const tl = getActiveTierList();
+    if (!tl) return;
+    showToast('Generando imagen PNG de la Tier List...', 'info');
 
-    const isSquare = tlState.thumbRatio === 'square';
-    const cardW = isSquare ? 88 : 76;
-    const cardH = isSquare ? 88 : 114;
-    const gap = 8;
-    const pad = 10;
+    const canvasW = 1120;
     const labelW = 120;
-    const perLine = isSquare ? 12 : 14;
-    const canvasW = labelW + pad * 2 + perLine * (cardW + gap);
-    const headerH = 64;
+    const cardW = 104;
+    const cardH = 156;
+    const gap = 10;
+    const pad = 14;
+    const usableW = canvasW - 80 - labelW - pad * 2;
+    const colsPerRow = Math.max(1, Math.floor((usableW + gap) / (cardW + gap)));
 
-    const rowHeights = tier.rows.map((r) => {
-      const count = (r.itemIds || []).filter((id) => !!getAnyTierItem(id)).length;
-      return Math.max(1, Math.ceil(count / perLine)) * (cardH + gap) + pad * 2;
+    const rowLayouts = tl.rows.map((r) => {
+      const disps = (r.itemIds || []).map((tok) => resolveTierItemDisplay(tok)).filter(Boolean);
+      const lines = Math.max(1, Math.ceil(disps.length / colsPerRow));
+      const height = lines * cardH + (lines - 1) * gap + pad * 2;
+      return { row: r, disps, height };
     });
-    const totalH = headerH + rowHeights.reduce((a, b) => a + b, 0);
+
+    const headerH = 96;
+    const totalRowsH = rowLayouts.reduce((acc, rl) => acc + rl.height + 4, 0);
+    const canvasH = headerH + totalRowsH + 40;
 
     const canvas = document.createElement('canvas');
     canvas.width = canvasW;
-    canvas.height = totalH;
+    canvas.height = canvasH;
     const ctx = canvas.getContext('2d');
 
     ctx.fillStyle = '#14181c';
-    ctx.fillRect(0, 0, canvasW, totalH);
-    ctx.fillStyle = '#1b222a';
-    ctx.fillRect(0, 0, canvasW, headerH);
+    ctx.fillRect(0, 0, canvasW, canvasH);
 
+    ctx.fillStyle = '#40bcf4';
+    ctx.font = '800 16px Inter, sans-serif';
+    ctx.fillText(`MEDIAVAULT · TIER LIST (${(tl.group || 'General').toUpperCase()})`, 40, 38);
     ctx.fillStyle = '#ffffff';
-    ctx.font = '800 24px Inter, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${tlState.activeGroup} — ${tier.name}`, 20, headerH / 2);
+    ctx.font = '900 30px Inter, sans-serif';
+    ctx.fillText(tl.name, 40, 74);
 
-    let y = headerH;
-    for (let i = 0; i < tier.rows.length; i++) {
-      const row = tier.rows[i];
-      const rh = rowHeights[i];
-      ctx.fillStyle = '#1f252c';
-      ctx.fillRect(labelW, y, canvasW - labelW, rh - 2);
-      ctx.fillStyle = row.color;
-      ctx.fillRect(0, y, labelW, rh - 2);
+    let curY = headerH;
+    for (const rl of rowLayouts) {
+      const x0 = 40;
+      const rowW = canvasW - 80;
+
+      ctx.fillStyle = '#181e26';
+      ctx.fillRect(x0, curY, rowW, rl.height);
+
+      ctx.fillStyle = rl.row.color || '#ff5252';
+      ctx.fillRect(x0, curY, labelW, rl.height);
 
       ctx.fillStyle = '#000000';
-      const fontSize = (row.label || '').length > 5 ? 18 : 26;
-      ctx.font = `900 ${fontSize}px Inter, sans-serif`;
+      ctx.font = '900 24px Inter, sans-serif';
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(row.label, labelW / 2, y + rh / 2, labelW - 12);
+      const shortLbl = rl.row.label.length > 9 ? rl.row.label.slice(0, 8) + '…' : rl.row.label;
+      ctx.fillText(shortLbl, x0 + labelW / 2, curY + rl.height / 2 + 8);
+      ctx.textAlign = 'left';
 
-      const items = (row.itemIds || []).map((id) => getAnyTierItem(id)).filter(Boolean);
-      for (let j = 0; j < items.length; j++) {
-        const x = labelW + pad + (j % perLine) * (cardW + gap);
-        const iy = y + pad + Math.floor(j / perLine) * (cardH + gap);
-        const img = await loadCanvasImage(items[j].coverData);
-        drawCoverFit(ctx, img, x, iy, cardW, cardH);
+      for (let i = 0; i < rl.disps.length; i++) {
+        const d = rl.disps[i];
+        const col = i % colsPerRow;
+        const line = Math.floor(i / colsPerRow);
+        const cx = x0 + labelW + pad + col * (cardW + gap);
+        const cy = curY + pad + line * (cardH + gap);
+
+        ctx.fillStyle = '#101419';
+        ctx.fillRect(cx, cy, cardW, cardH);
+
+        if (d.coverData) {
+          const img = await loadCanvasImage(d.coverData);
+          drawCoverFit(ctx, img, cx, cy, cardW, cardH);
+        }
+
+        if (d.sourceType === 'vault' || d.showOverlayLabel || tlUI.showLabelsOnBoard) {
+          ctx.fillStyle = 'rgba(0,0,0,0.78)';
+          ctx.fillRect(cx, cy + cardH - 34, cardW, 34);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 11px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          const lbl = d.shortLabel.length > 15 ? d.shortLabel.slice(0, 14) + '…' : d.shortLabel;
+          ctx.fillText(lbl, cx + cardW / 2, cy + cardH - 13);
+          ctx.textAlign = 'left';
+        }
       }
-      y += rh;
+
+      curY += rl.height + 4;
     }
 
     const link = document.createElement('a');
-    link.download = `tierlist_${tlState.activeGroup}_${tier.name}`.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '.png';
+    link.download = `tierlist_${tl.name}`.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '.png';
     link.href = canvas.toDataURL('image/png');
     link.click();
     showToast('Tier List descargada en PNG');
   }
 };
-
-document.addEventListener('click', (e) => {
-  if (tlState.openMenu && !e.target.closest('.mv-tl-popover')) {
-    tlState.openMenu = null;
-    const host = document.getElementById('view-tierlists');
-    if (host && !host.classList.contains('hidden')) {
-      renderTierListsView();
-    }
-  }
-});
 
 window.TierListsModule = TierListsModule;
