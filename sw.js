@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mediavault-modular-v4';
+const CACHE_NAME = 'mediavault-modular-v5';
 
 const LOCAL_ASSETS = [
   './',
