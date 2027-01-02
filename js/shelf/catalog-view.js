@@ -6,6 +6,7 @@ import {
   getItemGotyPodium,
   getSeasonByMonth,
   getWorkTotalMinutes,
+  getWorkUnitMeta,
   formatDurationHM
 } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
@@ -26,14 +27,15 @@ const PAGE_SIZE = 60;
 const NATURAL_COLLATOR = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
 
 const SORT_OPTIONS = [
-  { id: 'recent',      label: '🕒 Recientes primero' },
-  { id: 'rating_desc', label: '★ Nota: Mayor a menor' },
-  { id: 'rating_asc',  label: '★ Nota: Menor a mayor' },
-  { id: 'year_desc',   label: '📅 Año: Más nuevos' },
-  { id: 'year_asc',    label: '📅 Año: Cronológico' },
-  { id: 'hours_desc',  label: '⏱ Horas: Mayor a menor' },
-  { id: 'alpha_asc',   label: '🔤 Nombre: A → Z' },
-  { id: 'alpha_desc',  label: '🔤 Nombre: Z → A' }
+  { id: 'recent',       label: '🕒 Recientes primero' },
+  { id: 'rating_desc',  label: '★ Nota: Mayor a menor' },
+  { id: 'rating_asc',   label: '★ Nota: Menor a mayor' },
+  { id: 'year_desc',    label: '📅 Año: Más nuevos' },
+  { id: 'year_asc',     label: '📅 Año: Cronológico' },
+  { id: 'hours_desc',   label: '⏱ Horas: Mayor a menor' },
+  { id: 'replays_desc', label: '↻ Rejugadas: Más pasadas' },
+  { id: 'alpha_asc',    label: '🔤 Nombre: A → Z' },
+  { id: 'alpha_desc',   label: '🔤 Nombre: Z → A' }
 ];
 
 let homeSearchQuery = '';
@@ -68,6 +70,16 @@ export function sortWorksList(list, sortKey = 'recent') {
     }
 
     if (sortKey === 'hours_desc') {
+      const ha = getWorkTotalMinutes(a);
+      const hb = getWorkTotalMinutes(b);
+      if (hb !== ha) return hb - ha;
+      return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
+    }
+
+    if (sortKey === 'replays_desc') {
+      const ra = Array.isArray(a.playthroughs) ? a.playthroughs.length : 0;
+      const rb = Array.isArray(b.playthroughs) ? b.playthroughs.length : 0;
+      if (rb !== ra) return rb - ra;
       const ha = getWorkTotalMinutes(a);
       const hb = getWorkTotalMinutes(b);
       if (hb !== ha) return hb - ha;
@@ -202,7 +214,7 @@ function renderHomeFormats(host) {
                type="text"
                value="${esc(homeSearchQuery)}"
                oninput="ShelfCatalog.onGlobalSearch(this.value)"
-               placeholder="Buscar cualquier obra por título, año, plataforma, edición, idioma o notas..."
+               placeholder="Buscar cualquier obra por título, año, plataforma, edición, idioma, rejugada o notas..."
                class="w-full h-9 pl-9 pr-8 rounded-xl bg-[#14181c]/90 border border-lb-border text-white text-xs sm:text-sm placeholder:text-lb-text/60 focus:outline-none focus:border-lb-green" />
         <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-lb-text text-xs"></i>
         <button type="button" id="home-global-search-clear"
@@ -264,14 +276,28 @@ function renderHomeFormats(host) {
 
 function matchesWorkQuery(item, q) {
   if (!q) return true;
-  return (
+  if (
     (item.title || '').toLowerCase().includes(q) ||
     (item.platform || '').toLowerCase().includes(q) ||
     (item.version || '').toLowerCase().includes(q) ||
     (item.language || '').toLowerCase().includes(q) ||
     (item.gotyYear || '').toLowerCase().includes(q) ||
     (item.notes || '').toLowerCase().includes(q)
-  );
+  ) {
+    return true;
+  }
+
+  if (Array.isArray(item.playthroughs)) {
+    return item.playthroughs.some((r) =>
+      (r.label || '').toLowerCase().includes(q) ||
+      (r.platform || '').toLowerCase().includes(q) ||
+      (r.version || '').toLowerCase().includes(q) ||
+      (r.language || '').toLowerCase().includes(q) ||
+      (r.year || '').toLowerCase().includes(q) ||
+      (r.notes || '').toLowerCase().includes(q)
+    );
+  }
+  return false;
 }
 
 function updateGlobalSearchResults() {
@@ -416,7 +442,7 @@ function renderFormatInterior(host) {
                type="text"
                value="${esc(formatSearchQuery)}"
                oninput="ShelfCatalog.onFormatSearch(this.value)"
-               placeholder="Filtrar en ${esc(fmtObj.name)} por título, plataforma, idioma..."
+               placeholder="Filtrar en ${esc(fmtObj.name)} por título, plataforma, idioma, rejugada..."
                class="w-full h-9 pl-9 pr-8 rounded-xl bg-lb-surface border border-lb-border text-white text-xs placeholder:text-lb-text/60 focus:outline-none focus:border-lb-green" />
         <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-lb-text text-xs"></i>
         <button type="button" id="format-internal-search-clear"
@@ -458,7 +484,7 @@ function renderFormatInterior(host) {
                         ? 'bg-lb-elevated text-white border-lb-green shadow'
                         : 'bg-lb-surface text-lb-text hover:text-white border-lb-border'
                     }">
-              <i class="fa-solid ${cfg.icon} ${cfg.color}"></i>
+              <i class="fa-solid ${cfg.icon}${cfg.color}"></i>
               <span>${cfg.label}</span>
               <span class="text-[10px] px-1.5 rounded-full bg-[#14181c] text-lb-text font-bold mv-tabular">${statusCounts[key]}</span>
             </button>
@@ -613,7 +639,7 @@ function setupProgressiveScrollObserver() {
 }
 
 /* --------------------------------------------------------------------------
- * TARJETA LETTERBOXD (CON CRONÓMETRO RÁPIDO, HORAS Y TEMPORADA GOTY)
+ * TARJETA LETTERBOXD (CAPÍTULOS +1, REJUGADAS, HORAS Y TEMPORADA GOTY)
  * -------------------------------------------------------------------------- */
 export function renderLetterboxdCardHTML(item) {
   const statusCfg = STATUS_MAP[item.status] || STATUS_MAP.backlog;
@@ -634,7 +660,10 @@ export function renderLetterboxdCardHTML(item) {
 
   const totalMins = getWorkTotalMinutes(item);
   const activeTimer = getActiveTimerForWork(item.id);
+  const uMeta = getWorkUnitMeta(item);
+  const canStepUnitOnCard = uMeta.hasTracking && !uMeta.isComplete && item.status !== 'dropped';
 
+  const runsCount = Array.isArray(item.playthroughs) ? item.playthroughs.length : 0;
   const extras = Array.isArray(item.extras) ? item.extras : [];
   const doneExtras = extras.filter((e) => e.status === 'completed').length;
   const allExtrasDone = extras.length > 0 && doneExtras === extras.length;
@@ -674,6 +703,34 @@ export function renderLetterboxdCardHTML(item) {
         </h4>
 
         ${stars10Html ? `<div>${stars10Html}</div>` : ''}
+
+        ${uMeta.hasTracking ? `
+          <div class="space-y-1 pt-0.5" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between gap-1">
+              <button type="button"
+                      onclick="ShelfCatalog.onCardClick('${item.id}')"
+                      title="${uMeta.estRemainingMins > 0 ? `Faltan ~${formatDurationHM(uMeta.estRemainingMins, true)} a tu ritmo actual` : 'Editar avance en la ficha'}"
+                      class="text-[9.5px] sm:text-[10px] font-extrabold truncate mv-tabular ${
+                        uMeta.isComplete ? 'text-[#00e054]' : 'text-[#7dd3fc] hover:text-white'
+                      }">
+                ${uMeta.isComplete ? '✓ ' : ''}${esc(uMeta.unitType)} ${uMeta.currentStr}${uMeta.total > 0 ? '/' + uMeta.totalStr : ''}
+              </button>
+              ${canStepUnitOnCard ? `
+                <button type="button"
+                        onclick="ShelfCatalog.quickStepUnit(event, '${item.id}', 1)"
+                        title="Sumar +1 ${esc(uMeta.unitType)}"
+                        class="px-1.5 py-[1px] rounded bg-[#40bcf4]/20 hover:bg-[#40bcf4] text-[#7dd3fc] hover:text-black border border-[#40bcf4]/35 text-[9px] font-black transition-colors flex-shrink-0 mv-tabular">
+                  +1
+                </button>
+              ` : ''}
+            </div>
+            ${uMeta.total > 0 ? `
+              <div class="w-full h-1 rounded-full bg-[#14181c] overflow-hidden border border-white/[0.05]">
+                <div class="h-full rounded-full ${uMeta.isComplete ? 'bg-[#00e054]' : 'bg-[#40bcf4]'}" style="width:${uMeta.pct}%;"></div>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
 
         ${(hasNotes || metaTag) ? `
           <div class="flex items-center flex-wrap gap-1.5 min-w-0">
@@ -729,6 +786,15 @@ export function renderLetterboxdCardHTML(item) {
                       class="mv-extra-pill bg-[#fb923c]/15 text-[#fdba74] border border-[#fb923c]/30 hover:bg-[#fb923c]/25"
                       title="Tiempo acumulado: ${formatDurationHM(totalMins, false)}">
                 <i class="fa-solid fa-stopwatch text-[8px]"></i><span>${formatDurationHM(totalMins, true)}</span>
+              </button>
+            ` : ''}
+
+            ${runsCount > 0 ? `
+              <button type="button"
+                      onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'replays')"
+                      class="mv-extra-pill bg-[#c084fc]/15 text-[#e9d5ff] border border-[#c084fc]/35 hover:bg-[#c084fc]/25"
+                      title="Ver historial de pasadas / rejugadas (${runsCount})">
+                <i class="fa-solid fa-rotate-right text-[8px]"></i><span>${runsCount}x</span>
               </button>
             ` : ''}
 
@@ -863,7 +929,39 @@ export const ShelfCatalog = {
     openDetailsModal(itemId, tabName);
   },
   quickStartTimer(itemId) {
-    PlayTimer.start(itemId, '');
+    PlayTimer.start(itemId, '', '');
+  },
+
+  // Botón rápido +1 de capítulos / episodios en la tarjeta sin perder el scroll
+  async quickStepUnit(e, itemId, delta = 1) {
+    e.stopPropagation();
+    e.preventDefault();
+    const item = getWorkById(itemId);
+    if (!item) return;
+
+    const prevStatus = item.status;
+    const prevCur = Number(item.unitCurrent || 0);
+    const total = Number(item.unitTotal || 0);
+    let nextCur = Math.max(0, Math.round((prevCur + delta) * 10) / 10);
+    if (total > 0 && nextCur > total) nextCur = total;
+
+    item.unitCurrent = nextCur;
+    const uMeta = getWorkUnitMeta(item);
+
+    if (total > 0 && nextCur >= total && prevCur < total) {
+      item.status = 'completed';
+      showToast(`¡Completada! (${uMeta.currentStr}/${uMeta.totalStr} ${uMeta.unitType})`);
+    } else if (nextCur > 0 && item.status === 'backlog') {
+      item.status = 'playing';
+    }
+
+    await saveStateToDB();
+
+    if (uiState.currentFormatId && prevStatus !== item.status) {
+      renderCatalogView();
+    } else {
+      replaceSingleCardInDOM(itemId) || renderCatalogView();
+    }
   },
 
   startInlineYear(e, itemId) {
