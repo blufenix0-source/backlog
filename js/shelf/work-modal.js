@@ -5,13 +5,18 @@ import {
   MONTHS_ES,
   SEASONS_ES,
   LANGUAGE_PRESETS,
-  EXTRA_TIER_ROWS
+  EXTRA_TIER_ROWS,
+  UNIT_PRESETS,
+  REPLAY_PRESET_LABELS
 } from '../core/config.js';
 import {
   appState,
   getWorkById,
   getSeasonByMonth,
   getWorkTotalMinutes,
+  getRunTotalMinutes,
+  getWorkUnitMeta,
+  getDefaultUnitForFormat,
   formatDurationHM,
   formatClockHMS,
   syncFranchiseMirrors
@@ -20,6 +25,8 @@ import { saveStateToDB } from '../core/db.js';
 import {
   getActiveTimerForWork,
   getActiveTimerElapsedMs,
+  encodeTimerContextValue,
+  parseTimerContextValue,
   PlayTimer
 } from '../core/play-timer.js';
 import {
@@ -37,11 +44,12 @@ import { openSearchModal } from './cover-search.js';
 
 const modalState = {
   itemId: null,
-  activeTab: 'info',        // 'info' | 'extras' | 'sessions' | 'characters'
+  activeTab: 'info',        // 'info' | 'extras' | 'sessions' | 'replays' | 'characters'
   draftRating: 0,
   extrasViewMode: 'list',   // 'list' | 'tier'
   selectedTierExtraId: null,
   expandedExtraId: null,
+  expandedRunId: null,
   draggedExtraId: null,
   manualSessionBoxOpen: false,
   activeCharId: null,
@@ -54,12 +62,14 @@ export function openDetailsModal(itemId, initialTab = 'info') {
 
   if (!Array.isArray(item.extras)) item.extras = [];
   if (!Array.isArray(item.sessions)) item.sessions = [];
+  if (!Array.isArray(item.playthroughs)) item.playthroughs = [];
   if (!Array.isArray(item.characters)) item.characters = [];
 
   modalState.itemId = item.id;
   modalState.activeTab = initialTab || 'info';
   modalState.draftRating = Math.max(0, Math.min(10, Math.round(Number(item.rating || 0) * 10) / 10));
   modalState.expandedExtraId = null;
+  modalState.expandedRunId = null;
   modalState.selectedTierExtraId = null;
   modalState.manualSessionBoxOpen = false;
   modalState.activeCharId = item.characters[0]?.id || null;
@@ -90,6 +100,7 @@ function renderWorkModal() {
   const isInfo = modalState.activeTab === 'info';
   const totalMins = getWorkTotalMinutes(item);
   const activeTimer = getActiveTimerForWork(item.id);
+  const runsCount = (item.playthroughs || []).length;
 
   host.innerHTML = `
     <div class="mv-ui-modal-card">
@@ -111,23 +122,29 @@ function renderWorkModal() {
         </button>
       </div>
 
-      <!-- 4 Pestañas -->
-      <div class="flex items-center gap-1 sm:gap-1.5 px-4 sm:px-6 bg-[#14181c] border-b border-white/[0.07] overflow-x-auto mv-no-scrollbar flex-shrink-0">
+      <!-- 5 Pestañas -->
+      <div class="flex items-center gap-1 px-4 sm:px-6 bg-[#14181c] border-b border-white/[0.07] overflow-x-auto mv-no-scrollbar flex-shrink-0">
         <button type="button" onclick="ShelfWorkModal.selectTab('info')"
                 class="mv-modal-tab-btn ${modalState.activeTab === 'info' ? 'is-active border-b-[#00e054]' : ''}">
-          <i class="fa-solid fa-sliders text-[#00e054]"></i><span>Ficha y Reseña</span>
+          <i class="fa-solid fa-sliders text-[#00e054]"></i><span>Ficha</span>
         </button>
         <button type="button" onclick="ShelfWorkModal.selectTab('extras')"
                 class="mv-modal-tab-btn ${modalState.activeTab === 'extras' ? 'is-active border-b-[#40bcf4]' : ''}">
           <i class="fa-solid fa-layer-group text-[#40bcf4]"></i>
-          <span>DLCs / Temporadas</span>
+          <span>DLCs / Temp.</span>
           <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white/10 text-white mv-tabular">${item.extras.length}</span>
         </button>
         <button type="button" onclick="ShelfWorkModal.selectTab('sessions')"
                 class="mv-modal-tab-btn ${modalState.activeTab === 'sessions' ? 'is-active border-b-[#fb923c]' : ''}">
           <i class="fa-solid fa-stopwatch ${activeTimer ? 'text-[#00e054] animate-pulse' : 'text-[#fb923c]'}"></i>
-          <span>Horas y Sesiones</span>
+          <span>Horas</span>
           <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white/10 text-white mv-tabular">${formatDurationHM(totalMins, true)}</span>
+        </button>
+        <button type="button" onclick="ShelfWorkModal.selectTab('replays')"
+                class="mv-modal-tab-btn ${modalState.activeTab === 'replays' ? 'is-active border-b-[#c084fc]' : ''}">
+          <i class="fa-solid fa-rotate-right text-[#c084fc]"></i>
+          <span>Rejugadas</span>
+          <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-white/10 text-white mv-tabular">${runsCount}</span>
         </button>
         <button type="button" onclick="ShelfWorkModal.selectTab('characters')"
                 class="mv-modal-tab-btn ${modalState.activeTab === 'characters' ? 'is-active border-b-[#feca57]' : ''}">
@@ -142,6 +159,7 @@ function renderWorkModal() {
         ${modalState.activeTab === 'info'       ? renderInfoTabHTML(item)       : ''}
         ${modalState.activeTab === 'extras'     ? renderExtrasTabHTML(item)     : ''}
         ${modalState.activeTab === 'sessions'   ? renderSessionsTabHTML(item)   : ''}
+        ${modalState.activeTab === 'replays'    ? renderReplaysTabHTML(item)    : ''}
         ${modalState.activeTab === 'characters' ? renderCharactersTabHTML(item) : ''}
       </div>
 
@@ -171,7 +189,69 @@ function renderWorkModal() {
 }
 
 /* --------------------------------------------------------------------------
- * PESTAÑA 1: FICHA Y RESEÑA (CON MES Y TEMPORADA DE SALIDA GOTY)
+ * BLOQUE INTERACTIVO DE CAPÍTULOS / EPISODIOS + RITMO
+ * -------------------------------------------------------------------------- */
+function buildUnitCounterPanelInnerHTML(item) {
+  const u = getWorkUnitMeta(item);
+  const hasKnownPreset = UNIT_PRESETS.some((p) => p.id === u.unitType);
+
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <label class="text-[10.5px] font-bold uppercase tracking-wider text-[#40bcf4] flex items-center gap-1.5">
+        <i class="fa-solid fa-book-bookmark text-[10px]"></i>
+        <span>Contador de Avance (${esc(u.unitType)})</span>
+      </label>
+
+      ${u.minsPerUnit > 0 ? `
+        <span class="text-[10.5px] font-bold text-[#9ab] mv-tabular">
+          Ritmo: <strong class="text-white">~${formatDurationHM(u.minsPerUnit, true)}/${esc(u.unitType)}</strong>
+          ${u.estRemainingMins > 0 ? ` · Faltan <strong class="text-[#00e054]">~${formatDurationHM(u.estRemainingMins, true)}</strong>` : ''}
+        </span>
+      ` : u.total > 0 ? `
+        <span class="text-[10.5px] font-extrabold text-[#00e054] mv-tabular">${u.pct}%</span>
+      ` : `<span class="text-[10px] text-[#6e7d8c]">Deja el total vacío si sigue en emisión</span>`}
+    </div>
+
+    <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+      <select id="detail-unit-type"
+              onchange="ShelfWorkModal.onUnitFieldsChanged()"
+              class="h-8 px-2 rounded-lg bg-lb-surface border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#40bcf4]">
+        ${!hasKnownPreset ? `<option value="${esc(u.unitType)}" selected>${esc(u.unitType)}</option>` : ''}
+        ${UNIT_PRESETS.map((p) => `<option value="${esc(p.id)}" ${u.unitType === p.id ? 'selected' : ''}>${esc(p.id)}</option>`).join('')}
+      </select>
+
+      <div class="flex items-center gap-1 flex-1 min-w-[180px]">
+        <button type="button" onclick="ShelfWorkModal.stepUnit(-1)"
+                class="w-8 h-8 rounded-lg bg-[#1b2128] hover:bg-[#262f3a] border border-white/10 text-white text-xs font-black flex-shrink-0">−</button>
+        <input id="detail-unit-current" type="number" min="0" step="0.5"
+               value="${u.current > 0 ? u.current : ''}" placeholder="0"
+               onchange="ShelfWorkModal.onUnitFieldsChanged()"
+               class="w-full min-w-[54px] h-8 px-2 rounded-lg bg-lb-surface border border-white/10 text-white text-xs font-extrabold text-center mv-tabular focus:outline-none focus:border-[#40bcf4]" />
+        <span class="text-xs font-bold text-[#6e7d8c]">/</span>
+        <input id="detail-unit-total" type="number" min="0" step="0.5"
+               value="${u.total > 0 ? u.total : ''}" placeholder="Total (∞)"
+               onchange="ShelfWorkModal.onUnitFieldsChanged()"
+               class="w-full min-w-[64px] h-8 px-2 rounded-lg bg-lb-surface border border-white/10 text-white text-xs font-bold text-center mv-tabular focus:outline-none focus:border-[#40bcf4]" />
+      </div>
+
+      <div class="flex items-center gap-1 flex-shrink-0">
+        <button type="button" onclick="ShelfWorkModal.stepUnit(1)"
+                class="h-8 px-2.5 rounded-lg bg-[#40bcf4]/20 hover:bg-[#40bcf4] text-[#7dd3fc] hover:text-black border border-[#40bcf4]/35 text-xs font-black transition-colors">+1</button>
+        <button type="button" onclick="ShelfWorkModal.stepUnit(5)"
+                class="h-8 px-2 rounded-lg bg-[#1b2128] hover:bg-[#262f3a] border border-white/10 text-[#dce4ec] text-[11px] font-extrabold">+5</button>
+      </div>
+    </div>
+
+    ${u.total > 0 ? `
+      <div class="progress-track">
+        <div class="progress-fill" style="width:${u.pct}%;"></div>
+      </div>
+    ` : ''}
+  `;
+}
+
+/* --------------------------------------------------------------------------
+ * PESTAÑA 1: FICHA Y RESEÑA
  * -------------------------------------------------------------------------- */
 function renderInfoTabHTML(item) {
   const val = modalState.draftRating;
@@ -242,6 +322,11 @@ function renderInfoTabHTML(item) {
           </div>
         </div>
 
+        <!-- Contador de Capítulos / Episodios con Ritmo -->
+        <div id="mv-unit-progress-panel" class="bg-[#14181c] p-3 rounded-xl border border-[#40bcf4]/25 space-y-2">
+          ${buildUnitCounterPanelInnerHTML(item)}
+        </div>
+
         <!-- Estado + Plataforma + Versión + Idioma -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-white/10">
@@ -290,7 +375,7 @@ function renderInfoTabHTML(item) {
           </div>
         </div>
 
-        <!-- Bloque de Lanzamiento (GOTY + Temporada Automática) -->
+        <!-- Salida (GOTY + Temporada) y Consumo (Mi Año) -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-amber-400/20 space-y-1.5">
             <div class="flex items-center justify-between">
@@ -316,7 +401,6 @@ function renderInfoTabHTML(item) {
             </div>
           </div>
 
-          <!-- Bloque de Consumo (Mi Año) -->
           <div class="bg-[#14181c] p-2.5 rounded-xl border border-[#40bcf4]/20 space-y-1.5">
             <div class="flex items-center justify-between">
               <label class="text-[10px] font-bold uppercase tracking-wider text-[#40bcf4]">
@@ -381,7 +465,6 @@ function renderExtrasTabHTML(item) {
 
   return `
     <div class="space-y-3.5">
-      <!-- Alta rápida sin pedir imagen (toma la portada base automáticamente) -->
       <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
         <input id="mv-new-extra-name" type="text"
                placeholder="Nombre (ej: Temporada 1, Iceborne, The Answer, OVA...)"
@@ -402,7 +485,6 @@ function renderExtrasTabHTML(item) {
           Agrega temporadas, DLCs, arcos o expansiones. Usarán automáticamente la carátula de <strong>${esc(item.title)}</strong> (puedes cambiarla opcionalmente si quieres) y podrás puntuarlas o acomodarlas en su propia <strong>Mini Tier List</strong>.
         </div>
       ` : `
-        <!-- Conmutador Lista vs Mini Tier List + Progreso -->
         <div class="bg-[#14181c] rounded-xl p-3 border border-white/[0.07] space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="inline-flex bg-[#0d1116] p-1 rounded-xl border border-white/10">
@@ -502,7 +584,6 @@ function renderExtrasMiniTierBoardHTML(item, extras) {
 
   return `
     <div class="space-y-3">
-      <!-- Barra de edición rápida en 1 toque (Fila S–D + Calificación directa) -->
       ${selectedEx ? `
         <div class="bg-[#18202a] border border-[#00e054]/55 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
           <div class="flex items-center gap-2 min-w-0">
@@ -548,7 +629,6 @@ function renderExtrasMiniTierBoardHTML(item, extras) {
         </div>
       `}
 
-      <!-- Tablero Mini Tier List S-D -->
       <div class="rounded-xl overflow-hidden border border-white/10 bg-[#101418] divide-y divide-white/[0.07]">
         ${EXTRA_TIER_ROWS.map((row) => {
           const rowExtras = getTierItems(row.id);
@@ -570,7 +650,6 @@ function renderExtrasMiniTierBoardHTML(item, extras) {
         }).join('')}
       </div>
 
-      <!-- Bandeja Sin Clasificar -->
       <div ondragover="event.preventDefault()"
            ondrop="ShelfWorkModal.onExtraTierDropToRow(event, '')"
            onclick="ShelfWorkModal.onTapTierRow('')"
@@ -676,7 +755,6 @@ function renderExtrasListHTML(item, extras) {
                   </div>
                 </div>
 
-                <!-- Fila en Mini Tier List + Portada Personalizada Opcional -->
                 <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div class="flex items-center gap-1">
                     <span class="text-[10px] font-bold uppercase text-[#8c9baa] mr-1">Fila Tier:</span>
@@ -728,30 +806,21 @@ function renderExtrasListHTML(item, extras) {
 }
 
 /* --------------------------------------------------------------------------
- * PESTAÑA 3: CRONÓMETRO EN VIVO E HISTORIAL DE SESIONES
+ * PESTAÑA 3: CRONÓMETRO EN VIVO, RITMO E HISTORIAL DE SESIONES
  * -------------------------------------------------------------------------- */
 function renderSessionsTabHTML(item) {
   const sessions = Array.isArray(item.sessions) ? item.sessions : [];
   const extras = Array.isArray(item.extras) ? item.extras : [];
+  const runs = Array.isArray(item.playthroughs) ? item.playthroughs : [];
   const activeTimer = getActiveTimerForWork(item.id);
   const elapsedMs = activeTimer ? getActiveTimerElapsedMs() : 0;
+  const activeCtx = activeTimer ? encodeTimerContextValue(activeTimer.extraId, activeTimer.runId) : '';
 
   const totalMins = getWorkTotalMinutes(item);
   const manualHoursVal = item.manualMinutes ? Math.round((item.manualMinutes / 60) * 10) / 10 : '';
   const sessionsSumMins = sessions.reduce((acc, s) => acc + Number(s.durationMinutes || 0), 0);
   const avgSessionMins = sessions.length > 0 ? Math.round(sessionsSumMins / sessions.length) : 0;
-
-  // Desglose de tiempo por DLC / Temporada si existen sesiones asignadas
-  const extraMinsMap = {};
-  let baseSessionMins = 0;
-  sessions.forEach((s) => {
-    if (s.extraId && extras.some((e) => e.id === s.extraId)) {
-      extraMinsMap[s.extraId] = (extraMinsMap[s.extraId] || 0) + Number(s.durationMinutes || 0);
-    } else {
-      baseSessionMins += Number(s.durationMinutes || 0);
-    }
-  });
-  const hasExtraBreakdown = Object.keys(extraMinsMap).length > 0;
+  const uMeta = getWorkUnitMeta(item);
 
   return `
     <div class="space-y-4">
@@ -776,14 +845,19 @@ function renderSessionsTabHTML(item) {
             ${formatClockHMS(elapsedMs)}
           </div>
 
-          ${extras.length > 0 ? `
+          ${(extras.length > 0 || runs.length > 0) ? `
             <div class="flex items-center gap-2 pt-0.5">
-              <span class="text-[10.5px] text-[#8c9baa]">Jugando / viendo:</span>
-              <select id="mv-timer-target-extra"
+              <span class="text-[10.5px] text-[#8c9baa]">Destino:</span>
+              <select id="mv-timer-target-ctx"
                       onchange="ShelfWorkModal.onTimerTargetChange(this.value)"
-                      class="h-7 px-2 rounded-lg bg-[#0f1318] border border-white/10 text-white text-[11px] font-semibold focus:outline-none">
+                      class="h-7 px-2 rounded-lg bg-[#0f1318] border border-white/10 text-white text-[11px] font-semibold focus:outline-none max-w-[230px]">
                 <option value="">Obra Principal / Base</option>
-                ${extras.map((ex) => `<option value="${ex.id}" ${activeTimer?.extraId === ex.id ? 'selected' : ''}>${esc(ex.name)}</option>`).join('')}
+                ${runs.map((r, i) => `
+                  <option value="run::${r.id}" ${activeCtx === `run::${r.id}` ? 'selected' : ''}>↻ Pasada #${i + 1}: ${esc(r.label)}</option>
+                `).join('')}
+                ${extras.map((ex) => `
+                  <option value="extra::${ex.id}" ${activeCtx === `extra::${ex.id}` ? 'selected' : ''}>↳ DLC / Temp: ${esc(ex.name)}</option>
+                `).join('')}
               </select>
             </div>
           ` : ''}
@@ -828,8 +902,8 @@ function renderSessionsTabHTML(item) {
           <span class="text-base sm:text-lg font-black text-[#40bcf4] mv-tabular">${avgSessionMins > 0 ? formatDurationHM(avgSessionMins, false) : '—'}</span>
         </div>
         <div class="p-2.5 rounded-xl bg-[#14181c] border border-white/[0.07]">
-          <label class="block text-[10px] font-bold uppercase text-[#fb923c] mb-1" title="Horas acumuladas antes de usar el cronómetro">
-            Horas previas (h)
+          <label class="block text-[10px] font-bold uppercase text-[#fb923c] mb-1" title="Horas acumuladas en la obra base antes de usar el cronómetro">
+            Horas base previas
           </label>
           <input type="number" min="0" max="9999" step="0.5"
                  value="${manualHoursVal}" placeholder="0.0"
@@ -838,24 +912,21 @@ function renderSessionsTabHTML(item) {
         </div>
       </div>
 
-      ${hasExtraBreakdown ? `
-        <div class="flex flex-wrap items-center gap-1.5 px-1">
-          <span class="text-[10.5px] font-bold text-[#8c9baa]">Desglose:</span>
-          <span class="px-2 py-0.5 rounded-md bg-[#14181c] border border-white/10 text-[10.5px] font-bold text-white mv-tabular">
-            Base: ${formatDurationHM(baseSessionMins + Number(item.manualMinutes || 0), true)}
+      ${uMeta.minsPerUnit > 0 ? `
+        <div class="px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-[#40bcf4]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="text-[#9ab]">
+            <i class="fa-solid fa-gauge-high text-[#40bcf4] mr-1.5"></i>
+            Ritmo actual: <strong class="text-white mv-tabular">${formatDurationHM(uMeta.minsPerUnit, false)}</strong> por cada <strong>${esc(uMeta.unitType)}</strong> (${uMeta.currentStr}${uMeta.total > 0 ? '/' + uMeta.totalStr : ''})
           </span>
-          ${Object.entries(extraMinsMap).map(([exId, mins]) => {
-            const exObj = extras.find((e) => e.id === exId);
-            return exObj ? `
-              <span class="px-2 py-0.5 rounded-md bg-[#14181c] border border-[#40bcf4]/30 text-[10.5px] font-bold text-[#7dd3fc] mv-tabular">
-                ${esc(exObj.name)}: ${formatDurationHM(mins, true)}
-              </span>
-            ` : '';
-          }).join('')}
+          ${uMeta.estRemainingMins > 0 ? `
+            <span class="font-extrabold text-[#00e054] mv-tabular">
+              Faltan ~${formatDurationHM(uMeta.estRemainingMins, false)} (${uMeta.remainingStr} ${esc(uMeta.unitType)})
+            </span>
+          ` : ''}
         </div>
       ` : ''}
 
-      <!-- Historial de Sesiones + Registro Manual de Sesión Pasada -->
+      <!-- Historial de Sesiones -->
       <div class="bg-[#14181c] rounded-xl border border-white/[0.07] p-3.5 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h4 class="text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-1.5">
@@ -888,10 +959,11 @@ function renderSessionsTabHTML(item) {
               </div>
             </div>
             <div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
-              ${extras.length > 0 ? `
-                <select id="mv-ms-extra" class="h-8 px-2.5 rounded-lg bg-[#181e26] border border-white/10 text-white text-xs">
+              ${(extras.length > 0 || runs.length > 0) ? `
+                <select id="mv-ms-context" class="h-8 px-2.5 rounded-lg bg-[#181e26] border border-white/10 text-white text-xs max-w-[190px]">
                   <option value="">Obra Base</option>
-                  ${extras.map((ex) => `<option value="${ex.id}">${esc(ex.name)}</option>`).join('')}
+                  ${runs.map((r, i) => `<option value="run::${r.id}">↻ Pasada #${i + 1}: ${esc(r.label)}</option>`).join('')}
+                  ${extras.map((ex) => `<option value="extra::${ex.id}">↳ ${esc(ex.name)}</option>`).join('')}
                 </select>
               ` : ''}
               <input id="mv-ms-note" type="text" placeholder="Nota opcional de lo jugado/visto..."
@@ -913,15 +985,21 @@ function renderSessionsTabHTML(item) {
           <div class="space-y-1.5 max-h-64 overflow-y-auto pr-1">
             ${sessions.map((ses) => {
               const exObj = ses.extraId ? extras.find((e) => e.id === ses.extraId) : null;
+              const runObj = ses.runId ? runs.find((r) => r.id === ses.runId) : null;
               return `
                 <div class="px-3 py-2 rounded-xl bg-[#101419] border border-white/[0.06] flex items-center justify-between gap-2.5">
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="text-xs font-black text-[#00e054] mv-tabular">${formatDurationHM(ses.durationMinutes, false)}</span>
                       <span class="text-[10.5px] font-semibold text-[#8c9baa] mv-tabular">${esc(ses.date || '')}</span>
+                      ${runObj ? `
+                        <span class="px-1.5 py-0.5 rounded bg-[#c084fc]/15 text-[#e9d5ff] text-[9.5px] font-bold">
+                          ↻ ${esc(runObj.label)}
+                        </span>
+                      ` : ''}
                       ${exObj ? `
                         <span class="px-1.5 py-0.5 rounded bg-[#40bcf4]/15 text-[#7dd3fc] text-[9.5px] font-bold">
-                          ${esc(exObj.name)}
+                          ↳ ${esc(exObj.name)}
                         </span>
                       ` : ''}
                     </div>
@@ -943,7 +1021,249 @@ function renderSessionsTabHTML(item) {
 }
 
 /* --------------------------------------------------------------------------
- * PESTAÑA 4: PERSONAJES Y GALERÍAS
+ * PESTAÑA 4: HISTORIAL DE PASADAS / REJUGADAS
+ * -------------------------------------------------------------------------- */
+function renderReplaysTabHTML(item) {
+  const runs = Array.isArray(item.playthroughs) ? item.playthroughs : [];
+  const activeTimer = getActiveTimerForWork(item.id);
+  const completedRuns = runs.filter((r) => r.status === 'completed').length;
+
+  return `
+    <div class="space-y-3.5">
+      <!-- Barra Superior de Rejugadas -->
+      <div class="p-3.5 rounded-2xl bg-[#14181f] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
+        <div class="min-w-0">
+          <h3 class="text-xs sm:text-sm font-black text-white flex items-center gap-2">
+            <i class="fa-solid fa-rotate-right text-[#c084fc]"></i>
+            <span>Historial de Pasadas / Rejugadas</span>
+          </h3>
+          <p class="text-[11px] text-[#8c9baa] mt-0.5">
+            Guarda cada vuelta con su propio año, plataforma, edición, idioma, horas y nota sin duplicar la portada. Cada año registrado entra en <strong>Mi Año</strong>.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+          ${runs.length === 0 ? `
+            <button type="button" onclick="ShelfWorkModal.snapshotCurrentAsFirstRun()"
+                    class="h-8 px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 text-white text-xs font-bold flex items-center gap-1.5">
+              <i class="fa-solid fa-camera text-[#40bcf4]"></i><span>Archivar actual como Pasada #1</span>
+            </button>
+          ` : ''}
+          <button type="button" onclick="ShelfWorkModal.addPlaythrough()"
+                  class="h-8 px-3.5 rounded-xl bg-[#c084fc] hover:brightness-105 text-black text-xs font-extrabold flex items-center gap-1.5 shadow">
+            <i class="fa-solid fa-plus"></i><span>+ Nueva Pasada</span>
+          </button>
+        </div>
+      </div>
+
+      ${runs.length === 0 ? `
+        <div class="py-10 px-4 rounded-2xl bg-[#14181c]/70 border border-dashed border-white/10 text-center space-y-2.5">
+          <div class="w-10 h-10 rounded-full bg-[#c084fc]/15 text-[#c084fc] mx-auto flex items-center justify-center">
+            <i class="fa-solid fa-rotate-right"></i>
+          </div>
+          <p class="text-xs text-[#9ab] max-w-md mx-auto">
+            Aún no has registrado pasadas adicionales. Si vas a rejugar o releer <strong>${esc(item.title)}</strong> (por ejemplo en otro idioma, ruta NG+ o consola), puedes archivar tus datos actuales como <strong>Pasada #1</strong> y crear la <strong>Pasada #2</strong>.
+          </p>
+        </div>
+      ` : `
+        <div class="flex items-center justify-between text-[11px] text-[#8c9baa] px-1">
+          <span>Total: <strong class="text-white mv-tabular">${runs.length}</strong> ${runs.length === 1 ? 'pasada' : 'pasadas'} (${completedRuns} compl.)</span>
+          <span>Toca el lápiz para editar idioma, año, horas o nota</span>
+        </div>
+
+        <div class="space-y-2.5">
+          ${runs.map((run, idx) => {
+            const isOpen = modalState.expandedRunId === run.id;
+            const stCfg = STATUS_MAP[run.status] || STATUS_MAP.completed;
+            const val = Number(run.rating || 0);
+            const col = getTrafficColor(val);
+            const runTotalMins = getRunTotalMinutes(item, run.id);
+            const manualHoursVal = run.manualMinutes ? Math.round((run.manualMinutes / 60) * 10) / 10 : '';
+            const sessionMinsOnly = Math.max(0, runTotalMins - Number(run.manualMinutes || 0));
+            const isTimingThisRun = Boolean(activeTimer && activeTimer.runId === run.id);
+            const metaPills = [run.platform, run.version, run.language].filter(Boolean);
+            const mObj = MONTHS_ES.find((m) => m.id === cleanMonth(run.month));
+
+            return `
+              <div class="rounded-xl bg-[#14181c] border ${
+                isTimingThisRun ? 'border-[#00e054]/60' : isOpen ? 'border-[#c084fc]/55' : 'border-white/[0.08]'
+              } overflow-hidden transition-colors">
+                <!-- Fila Resumen de la Pasada -->
+                <div class="p-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5">
+                  <div onclick="ShelfWorkModal.toggleExpandRun('${run.id}')" class="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
+                    <span class="px-2 py-1 rounded-lg bg-[#0d1116] border border-white/10 text-xs font-black text-[#c084fc] mv-tabular flex-shrink-0">
+                      #${idx + 1}
+                    </span>
+
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-xs sm:text-sm font-extrabold text-white truncate">${esc(run.label || `Pasada #${idx + 1}`)}</span>
+                        <button type="button"
+                                onclick="event.stopPropagation(); ShelfWorkModal.cycleRunStatus('${run.id}')"
+                                class="px-1.5 py-0.5 rounded border text-[9.5px] font-bold flex items-center gap-1 ${stCfg.pillCls}">
+                          <i class="fa-solid ${stCfg.icon} text-[8px]"></i><span>${esc(stCfg.label)}</span>
+                        </button>
+                        ${run.year ? `
+                          <span class="px-1.5 py-0.5 rounded bg-[#40bcf4]/15 border border-[#40bcf4]/30 text-[#7dd3fc] text-[10px] font-extrabold mv-tabular">
+                            📅 ${esc(run.year)}${mObj ? ' · ' + esc(mObj.short) : ''}
+                          </span>
+                        ` : ''}
+                        ${val > 0 ? `
+                          <span class="text-[11px] font-black mv-tabular" style="color:${col}">★ ${val.toFixed(1)}</span>
+                        ` : ''}
+                        ${runTotalMins > 0 ? `
+                          <span class="px-1.5 py-0.5 rounded bg-[#fb923c]/15 text-[#fdba74] text-[10px] font-bold mv-tabular">
+                            ⏱ ${formatDurationHM(runTotalMins, true)}
+                          </span>
+                        ` : ''}
+                      </div>
+
+                      ${metaPills.length > 0 ? `
+                        <div class="text-[10.5px] text-[#9ab] truncate">
+                          ${esc(metaPills.join(' · '))}
+                        </div>
+                      ` : ''}
+                      ${(!isOpen && run.notes) ? `
+                        <p class="text-[11px] text-[#7c8a99] truncate">${esc(run.notes)}</p>
+                      ` : ''}
+                    </div>
+                  </div>
+
+                  <!-- Botones de Acción Rápida -->
+                  <div class="flex items-center gap-1 flex-shrink-0 ml-auto">
+                    ${isTimingThisRun ? `
+                      <span class="px-2 py-1 rounded-lg bg-[#00e054]/15 border border-[#00e054]/40 text-[#00e054] text-[10px] font-black">
+                        ⏱ Activa
+                      </span>
+                    ` : `
+                      <button type="button" onclick="ShelfWorkModal.startRunTimer('${run.id}')"
+                              title="Cronometrar sesión en esta pasada"
+                              class="h-7 px-2.5 rounded-lg bg-[#00e054]/15 hover:bg-[#00e054] text-[#00e054] hover:text-black border border-[#00e054]/35 text-[10.5px] font-extrabold transition-colors flex items-center gap-1">
+                        <i class="fa-solid fa-play text-[9px]"></i><span class="hidden sm:inline">Cronometrar</span>
+                      </button>
+                    `}
+                    <button type="button" onclick="ShelfWorkModal.moveRun('${run.id}', -1)" ${idx === 0 ? 'disabled' : ''}
+                            class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px]">▲</button>
+                    <button type="button" onclick="ShelfWorkModal.moveRun('${run.id}', 1)" ${idx === runs.length - 1 ? 'disabled' : ''}
+                            class="w-7 h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] disabled:opacity-30 text-[#9ab] hover:text-white text-[10px]">▼</button>
+                    <button type="button" onclick="ShelfWorkModal.toggleExpandRun('${run.id}')"
+                            class="w-7 h-7 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] text-white text-[10px]">
+                      <i class="fa-solid ${isOpen ? 'fa-chevron-up' : 'fa-pen'}"></i>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Editor Desplegable de la Pasada -->
+                ${isOpen ? `
+                  <div class="p-3.5 border-t border-white/[0.07] bg-[#0f1318] space-y-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Etiqueta / Motivo de la Pasada</label>
+                        <input type="text" list="mv-replay-presets" value="${esc(run.label)}"
+                               onchange="ShelfWorkModal.updateRunField('${run.id}', 'label', this.value)"
+                               placeholder="Ej: NG+, Ruta Femenina, Voces JP..."
+                               class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-[#c084fc]" />
+                        <datalist id="mv-replay-presets">
+                          ${REPLAY_PRESET_LABELS.map((lbl) => `<option value="${esc(lbl)}"></option>`).join('')}
+                        </datalist>
+                      </div>
+
+                      <div>
+                        <div class="flex items-center justify-between mb-1">
+                          <label class="text-[10px] font-bold uppercase text-[#8c9baa]">Nota de esta pasada (0 – 10)</label>
+                          <span id="mv-run-rate-lbl-${run.id}" class="text-[11px] font-extrabold mv-tabular" style="color:${col}">
+                            ${val > 0 ? `${val.toFixed(1)} / 10` : 'Sin nota propia'}
+                          </span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                          <input type="range" min="0" max="10" step="0.1" value="${val}" style="accent-color:${col}"
+                                 oninput="ShelfWorkModal.previewRunRate('${run.id}', this)"
+                                 onchange="ShelfWorkModal.updateRunField('${run.id}', 'rating', parseFloat(this.value))"
+                                 class="flex-1 h-1.5 cursor-pointer" />
+                          <input type="number" min="0" max="10" step="0.1" value="${val > 0 ? val.toFixed(1) : ''}" placeholder="0.0"
+                                 onchange="ShelfWorkModal.updateRunField('${run.id}', 'rating', Math.max(0, Math.min(10, parseFloat(this.value) || 0)))"
+                                 class="w-14 h-7 px-1.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold text-center mv-tabular focus:outline-none" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#40bcf4] mb-1">Año (Mi Año)</label>
+                        <input type="number" min="1900" max="2100" value="${esc(run.year || '')}" placeholder="2027"
+                               onchange="ShelfWorkModal.updateRunField('${run.id}', 'year', this.value)"
+                               class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold mv-tabular focus:outline-none focus:border-[#40bcf4]" />
+                      </div>
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#40bcf4] mb-1">Mes Consumo</label>
+                        <select onchange="ShelfWorkModal.updateRunField('${run.id}', 'month', this.value)"
+                                class="w-full h-8 px-2 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-semibold focus:outline-none">
+                          <option value="">Opcional</option>
+                          ${MONTHS_ES.map((m) => `<option value="${m.id}" ${run.month === m.id ? 'selected' : ''}>${m.short} - ${m.name}</option>`).join('')}
+                        </select>
+                      </div>
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#fb923c] mb-1">Horas manuales</label>
+                        <input type="number" min="0" max="9999" step="0.5" value="${manualHoursVal}" placeholder="0.0"
+                               onchange="ShelfWorkModal.updateRunHours('${run.id}', this.value)"
+                               class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-bold mv-tabular focus:outline-none focus:border-[#fb923c]" />
+                      </div>
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Por Cronómetro</label>
+                        <div class="h-8 px-2.5 rounded-lg bg-[#14181f] border border-white/[0.06] flex items-center text-xs font-bold text-[#00e054] mv-tabular">
+                          ${sessionMinsOnly > 0 ? `+${formatDurationHM(sessionMinsOnly, false)}` : '0m'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Plataforma</label>
+                        <input type="text" list="detail-platform-list" value="${esc(run.platform || '')}" placeholder="Steam, PS2, Switch..."
+                               onchange="ShelfWorkModal.updateRunField('${run.id}', 'platform', this.value)"
+                               class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-semibold focus:outline-none" />
+                      </div>
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Versión / Edición</label>
+                        <input type="text" list="detail-version-list" value="${esc(run.version || '')}" placeholder="FES, Portable, Reload..."
+                               onchange="ShelfWorkModal.updateRunField('${run.id}', 'version', this.value)"
+                               class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-semibold focus:outline-none" />
+                      </div>
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-lb-blue mb-1">Idioma / Voces</label>
+                        <input type="text" list="detail-language-list" value="${esc(run.language || '')}" placeholder="Japonés, Voces JP..."
+                               onchange="ShelfWorkModal.updateRunField('${run.id}', 'language', this.value)"
+                               class="w-full h-8 px-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-semibold focus:outline-none" />
+                      </div>
+                    </div>
+
+                    <textarea rows="2" placeholder="Notas de esta pasada (equipo usado, dificultad, ruta, comentarios del doblaje)..."
+                              onchange="ShelfWorkModal.updateRunField('${run.id}', 'notes', this.value)"
+                              class="w-full p-2.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs focus:outline-none resize-none">${esc(run.notes || '')}</textarea>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button type="button" onclick="ShelfWorkModal.applyRunToMainFicha('${run.id}')"
+                              class="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-[#dce4ec] text-[11px] font-semibold">
+                        <i class="fa-solid fa-arrow-up-from-bracket text-[#40bcf4] mr-1"></i>Copiar plataforma/idioma/nota a ficha principal
+                      </button>
+                      <button type="button" onclick="ShelfWorkModal.deleteRun('${run.id}')"
+                              class="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 text-[11px] font-semibold">
+                        <i class="fa-solid fa-trash-can mr-1"></i>Eliminar pasada
+                      </button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
+/* --------------------------------------------------------------------------
+ * PESTAÑA 5: PERSONAJES Y GALERÍAS
  * -------------------------------------------------------------------------- */
 function renderCharactersTabHTML(item) {
   const chars = item.characters || [];
@@ -1138,6 +1458,61 @@ export const ShelfWorkModal = {
     }
   },
 
+  // Contador de Capítulos / Episodios en Ficha (no borra otros inputs no guardados)
+  async onUnitFieldsChanged() {
+    const item = getWorkById(modalState.itemId);
+    if (!item) return;
+    const typeEl = document.getElementById('detail-unit-type');
+    const curEl = document.getElementById('detail-unit-current');
+    const totEl = document.getElementById('detail-unit-total');
+
+    item.unitType = (typeEl?.value || '').trim() || getDefaultUnitForFormat(item.format);
+    item.unitCurrent = Math.max(0, Math.round((parseFloat(curEl?.value || '0') || 0) * 10) / 10);
+    item.unitTotal = Math.max(0, Math.round((parseFloat(totEl?.value || '0') || 0) * 10) / 10);
+
+    const panel = document.getElementById('mv-unit-progress-panel');
+    if (panel) panel.innerHTML = buildUnitCounterPanelInnerHTML(item);
+
+    await saveStateToDB();
+    window.App?.refreshCurrentView?.();
+  },
+
+  async stepUnit(delta) {
+    const item = getWorkById(modalState.itemId);
+    if (!item) return;
+
+    const typeEl = document.getElementById('detail-unit-type');
+    const curEl = document.getElementById('detail-unit-current');
+    const totEl = document.getElementById('detail-unit-total');
+
+    const unitType = (typeEl?.value || item.unitType || getDefaultUnitForFormat(item.format)).trim();
+    const prevCur = curEl ? (parseFloat(curEl.value || '0') || 0) : Number(item.unitCurrent || 0);
+    const total = totEl ? Math.max(0, parseFloat(totEl.value || '0') || 0) : Number(item.unitTotal || 0);
+
+    let nextCur = Math.max(0, Math.round((prevCur + delta) * 10) / 10);
+    if (total > 0 && nextCur > total) nextCur = total;
+
+    item.unitType = unitType;
+    item.unitTotal = Math.round(total * 10) / 10;
+    item.unitCurrent = nextCur;
+
+    const statusSel = document.getElementById('detail-status-select');
+    if (item.unitTotal > 0 && nextCur >= item.unitTotal && prevCur < item.unitTotal) {
+      item.status = 'completed';
+      if (statusSel) statusSel.value = 'completed';
+      showToast(`¡Meta alcanzada! (${nextCur}/${item.unitTotal} ${unitType})`);
+    } else if (nextCur > 0 && item.status === 'backlog') {
+      item.status = 'playing';
+      if (statusSel) statusSel.value = 'playing';
+    }
+
+    const panel = document.getElementById('mv-unit-progress-panel');
+    if (panel) panel.innerHTML = buildUnitCounterPanelInnerHTML(item);
+
+    await saveStateToDB();
+    window.App?.refreshCurrentView?.();
+  },
+
   setRating(rawVal, fromRange = false) {
     let n = parseFloat(String(rawVal).replace(',', '.'));
     if (isNaN(n) || n < 0) n = 0;
@@ -1197,6 +1572,13 @@ export const ShelfWorkModal = {
     item.date = document.getElementById('detail-date-input')?.value || '';
     item.gotyYear = validGoty;
     item.gotyMonth = validGotyMonth;
+
+    const typeEl = document.getElementById('detail-unit-type');
+    const curEl = document.getElementById('detail-unit-current');
+    const totEl = document.getElementById('detail-unit-total');
+    if (typeEl) item.unitType = typeEl.value || getDefaultUnitForFormat(item.format);
+    if (curEl) item.unitCurrent = Math.max(0, Math.round((parseFloat(curEl.value || '0') || 0) * 10) / 10);
+    if (totEl) item.unitTotal = Math.max(0, Math.round((parseFloat(totEl.value || '0') || 0) * 10) / 10);
 
     if (validCons) item.consumptionYear = validCons;
     else delete item.consumptionYear;
@@ -1333,7 +1715,7 @@ export const ShelfWorkModal = {
       name,
       status: 'backlog',
       rating,
-      coverData: '', // Vacío = hereda automáticamente item.coverData
+      coverData: '',
       notes: '',
       tier: '',
       tierOrder: item.extras.length
@@ -1428,8 +1810,6 @@ export const ShelfWorkModal = {
     renderWorkModal();
     showToast('Ordenado por calificación');
   },
-
-  // Mini Tier List de Extras
   selectTierExtra(e, extId) {
     e.stopPropagation();
     modalState.selectedTierExtraId = modalState.selectedTierExtraId === extId ? null : extId;
@@ -1540,6 +1920,10 @@ export const ShelfWorkModal = {
     const item = getWorkById(modalState.itemId);
     if (!item) return;
     item.extras = item.extras.filter((e) => e.id !== extId);
+    if (appState.settings?.activeTimer?.extraId === extId) {
+      appState.settings.activeTimer.extraId = '';
+      PlayTimer.refreshBar();
+    }
     if (modalState.expandedExtraId === extId) modalState.expandedExtraId = null;
     if (modalState.selectedTierExtraId === extId) modalState.selectedTierExtraId = null;
     await saveStateToDB();
@@ -1551,12 +1935,13 @@ export const ShelfWorkModal = {
   startLiveSession() {
     const item = getWorkById(modalState.itemId);
     if (!item) return;
-    const extraId = document.getElementById('mv-timer-target-extra')?.value || '';
-    PlayTimer.start(item.id, extraId);
+    const rawCtx = document.getElementById('mv-timer-target-ctx')?.value || '';
+    const { extraId, runId } = parseTimerContextValue(rawCtx);
+    PlayTimer.start(item.id, extraId, runId);
   },
-  onTimerTargetChange(extraId) {
+  onTimerTargetChange(encodedVal) {
     const active = getActiveTimerForWork(modalState.itemId);
-    if (active) PlayTimer.setTargetExtra(extraId);
+    if (active) PlayTimer.setTargetContext(encodedVal);
   },
   async saveManualHours(rawHours) {
     const item = getWorkById(modalState.itemId);
@@ -1583,7 +1968,8 @@ export const ShelfWorkModal = {
       return;
     }
     const dateVal = document.getElementById('mv-ms-date')?.value || new Date().toISOString().slice(0, 10);
-    const extraId = document.getElementById('mv-ms-extra')?.value || '';
+    const rawCtx = document.getElementById('mv-ms-context')?.value || '';
+    const { extraId, runId } = parseTimerContextValue(rawCtx);
     const note = (document.getElementById('mv-ms-note')?.value || '').trim();
 
     item.sessions.unshift({
@@ -1591,6 +1977,7 @@ export const ShelfWorkModal = {
       date: dateVal,
       durationMinutes: totalMins,
       extraId,
+      runId,
       note,
       createdAt: Date.now()
     });
@@ -1607,6 +1994,198 @@ export const ShelfWorkModal = {
     await saveStateToDB();
     renderWorkModal();
     window.App?.refreshCurrentView?.();
+  },
+
+  // Acciones de Pasadas / Rejugadas
+  async snapshotCurrentAsFirstRun() {
+    const item = getWorkById(modalState.itemId);
+    if (!item) return;
+    if (!Array.isArray(item.playthroughs)) item.playthroughs = [];
+
+    const firstRunId = uid('run');
+    const transferredManual = Math.max(0, Number(item.manualMinutes || 0));
+    item.manualMinutes = 0;
+
+    // Vincular sesiones previas sin pasada asignada a esta Pasada #1 para no duplicar horas
+    (item.sessions || []).forEach((s) => {
+      if (!s.runId && !s.extraId) s.runId = firstRunId;
+    });
+
+    item.playthroughs.push({
+      id: firstRunId,
+      label: 'Pasada #1 (Original)',
+      status: item.status === 'playing' ? 'playing' : 'completed',
+      year: cleanYear(item.consumptionYear) || (item.date ? item.date.slice(0, 4) : ''),
+      month: cleanMonth(item.consumptionMonth) || (item.date ? cleanMonth(item.date.slice(5, 7)) : ''),
+      date: item.date || '',
+      platform: item.platform || '',
+      version: item.version || '',
+      language: item.language || '',
+      rating: Number(item.rating || 0),
+      manualMinutes: transferredManual,
+      notes: item.notes || '',
+      createdAt: Date.now()
+    });
+
+    modalState.expandedRunId = firstRunId;
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+    showToast('Datos actuales archivados como Pasada #1');
+  },
+
+  async addPlaythrough() {
+    const item = getWorkById(modalState.itemId);
+    if (!item) return;
+    if (!Array.isArray(item.playthroughs)) item.playthroughs = [];
+
+    const nextNum = item.playthroughs.length + 1;
+    const now = new Date();
+    const curYear = String(now.getFullYear());
+    const curMonth = cleanMonth(now.getMonth() + 1);
+    const newRun = {
+      id: uid('run'),
+      label: nextNum === 1 ? 'Pasada #1 (Original)' : `Pasada #${nextNum}`,
+      status: 'playing',
+      year: curYear,
+      month: curMonth,
+      date: now.toISOString().slice(0, 10),
+      platform: item.platform || '',
+      version: item.version || '',
+      language: item.language || '',
+      rating: 0,
+      manualMinutes: 0,
+      notes: '',
+      createdAt: Date.now()
+    };
+
+    item.playthroughs.push(newRun);
+    modalState.expandedRunId = newRun.id;
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+  },
+
+  toggleExpandRun(runId) {
+    modalState.expandedRunId = modalState.expandedRunId === runId ? null : runId;
+    renderWorkModal();
+  },
+
+  async cycleRunStatus(runId) {
+    const item = getWorkById(modalState.itemId);
+    const run = item?.playthroughs?.find((r) => r.id === runId);
+    if (!run) return;
+    const cycle = ['playing', 'completed', 'dropped'];
+    const idx = cycle.indexOf(run.status);
+    run.status = cycle[(idx + 1) % cycle.length];
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+  },
+
+  previewRunRate(runId, rangeEl) {
+    const val = parseFloat(rangeEl.value || '0');
+    const col = getTrafficColor(val);
+    rangeEl.style.accentColor = col;
+    const lbl = document.getElementById(`mv-run-rate-lbl-${runId}`);
+    if (lbl) {
+      lbl.style.color = col;
+      lbl.textContent = val > 0 ? `${val.toFixed(1)} / 10` : 'Sin nota propia';
+    }
+  },
+
+  async updateRunField(runId, field, value) {
+    const item = getWorkById(modalState.itemId);
+    const run = item?.playthroughs?.find((r) => r.id === runId);
+    if (!run) return;
+
+    if (field === 'rating') {
+      run.rating = Math.round((Number(value) || 0) * 10) / 10;
+    } else if (field === 'year') {
+      const raw = String(value || '').trim();
+      const valid = raw ? cleanYear(raw) : '';
+      if (raw && !valid) {
+        showToast('Usa un año válido de 4 dígitos (ej: 2027).', 'info');
+        return;
+      }
+      run.year = valid;
+    } else if (field === 'month') {
+      run.month = cleanMonth(value);
+    } else {
+      run[field] = String(value || '').trim();
+    }
+
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+  },
+
+  async updateRunHours(runId, rawHours) {
+    const item = getWorkById(modalState.itemId);
+    const run = item?.playthroughs?.find((r) => r.id === runId);
+    if (!run) return;
+    const h = Math.max(0, parseFloat(String(rawHours || '0').replace(',', '.')) || 0);
+    run.manualMinutes = Math.round(h * 60);
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+  },
+
+  async moveRun(runId, delta) {
+    const item = getWorkById(modalState.itemId);
+    if (!item || !Array.isArray(item.playthroughs)) return;
+    const idx = item.playthroughs.findIndex((r) => r.id === runId);
+    const to = idx + delta;
+    if (idx < 0 || to < 0 || to >= item.playthroughs.length) return;
+    const [moved] = item.playthroughs.splice(idx, 1);
+    item.playthroughs.splice(to, 0, moved);
+    await saveStateToDB();
+    renderWorkModal();
+  },
+
+  startRunTimer(runId) {
+    const item = getWorkById(modalState.itemId);
+    if (!item) return;
+    PlayTimer.start(item.id, '', runId);
+  },
+
+  async applyRunToMainFicha(runId) {
+    const item = getWorkById(modalState.itemId);
+    const run = item?.playthroughs?.find((r) => r.id === runId);
+    if (!item || !run) return;
+
+    if (run.platform) item.platform = run.platform;
+    if (run.version) item.version = run.version;
+    if (run.language) item.language = run.language;
+    if (run.year) item.consumptionYear = run.year;
+    if (run.month) item.consumptionMonth = run.month;
+    if (Number(run.rating || 0) > 0) {
+      item.rating = Number(run.rating);
+      modalState.draftRating = Number(run.rating);
+    }
+
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+    showToast('Ficha principal actualizada con los datos de esta pasada');
+  },
+
+  async deleteRun(runId) {
+    const item = getWorkById(modalState.itemId);
+    if (!item || !Array.isArray(item.playthroughs)) return;
+    item.playthroughs = item.playthroughs.filter((r) => r.id !== runId);
+    (item.sessions || []).forEach((s) => {
+      if (s.runId === runId) s.runId = '';
+    });
+    if (appState.settings?.activeTimer?.runId === runId) {
+      appState.settings.activeTimer.runId = '';
+      PlayTimer.refreshBar();
+    }
+    if (modalState.expandedRunId === runId) modalState.expandedRunId = null;
+    await saveStateToDB();
+    renderWorkModal();
+    window.App?.refreshCurrentView?.();
+    showToast('Pasada eliminada', 'info');
   },
 
   // Personajes
