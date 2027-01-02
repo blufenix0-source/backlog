@@ -1,4 +1,9 @@
-import { FORMATS, DEFAULT_TIER_ROWS, SEASONS_ES } from './config.js';
+import {
+  FORMATS,
+  DEFAULT_TIER_ROWS,
+  SEASONS_ES,
+  DEFAULT_UNIT_BY_FORMAT
+} from './config.js';
 import { uid, cleanYear, cleanMonth, extractYearFromDate, extractMonthFromDate } from './utils.js';
 
 export function makeDefaultTierRows() {
@@ -67,14 +72,69 @@ export function getItemReleaseSeason(item) {
   return getSeasonByMonth(item.gotyMonth);
 }
 
+export function getDefaultUnitForFormat(formatId) {
+  return DEFAULT_UNIT_BY_FORMAT[formatId] || 'Cap.';
+}
+
+export function formatUnitNumber(rawVal) {
+  const n = Math.max(0, Math.round((Number(rawVal) || 0) * 10) / 10);
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
 export function getWorkTotalMinutes(item) {
   if (!item) return 0;
-  const manual = Math.max(0, Number(item.manualMinutes || 0));
+  const baseManual = Math.max(0, Number(item.manualMinutes || 0));
+  const runsManual = (Array.isArray(item.playthroughs) ? item.playthroughs : []).reduce(
+    (acc, r) => acc + Math.max(0, Number(r.manualMinutes || 0)),
+    0
+  );
   const fromSessions = (Array.isArray(item.sessions) ? item.sessions : []).reduce(
     (acc, s) => acc + Math.max(0, Number(s.durationMinutes || 0)),
     0
   );
+  return Math.round(baseManual + runsManual + fromSessions);
+}
+
+export function getRunTotalMinutes(item, runId) {
+  if (!item || !runId) return 0;
+  const run = (item.playthroughs || []).find((r) => r.id === runId);
+  const manual = Math.max(0, Number(run?.manualMinutes || 0));
+  const fromSessions = (item.sessions || [])
+    .filter((s) => s.runId === runId)
+    .reduce((acc, s) => acc + Math.max(0, Number(s.durationMinutes || 0)), 0);
   return Math.round(manual + fromSessions);
+}
+
+export function getWorkUnitMeta(item) {
+  if (!item) return null;
+  const unitType = (item.unitType && String(item.unitType).trim()) || getDefaultUnitForFormat(item.format);
+  const current = Math.max(0, Math.round((Number(item.unitCurrent) || 0) * 10) / 10);
+  const total = Math.max(0, Math.round((Number(item.unitTotal) || 0) * 10) / 10);
+  const hasTracking = current > 0 || total > 0;
+  const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+  const isComplete = total > 0 && current >= total;
+
+  const totalMins = getWorkTotalMinutes(item);
+  const minsPerUnit = (current > 0 && totalMins > 0) ? (totalMins / current) : 0;
+  const remainingUnits = total > current ? Math.round((total - current) * 10) / 10 : 0;
+  const estRemainingMins = (remainingUnits > 0 && minsPerUnit > 0)
+    ? Math.round(remainingUnits * minsPerUnit)
+    : 0;
+
+  return {
+    unitType,
+    current,
+    total,
+    currentStr: formatUnitNumber(current),
+    totalStr: formatUnitNumber(total),
+    hasTracking,
+    pct,
+    isComplete,
+    minsPerUnit,
+    remainingUnits,
+    remainingStr: formatUnitNumber(remainingUnits),
+    estRemainingMins
+  };
 }
 
 export function formatDurationHM(totalMinutes, compact = false) {
@@ -113,30 +173,113 @@ export function getItemConsumptionYear(item) {
     const y = extractYearFromDate(val);
     if (y) return y;
   }
-  return '';
-}
-
-export function getItemConsumptionMonth(item, expectedYear = null) {
-  if (!item) return '';
-  const explicitM = cleanMonth(item.consumptionMonth);
-  if (explicitM) {
-    if (!expectedYear) return explicitM;
-    const y = getItemConsumptionYear(item);
-    return (!y || y === String(expectedYear)) ? explicitM : '';
-  }
-  const candidates = [
-    item.consumptionDate, item.completedDate, item.dateCompleted,
-    item.finishDate, item.finishedDate, item.watchedDate,
-    item.playedDate, item.logDate, item.endDate, item.date
-  ];
-  for (const val of candidates) {
-    const y = extractYearFromDate(val);
-    const m = extractMonthFromDate(val);
-    if (m && (!expectedYear || !y || y === String(expectedYear))) {
-      return m;
+  if (Array.isArray(item.playthroughs)) {
+    for (const run of item.playthroughs) {
+      const ry = cleanYear(run.year) || extractYearFromDate(run.date);
+      if (ry) return ry;
     }
   }
   return '';
+}
+
+/**
+ * Devuelve todos los años en los que se consumió o rejugó la obra (para Mi Año multi-año).
+ */
+export function getItemConsumptionYears(item) {
+  if (!item) return [];
+  const set = new Set();
+  const baseYear = cleanYear(item.consumptionYear) || (() => {
+    const candidates = [
+      item.consumptionDate, item.completedDate, item.dateCompleted,
+      item.finishDate, item.finishedDate, item.watchedDate,
+      item.playedDate, item.logDate, item.endDate, item.date
+    ];
+    for (const val of candidates) {
+      const y = extractYearFromDate(val);
+      if (y) return y;
+    }
+    return '';
+  })();
+
+  if (baseYear) set.add(baseYear);
+
+  if (Array.isArray(item.playthroughs)) {
+    item.playthroughs.forEach((run) => {
+      const ry = cleanYear(run.year) || extractYearFromDate(run.date);
+      if (ry) set.add(ry);
+    });
+  }
+
+  return Array.from(set);
+}
+
+export function getItemConsumptionMonth(item, expectedYear = null) {
+  const months = getItemConsumptionMonthsForYear(item, expectedYear);
+  return months[0] || '';
+}
+
+export function getItemConsumptionMonthsForYear(item, expectedYear = null) {
+  if (!item) return [];
+  const set = new Set();
+
+  const mainY = cleanYear(item.consumptionYear) || extractYearFromDate(item.date);
+  const explicitM = cleanMonth(item.consumptionMonth);
+
+  if (explicitM && (!expectedYear || !mainY || mainY === String(expectedYear))) {
+    set.add(explicitM);
+  } else {
+    const candidates = [
+      item.consumptionDate, item.completedDate, item.dateCompleted,
+      item.finishDate, item.finishedDate, item.watchedDate,
+      item.playedDate, item.logDate, item.endDate, item.date
+    ];
+    for (const val of candidates) {
+      const y = extractYearFromDate(val);
+      const m = extractMonthFromDate(val);
+      if (m && (!expectedYear || !y || y === String(expectedYear))) {
+        set.add(m);
+        break;
+      }
+    }
+  }
+
+  if (Array.isArray(item.playthroughs)) {
+    item.playthroughs.forEach((run) => {
+      const ry = cleanYear(run.year) || extractYearFromDate(run.date);
+      const rm = cleanMonth(run.month) || extractMonthFromDate(run.date);
+      if (rm && (!expectedYear || ry === String(expectedYear))) {
+        set.add(rm);
+      }
+    });
+  }
+
+  return Array.from(set);
+}
+
+/**
+ * Detecta si la presencia de una obra en un año específico de "Mi Año" corresponde a una Rejugada / Pasada.
+ */
+export function getItemReplayInfoForYear(item, targetYear) {
+  if (!item || !targetYear || !Array.isArray(item.playthroughs) || !item.playthroughs.length) {
+    return null;
+  }
+  const yStr = String(targetYear);
+  const matchingRuns = item.playthroughs
+    .map((r, idx) => ({ run: r, runNumber: idx + 1 }))
+    .filter(({ run }) => (cleanYear(run.year) || extractYearFromDate(run.date)) === yStr);
+
+  if (!matchingRuns.length) return null;
+
+  const picked = matchingRuns[matchingRuns.length - 1];
+  const mainYear = cleanYear(item.consumptionYear) || extractYearFromDate(item.date);
+  const isReplay = picked.runNumber > 1 || (mainYear && mainYear !== yStr) || item.playthroughs.length > 1;
+
+  return {
+    isReplay,
+    runNumber: picked.runNumber,
+    run: picked.run,
+    effectiveRating: Number(picked.run.rating || 0) > 0 ? Number(picked.run.rating) : Number(item.rating || 0)
+  };
 }
 
 export function getItemGotyPodium(item) {
@@ -208,13 +351,36 @@ export function hydrateAndMigrateState(rawData = {}) {
         gotyMonth: cleanMonth(it.gotyMonth),
         consumptionYear: cleanYear(it.consumptionYear),
         consumptionMonth: cleanMonth(it.consumptionMonth),
+        unitType: typeof it.unitType === 'string' && it.unitType.trim()
+          ? it.unitType.trim()
+          : getDefaultUnitForFormat(it.format),
+        unitCurrent: Math.max(0, Math.round((Number(it.unitCurrent) || 0) * 10) / 10),
+        unitTotal: Math.max(0, Math.round((Number(it.unitTotal) || 0) * 10) / 10),
         manualMinutes: Math.max(0, Number(it.manualMinutes || 0)),
+        playthroughs: Array.isArray(it.playthroughs)
+          ? it.playthroughs.map((r, idx) => ({
+              id: r.id || uid('run'),
+              label: typeof r.label === 'string' && r.label.trim() ? r.label.trim() : `Pasada #${idx + 1}`,
+              status: r.status || 'completed',
+              year: cleanYear(r.year),
+              month: cleanMonth(r.month),
+              date: typeof r.date === 'string' ? r.date : '',
+              platform: typeof r.platform === 'string' ? r.platform : '',
+              version: typeof r.version === 'string' ? r.version : '',
+              language: typeof r.language === 'string' ? r.language : '',
+              rating: typeof r.rating === 'number' ? r.rating : Number(r.rating || 0),
+              manualMinutes: Math.max(0, Number(r.manualMinutes || 0)),
+              notes: typeof r.notes === 'string' ? r.notes : '',
+              createdAt: r.createdAt || Date.now()
+            }))
+          : [],
         sessions: Array.isArray(it.sessions)
           ? it.sessions.map((s) => ({
               id: s.id || uid('ses'),
               date: s.date || '',
               durationMinutes: Math.max(1, Math.round(Number(s.durationMinutes || 0))),
               extraId: s.extraId || '',
+              runId: s.runId || '',
               note: typeof s.note === 'string' ? s.note : '',
               createdAt: s.createdAt || Date.now()
             }))
@@ -266,6 +432,7 @@ export function hydrateAndMigrateState(rawData = {}) {
     activeTimer = {
       itemId: rawSettings.activeTimer.itemId,
       extraId: rawSettings.activeTimer.extraId || '',
+      runId: rawSettings.activeTimer.runId || '',
       isRunning: Boolean(rawSettings.activeTimer.isRunning),
       startedAt: rawSettings.activeTimer.startedAt ? Number(rawSettings.activeTimer.startedAt) : null,
       accumulatedMs: Math.max(0, Number(rawSettings.activeTimer.accumulatedMs || 0))
