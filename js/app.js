@@ -6,6 +6,7 @@ import {
   openBackupModal,
   closeBackupModal
 } from './core/db.js';
+import { initPlayTimer, PlayTimer } from './core/play-timer.js';
 import { attachHorizontalDragScroll, closeConfirmModal } from './core/utils.js';
 import { renderCatalogView, backToShelfHome } from './shelf/catalog-view.js';
 import { openSearchModal, closeSearchModal } from './shelf/cover-search.js';
@@ -71,6 +72,7 @@ export const App = {
 
   openBackup() {
     openBackupModal(() => {
+      PlayTimer.refreshBar();
       renderActiveTab();
     });
   },
@@ -105,6 +107,7 @@ document.addEventListener('keydown', (e) => {
   } else if (isVisible('modal-backup')) {
     closeBackupModal();
   } else if (isVisible('modal-picker') || isVisible('modal-sub')) {
+    PlayTimer.closeFinishModal();
     closeFranchiseSubModals();
     closeTierSubModals();
     closeGotyModals();
@@ -127,6 +130,7 @@ async function bootstrap() {
     await saveStateToDB();
   }
 
+  initPlayTimer();
   updateNavHighlight('catalog');
   renderCatalogView();
 }
