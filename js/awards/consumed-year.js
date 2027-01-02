@@ -3,7 +3,10 @@ import {
   appState,
   getWorkById,
   getItemConsumptionYear,
-  getItemConsumptionMonth
+  getItemConsumptionYears,
+  getItemConsumptionMonth,
+  getItemConsumptionMonthsForYear,
+  getItemReplayInfoForYear
 } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
 import {
@@ -22,7 +25,7 @@ const BEST_SUB_ID = '__best__';
 const caState = {
   year: String(new Date().getFullYear()),
   subView: 'annual',          // 'annual' | 'monthly'
-  category: 'videojuegos',    // Cada una de las 6 categorías tiene su lista propia (+ 'all' opcional)
+  category: 'videojuegos',
   subId: BEST_SUB_ID,
   onlyFilled50: false,
   pickerSlotIndex: null,
@@ -62,25 +65,38 @@ function ensureConsumedStore() {
   return s;
 }
 
+function getEffectiveRatingForYear(item, year) {
+  const rep = getItemReplayInfoForYear(item, year);
+  if (rep && Number(rep.effectiveRating || 0) > 0) return Number(rep.effectiveRating);
+  return Number(item?.rating || 0);
+}
+
 /**
- * Índice en una sola pasada O(N) para evitar recalcular fechas ni hacer búsquedas repetidas.
+ * Índice multi-año O(N): incluye tanto el año principal de consumo como cualquier año registrado en Rejugadas.
  */
 function buildConsumedIndex() {
   const store = ensureConsumedStore();
   const workMap = new Map();
-  const yearById = new Map();
+  const primaryYearById = new Map();
+  const allYearsById = new Map();
   const itemsByYear = new Map();
   const yearSet = new Set();
   let noDateCount = 0;
 
   (appState.items || []).forEach((it) => {
     workMap.set(it.id, it);
-    const y = getItemConsumptionYear(it);
-    yearById.set(it.id, y);
-    if (y) {
-      yearSet.add(y);
-      if (!itemsByYear.has(y)) itemsByYear.set(y, []);
-      itemsByYear.get(y).push(it);
+    const primaryY = cleanYear(it.consumptionYear) || getItemConsumptionYear(it);
+    const yearsList = getItemConsumptionYears(it);
+
+    primaryYearById.set(it.id, primaryY);
+    allYearsById.set(it.id, yearsList);
+
+    if (yearsList.length > 0) {
+      yearsList.forEach((y) => {
+        yearSet.add(y);
+        if (!itemsByYear.has(y)) itemsByYear.set(y, []);
+        itemsByYear.get(y).push(it);
+      });
     } else {
       noDateCount++;
     }
@@ -99,7 +115,7 @@ function buildConsumedIndex() {
   yearSet.add(String(new Date().getFullYear()));
 
   const years = Array.from(yearSet).sort((a, b) => Number(b) - Number(a));
-  return { store, workMap, yearById, itemsByYear, years, noDateCount };
+  return { store, workMap, primaryYearById, allYearsById, itemsByYear, years, noDateCount };
 }
 
 function getCategorySubs(categoryId) {
@@ -202,12 +218,12 @@ export function renderConsumedView() {
     : (FORMATS.find((f) => f.id === caState.category) || FORMATS[0]);
   const activeSub = subs.find((s) => s.id === caState.subId) || subs[0];
 
-  // Estadísticas semáforo de la categoría activa
-  const rated = eligible.filter((i) => Number(i.rating || 0) > 0);
-  const avg = rated.length ? rated.reduce((a, b) => a + Number(b.rating), 0) / rated.length : 0;
-  const greenCnt = rated.filter((i) => Number(i.rating) >= 7.0).length;
-  const yellowCnt = rated.filter((i) => Number(i.rating) >= 4.0 && Number(i.rating) < 7.0).length;
-  const redCnt = rated.filter((i) => Number(i.rating) > 0 && Number(i.rating) < 4.0).length;
+  const effScores = eligible.map((i) => getEffectiveRatingForYear(i, year)).filter((v) => v > 0);
+  const avg = effScores.length ? effScores.reduce((a, b) => a + b, 0) / effScores.length : 0;
+  const greenCnt = effScores.filter((v) => v >= 7.0).length;
+  const yellowCnt = effScores.filter((v) => v >= 4.0 && v < 7.0).length;
+  const redCnt = effScores.filter((v) => v > 0 && v < 4.0).length;
+  const replaysInYearCount = eligible.filter((i) => getItemReplayInfoForYear(i, year)?.isReplay).length;
 
   const crownedMonthsCount = MONTHS_ES.filter(
     (m) => !!getMonthRecord(year, m.id, caState.category, idx.workMap).first
@@ -215,15 +231,19 @@ export function renderConsumedView() {
 
   host.innerHTML = `
     <div class="space-y-4 w-full">
-      <!-- Conmutador hermano con El GOTY + Asignar Fechas -->
+      <!-- Conmutador de los 3 Módulos de Premios + Asignar Fechas -->
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.09]">
+        <div class="inline-flex bg-[#14181c] p-1 rounded-xl border border-white/[0.09] overflow-x-auto mv-no-scrollbar max-w-full">
           <button type="button" onclick="App.switchTab('goty', false)"
-                  class="px-3 py-1.5 rounded-lg text-xs font-bold text-[#9ab] hover:text-white flex items-center gap-1.5 transition-colors">
-            <i class="fa-solid fa-trophy text-[#feca57]"></i><span>Por Año de Lanzamiento (GOTY)</span>
+                  class="px-3 py-1.5 rounded-lg text-xs font-bold text-[#9ab] hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap">
+            <i class="fa-solid fa-trophy text-[#feca57]"></i><span>El GOTY (Estreno)</span>
           </button>
-          <button type="button" class="px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#262f3a] text-[#40bcf4] flex items-center gap-1.5 shadow-sm">
-            <i class="fa-solid fa-calendar-check"></i><span>Por Año de Consumo (Mi Año)</span>
+          <button type="button" class="px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#262f3a] text-[#40bcf4] flex items-center gap-1.5 shadow-sm whitespace-nowrap">
+            <i class="fa-solid fa-calendar-check"></i><span>Mi Año (Consumo)</span>
+          </button>
+          <button type="button" onclick="App.switchTab('goats', false)"
+                  class="px-3 py-1.5 rounded-lg text-xs font-bold text-[#9ab] hover:text-white flex items-center gap-1.5 transition-colors whitespace-nowrap">
+            <i class="fa-solid fa-crown text-[#c084fc]"></i><span>Los GOATs (Histórico)</span>
           </button>
         </div>
 
@@ -272,7 +292,7 @@ export function renderConsumedView() {
         </button>
       </div>
 
-      <!-- Las 6 Categorías Independientes (igual que El GOTY) -->
+      <!-- Las 6 Categorías Independientes -->
       <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
         ${FORMATS.map((fmt) => {
           const isAct = fmt.id === caState.category;
@@ -311,6 +331,12 @@ export function renderConsumedView() {
           </div>
 
           <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+            ${replaysInYearCount > 0 ? `
+              <span class="px-2.5 py-1 rounded-lg bg-[#c084fc]/15 border border-[#c084fc]/30 text-[#e9d5ff] mv-tabular"
+                    title="Obras presentes en este año gracias a una rejugada / pasada adicional">
+                ↻ ${replaysInYearCount} ${replaysInYearCount === 1 ? 'rejugada' : 'rejugadas'}
+              </span>
+            ` : ''}
             <span class="px-2.5 py-1 rounded-lg bg-[#12161a] border border-white/[0.06] text-[#9ab]">
               Media: <strong class="mv-tabular" style="color:${getTrafficColor(avg)}">${avg > 0 ? `★ ${avg.toFixed(1)}` : '—'}</strong>
             </span>
@@ -330,9 +356,6 @@ export function renderConsumedView() {
   renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx);
 }
 
-/* --------------------------------------------------------------------------
- * SUB-VISTA 1: RANKING ANUAL CON TOP 10 / TOP 50 POR CATEGORÍA
- * -------------------------------------------------------------------------- */
 function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) {
   const isBestSub = activeSub.id === BEST_SUB_ID;
   const limit = getActiveLimit(year, activeFmt.id, activeSub.id);
@@ -347,7 +370,6 @@ function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) 
   }
 
   return `
-    <!-- Tarjeta de Control de Subcategorías y Top 10 / Top 50 -->
     <div class="bg-[#1b2128] rounded-2xl border border-white/[0.08] shadow-lg overflow-visible">
       <div class="px-4 sm:px-5 pt-4 pb-3 flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
@@ -422,7 +444,6 @@ function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) 
           </button>
         </div>
 
-        <!-- Selector Top 10 / Top 50 habilitado en todas las categorías -->
         <div class="flex items-center justify-between sm:justify-end gap-2 py-2 sm:py-1.5 border-t sm:border-t-0 border-white/[0.05]">
           <div class="inline-flex bg-[#14181c] p-0.5 rounded-lg border border-white/[0.07] text-[11px]">
             <button type="button" onclick="ConsumedAwards.setLimit(10)"
@@ -437,15 +458,14 @@ function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) 
 
     ${eligible.length === 0 ? `
       <div class="bg-[#1b2128]/70 border border-dashed border-white/15 rounded-2xl p-6 text-center space-y-3">
-        <p class="text-sm font-bold text-white">No tienes obras de ${esc(activeFmt.name)} registradas como consumidas en ${esc(year)}</p>
-        <p class="text-xs text-[#9ab]">Asígnales el año de consumo desde la ficha de la obra o con el botón rápido de abajo.</p>
+        <p class="text-sm font-bold text-white">No tienes obras de ${esc(activeFmt.name)} registradas como consumidas o rejugadas en ${esc(year)}</p>
+        <p class="text-xs text-[#9ab]">Asígnales el año de consumo desde la ficha, registra una pasada en <strong>Rejugadas</strong> o usa el botón de abajo.</p>
         <button type="button" onclick="ConsumedAwards.openAssignModal()"
                 class="px-4 py-2 rounded-xl bg-[#40bcf4] text-black text-xs font-extrabold">
           Asignar obras a ${esc(year)}
         </button>
       </div>
     ` : `
-      <!-- Podio Principal Top 3 -->
       <div class="space-y-2.5">
         <div class="flex items-center justify-between px-1">
           <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#40bcf4] flex items-center gap-1.5">
@@ -455,13 +475,12 @@ function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) 
         </div>
 
         <div class="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5 items-end">
-          ${renderPodiumCard(0, slots[0] ? byId.get(slots[0]) : null)}
-          ${renderPodiumCard(1, slots[1] ? byId.get(slots[1]) : null)}
-          ${renderPodiumCard(2, slots[2] ? byId.get(slots[2]) : null)}
+          ${renderPodiumCard(0, slots[0] ? byId.get(slots[0]) : null, year)}
+          ${renderPodiumCard(1, slots[1] ? byId.get(slots[1]) : null, year)}
+          ${renderPodiumCard(2, slots[2] ? byId.get(slots[2]) : null, year)}
         </div>
       </div>
 
-      <!-- Lista Uniforme #04 — #10 / #50 -->
       <div class="space-y-2.5 pt-2">
         <div class="flex flex-wrap items-center justify-between gap-2 px-1">
           <h3 class="text-xs font-extrabold uppercase tracking-wider text-[#9ab] flex items-center gap-1.5">
@@ -483,7 +502,7 @@ function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) 
             ? `<div class="bg-[#1b2128]/50 border border-dashed border-white/10 rounded-xl p-5 text-center text-xs text-[#8c9baa]">
                  No hay puestos ocupados entre #4 y #50 aún. Cambia a "Todos (4–50)" para elegir obras.
                </div>`
-            : listIndices.map((slotIdx) => renderUniformRankRow(slotIdx, slots[slotIdx] ? byId.get(slots[slotIdx]) : null, limit)).join('')
+            : listIndices.map((slotIdx) => renderUniformRankRow(slotIdx, slots[slotIdx] ? byId.get(slots[slotIdx]) : null, limit, year)).join('')
           }
         </div>
       </div>
@@ -491,7 +510,7 @@ function renderAnnualSlotsBoardHTML(year, activeFmt, activeSub, subs, eligible) 
   `;
 }
 
-function renderPodiumCard(slotIdx, item) {
+function renderPodiumCard(slotIdx, item, year) {
   const rank = slotIdx + 1;
   const isFirst = rank === 1;
   const isSecond = rank === 2;
@@ -505,6 +524,8 @@ function renderPodiumCard(slotIdx, item) {
   const badgeBg = isFirst ? 'bg-amber-400 text-black' : isSecond ? 'bg-slate-300 text-black' : 'bg-amber-700 text-white';
   const labelText = isFirst ? 'CAMPEÓN #1' : `#${rank}`;
   const posterSizeCls = isFirst ? 'w-32 sm:w-36 md:w-40' : 'w-24 sm:w-28 md:w-32';
+  const repInfo = item ? getItemReplayInfoForYear(item, year) : null;
+  const effRate = item ? getEffectiveRatingForYear(item, year) : 0;
 
   return `
     <div data-ca-slot="${slotIdx}"
@@ -535,16 +556,21 @@ function renderPodiumCard(slotIdx, item) {
 
       ${item ? `
         <div onclick="ConsumedAwards.openPicker(${slotIdx})"
-             class="${posterSizeCls} aspect-[2/3] rounded-xl overflow-hidden border border-white/20 shadow-2xl cursor-pointer bg-[#14181c] flex-shrink-0 hover:scale-[1.02] transition-transform">
+             class="${posterSizeCls} aspect-[2/3] rounded-xl overflow-hidden border border-white/20 shadow-2xl cursor-pointer bg-[#14181c] flex-shrink-0 hover:scale-[1.02] transition-transform relative">
           <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover pointer-events-none" />
+          ${repInfo?.isReplay ? `
+            <span class="absolute bottom-1.5 left-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/85 border border-[#c084fc]/50 text-[#e9d5ff] text-[9px] font-extrabold truncate">
+              ↻ Pasada #${repInfo.runNumber}
+            </span>
+          ` : ''}
         </div>
         <div class="w-full space-y-1 min-w-0">
           <h4 class="text-xs sm:text-sm font-extrabold text-white line-clamp-2 leading-snug" title="${esc(item.title)}">${esc(item.title)}</h4>
           <div class="flex flex-wrap items-center justify-center gap-1.5">
-            ${Number(item.rating || 0) > 0 ? `
+            ${effRate > 0 ? `
               <span class="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-black/35 mv-tabular"
-                    style="color:${getTrafficColor(item.rating)}">
-                ★ ${Number(item.rating).toFixed(1)}<span class="opacity-55 font-semibold">/10</span>
+                    style="color:${getTrafficColor(effRate)}">
+                ★ ${effRate.toFixed(1)}<span class="opacity-55 font-semibold">/10</span>
               </span>
             ` : `<span class="text-[10px] text-[#7c8a99]">Sin nota</span>`}
             ${item.gotyYear ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-black/35 text-[#cbd5e1] mv-tabular">${esc(item.gotyYear)}</span>` : ''}
@@ -562,9 +588,13 @@ function renderPodiumCard(slotIdx, item) {
   `;
 }
 
-function renderUniformRankRow(slotIdx, item, limit) {
+function renderUniformRankRow(slotIdx, item, limit, year) {
   const rank = slotIdx + 1;
   const rankLabel = rank < 10 ? `#0${rank}` : `#${rank}`;
+  const repInfo = item ? getItemReplayInfoForYear(item, year) : null;
+  const effRate = item ? getEffectiveRatingForYear(item, year) : 0;
+  const platText = repInfo?.run?.platform || item?.platform || '';
+  const langText = repInfo?.run?.language || item?.language || '';
 
   return `
     <div data-ca-slot="${slotIdx}"
@@ -585,15 +615,23 @@ function renderUniformRankRow(slotIdx, item, limit) {
           <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover pointer-events-none" />
         </div>
         <div class="flex-1 min-w-0">
-          <h4 class="text-xs sm:text-sm font-bold text-white truncate">${esc(item.title)}</h4>
+          <div class="flex items-center gap-1.5 min-w-0">
+            <h4 class="text-xs sm:text-sm font-bold text-white truncate">${esc(item.title)}</h4>
+            ${repInfo?.isReplay ? `
+              <span class="px-1.5 py-0.5 rounded bg-[#c084fc]/15 border border-[#c084fc]/35 text-[#e9d5ff] text-[9.5px] font-extrabold flex-shrink-0">
+                ↻ #${repInfo.runNumber}
+              </span>
+            ` : ''}
+          </div>
           <div class="flex flex-wrap items-center gap-2 mt-1">
-            ${Number(item.rating || 0) > 0 ? `
-              <span class="text-[11px] font-extrabold mv-tabular" style="color:${getTrafficColor(item.rating)}">
-                ★ ${Number(item.rating).toFixed(1)}<span class="opacity-55 font-semibold">/10</span>
+            ${effRate > 0 ? `
+              <span class="text-[11px] font-extrabold mv-tabular" style="color:${getTrafficColor(effRate)}">
+                ★ ${effRate.toFixed(1)}<span class="opacity-55 font-semibold">/10</span>
               </span>
             ` : `<span class="text-[11px] text-[#6e7d8c]">Sin nota</span>`}
             ${item.gotyYear ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#9ab]">Estreno ${esc(item.gotyYear)}</span>` : ''}
-            ${item.platform ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#9ab]">${esc(item.platform)}</span>` : ''}
+            ${platText ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#9ab]">${esc(platText)}</span>` : ''}
+            ${langText ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#7dd3fc]">${esc(langText)}</span>` : ''}
           </div>
         </div>
         <div class="flex items-center gap-1 flex-shrink-0">
@@ -631,9 +669,6 @@ function renderUniformRankRow(slotIdx, item, limit) {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * SUB-VISTA 2: CALENDARIO GOTY MENSUAL (POR CATEGORÍA)
- * -------------------------------------------------------------------------- */
 function renderMonthlyBoardHTML(year, activeFmt, eligible, workMap) {
   return `
     <div class="space-y-3.5">
@@ -643,7 +678,7 @@ function renderMonthlyBoardHTML(year, activeFmt, eligible, workMap) {
             <i class="fa-solid fa-crown text-[#c084fc]"></i>
             <span>GOTY Mensual ${esc(year)} — ${esc(activeFmt.name)}</span>
           </h2>
-          <p class="text-[11px] text-[#8c9baa]">Corona tu #1 y mención #2 de cada mes en esta categoría y envíalos cuando quieras al Ranking Anual.</p>
+          <p class="text-[11px] text-[#8c9baa]">Corona tu #1 y mención #2 de cada mes en esta categoría (incluye rejugadas con mes asignado).</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button type="button" onclick="ConsumedAwards.autoCrownMonths()"
@@ -662,7 +697,8 @@ function renderMonthlyBoardHTML(year, activeFmt, eligible, workMap) {
           const rec = getMonthRecord(year, m.id, activeFmt.id, workMap);
           const firstWork = rec.first ? workMap.get(rec.first) : null;
           const secondWork = rec.second ? workMap.get(rec.second) : null;
-          const monthPool = eligible.filter((it) => getItemConsumptionMonth(it, year) === m.id);
+          const monthPool = eligible.filter((it) => getItemConsumptionMonthsForYear(it, year).includes(m.id));
+          const firstRate = firstWork ? getEffectiveRatingForYear(firstWork, year) : 0;
 
           return `
             <div class="rounded-2xl bg-[#161b22] border ${firstWork ? 'border-[#c084fc]/45' : 'border-white/[0.08]'} p-3.5 flex flex-col justify-between gap-3 shadow">
@@ -688,8 +724,8 @@ function renderMonthlyBoardHTML(year, activeFmt, eligible, workMap) {
                          class="text-xs font-extrabold text-white truncate cursor-pointer hover:text-amber-300" title="${esc(firstWork.title)}">
                       ${esc(firstWork.title)}
                     </div>
-                    ${Number(firstWork.rating || 0) > 0 ? `
-                      <span class="text-[10.5px] font-black mv-tabular" style="color:${getTrafficColor(firstWork.rating)}">★ ${Number(firstWork.rating).toFixed(1)}</span>
+                    ${firstRate > 0 ? `
+                      <span class="text-[10.5px] font-black mv-tabular" style="color:${getTrafficColor(firstRate)}">★ ${firstRate.toFixed(1)}</span>
                     ` : ''}
                   </div>
                   <button type="button" onclick="ConsumedAwards.clearMonthSlot('${m.id}', 'first')"
@@ -725,10 +761,7 @@ function renderMonthlyBoardHTML(year, activeFmt, eligible, workMap) {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * MODALES CON PAGINACIÓN LIGERA (CERO LAG CON CIENTOS DE OBRAS)
- * -------------------------------------------------------------------------- */
-function renderSlotPickerItemsHTML(filtered, slots, targetSlotIdx, maxShow) {
+function renderSlotPickerItemsHTML(filtered, slots, targetSlotIdx, maxShow, year) {
   if (!filtered.length) {
     return `<div class="col-span-full py-8 text-center text-xs text-[#8c9baa]">No se encontraron obras con ese nombre.</div>`;
   }
@@ -736,6 +769,9 @@ function renderSlotPickerItemsHTML(filtered, slots, targetSlotIdx, maxShow) {
   let html = visible.map((item) => {
     const currentPos = slots.indexOf(item.id);
     const isHere = currentPos === targetSlotIdx;
+    const repInfo = getItemReplayInfoForYear(item, year);
+    const effRate = getEffectiveRatingForYear(item, year);
+
     return `
       <button type="button" onclick="ConsumedAwards.assignSlotItem(${targetSlotIdx}, '${item.id}')"
               class="text-left bg-[#14181c] hover:bg-[#232b35] border ${isHere ? 'border-[#40bcf4]' : 'border-white/[0.07]'} rounded-xl p-2 flex flex-col gap-1.5 transition-colors relative">
@@ -744,12 +780,17 @@ function renderSlotPickerItemsHTML(filtered, slots, targetSlotIdx, maxShow) {
             #${currentPos + 1}
           </span>
         ` : ''}
+        ${repInfo?.isReplay ? `
+          <span class="absolute top-2.5 left-2.5 z-10 px-1.5 py-0.5 rounded bg-black/85 border border-[#c084fc]/50 text-[#e9d5ff] text-[9px] font-extrabold">
+            ↻ #${repInfo.runNumber}
+          </span>
+        ` : ''}
         <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-[#1f252c]">
           <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" decoding="async" class="w-full h-full object-cover" />
         </div>
         <span class="text-[11px] font-bold text-white line-clamp-2 leading-tight">${esc(item.title)}</span>
-        ${Number(item.rating || 0) > 0 ? `
-          <span class="text-[10px] font-extrabold mv-tabular" style="color:${getTrafficColor(item.rating)}">★ ${Number(item.rating).toFixed(1)}/10</span>
+        ${effRate > 0 ? `
+          <span class="text-[10px] font-extrabold mv-tabular" style="color:${getTrafficColor(effRate)}">★ ${effRate.toFixed(1)}/10</span>
         ` : ''}
       </button>
     `;
@@ -772,21 +813,20 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
   const pickerHost = document.getElementById('modal-picker');
   const subHost = document.getElementById('modal-sub');
 
-  // 1. Selector de obra para un puesto (#1 a #50)
   if (caState.pickerSlotIndex !== null && pickerHost) {
     const slotIdx = caState.pickerSlotIndex;
     const slots = getRankingSlots(year, activeFmt.id, activeSub.id, eligible);
     const q = caState.pickerQuery.trim().toLowerCase();
     const filtered = eligible
       .filter((i) => !q || (i.title || '').toLowerCase().includes(q))
-      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+      .sort((a, b) => getEffectiveRatingForYear(b, year) - getEffectiveRatingForYear(a, year));
 
     pickerHost.innerHTML = `
       <div class="mv-anim-in bg-[#1b2128] border border-white/10 rounded-t-2xl sm:rounded-2xl max-w-xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
         <div class="px-4 py-3.5 border-b border-white/[0.07] flex items-center justify-between gap-2">
           <div>
             <h3 class="text-sm font-extrabold text-white">Elegir para el puesto #${slotIdx + 1}</h3>
-            <p class="text-[11px] text-[#9ab]">${esc(activeFmt.name)} consumidas en ${esc(year)} (${eligible.length} disponibles)</p>
+            <p class="text-[11px] text-[#9ab]">${esc(activeFmt.name)} en ${esc(year)} (${eligible.length} disponibles)</p>
           </div>
           <button type="button" onclick="ConsumedAwards.closeModals()" class="w-7 h-7 rounded-lg text-[#9ab] hover:text-white hover:bg-white/[0.06] flex items-center justify-center">
             <i class="fa-solid fa-xmark"></i>
@@ -799,7 +839,7 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
                  class="w-full h-9 px-3 rounded-xl bg-[#14181c] border border-white/10 text-white text-xs focus:outline-none focus:border-[#40bcf4]" />
         </div>
         <div id="mv-ca-slot-list" class="p-3 overflow-y-auto flex-1 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          ${renderSlotPickerItemsHTML(filtered, slots, slotIdx, caState.pickerLimit)}
+          ${renderSlotPickerItemsHTML(filtered, slots, slotIdx, caState.pickerLimit, year)}
         </div>
       </div>
     `;
@@ -809,14 +849,13 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
     return;
   }
 
-  // 2. Asignador rápido de Año y Mes de Consumo (paginado para abrir al instante)
   if (caState.assignOpen && pickerHost) {
     const q = caState.assignQuery.trim().toLowerCase();
     const allMatching = (appState.items || [])
       .filter((it) => !q || (it.title || '').toLowerCase().includes(q))
       .sort((a, b) => {
-        const ya = idx.yearById.get(a.id) ? 1 : 0;
-        const yb = idx.yearById.get(b.id) ? 1 : 0;
+        const ya = (idx.allYearsById.get(a.id) || []).length > 0 ? 1 : 0;
+        const yb = (idx.allYearsById.get(b.id) || []).length > 0 ? 1 : 0;
         if (ya !== yb) return ya - yb;
         return (a.title || '').localeCompare(b.title || '');
       });
@@ -828,9 +867,9 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
           <div>
             <h3 class="text-sm font-black text-white flex items-center gap-2">
               <i class="fa-solid fa-calendar-plus text-[#40bcf4]"></i>
-              <span>Asignar Año y Mes de Consumo</span>
+              <span>Asignar Año y Mes Principal de Consumo</span>
             </h3>
-            <p class="text-[11px] text-[#8c9baa]">No modifica el año de estreno de El GOTY.</p>
+            <p class="text-[11px] text-[#8c9baa]">Para que una obra participe en varios años a la vez, añade pasadas en su pestaña <strong>Rejugadas</strong>.</p>
           </div>
           <button type="button" onclick="ConsumedAwards.closeModals()" class="w-8 h-8 rounded-lg bg-white/[0.06] text-[#9ab] hover:text-white flex items-center justify-center">
             <i class="fa-solid fa-xmark"></i>
@@ -845,8 +884,10 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
 
         <div class="flex-1 overflow-y-auto p-4 space-y-2">
           ${visibleList.map((it) => {
-            const cYear = idx.yearById.get(it.id) || '';
-            const cMonth = getItemConsumptionMonth(it, cYear || null);
+            const cYear = idx.primaryYearById.get(it.id) || '';
+            const allYears = idx.allYearsById.get(it.id) || [];
+            const extraRunYears = allYears.filter((y) => y !== cYear);
+            const cMonth = cleanMonth(it.consumptionMonth) || getItemConsumptionMonth(it, cYear || null);
             return `
               <div class="p-2 rounded-xl bg-[#12161a] border border-white/[0.07] flex flex-wrap sm:flex-nowrap items-center gap-2.5">
                 <img src="${it.coverData || ''}" loading="lazy" decoding="async" class="w-8 h-11 rounded object-cover bg-[#1b2128] flex-shrink-0" />
@@ -855,6 +896,7 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
                   <div class="text-[10px] text-[#8c9baa]">
                     ${it.gotyYear ? `Estreno: ${esc(it.gotyYear)}` : 'Sin año estreno'}
                     ${cYear ? ` · <span class="text-[#40bcf4] font-bold">Consumo: ${esc(cYear)}${cMonth ? '/' + cMonth : ''}</span>` : ''}
+                    ${extraRunYears.length > 0 ? ` · <span class="text-[#e9d5ff] font-bold">↻ ${esc(extraRunYears.join(', '))}</span>` : ''}
                   </div>
                 </div>
                 <div class="flex items-center gap-1.5 flex-shrink-0 ml-auto">
@@ -891,33 +933,41 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
     return;
   }
 
-  // 3. Selector de ganador mensual (#1 o #2)
   if (caState.monthPicker && pickerHost) {
     const mp = caState.monthPicker;
     const mMeta = MONTHS_ES.find((x) => x.id === mp.monthId) || MONTHS_ES[0];
     const q = (mp.q || '').trim().toLowerCase();
 
     const exactMonth = eligible
-      .filter((it) => getItemConsumptionMonth(it, year) === mp.monthId)
+      .filter((it) => getItemConsumptionMonthsForYear(it, year).includes(mp.monthId))
       .filter((it) => !q || (it.title || '').toLowerCase().includes(q))
-      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+      .sort((a, b) => getEffectiveRatingForYear(b, year) - getEffectiveRatingForYear(a, year));
 
     const otherSameYear = eligible
-      .filter((it) => getItemConsumptionMonth(it, year) !== mp.monthId)
+      .filter((it) => !getItemConsumptionMonthsForYear(it, year).includes(mp.monthId))
       .filter((it) => !q || (it.title || '').toLowerCase().includes(q))
-      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0))
+      .sort((a, b) => getEffectiveRatingForYear(b, year) - getEffectiveRatingForYear(a, year))
       .slice(0, 36);
 
-    const renderPickGrid = (arr) => arr.map((it) => `
-      <button type="button" onclick="ConsumedAwards.pickMonthWinner('${it.id}')"
-              class="text-left bg-[#12161a] hover:bg-[#222a34] border border-white/[0.08] rounded-xl p-2 flex flex-col gap-1.5 transition-colors">
-        <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-[#1f252c]">
-          <img src="${it.coverData || ''}" loading="lazy" decoding="async" class="w-full h-full object-cover" />
-        </div>
-        <span class="text-[11px] font-bold text-white line-clamp-2 leading-tight">${esc(it.title)}</span>
-        ${Number(it.rating || 0) > 0 ? `<span class="text-[10px] font-black mv-tabular" style="color:${getTrafficColor(it.rating)}">★ ${Number(it.rating).toFixed(1)}</span>` : ''}
-      </button>
-    `).join('');
+    const renderPickGrid = (arr) => arr.map((it) => {
+      const effRate = getEffectiveRatingForYear(it, year);
+      const repInfo = getItemReplayInfoForYear(it, year);
+      return `
+        <button type="button" onclick="ConsumedAwards.pickMonthWinner('${it.id}')"
+                class="text-left bg-[#12161a] hover:bg-[#222a34] border border-white/[0.08] rounded-xl p-2 flex flex-col gap-1.5 transition-colors relative">
+          ${repInfo?.isReplay ? `
+            <span class="absolute top-2.5 left-2.5 z-10 px-1.5 py-0.5 rounded bg-black/85 border border-[#c084fc]/50 text-[#e9d5ff] text-[9px] font-extrabold">
+              ↻ #${repInfo.runNumber}
+            </span>
+          ` : ''}
+          <div class="w-full aspect-[2/3] rounded-lg overflow-hidden bg-[#1f252c]">
+            <img src="${it.coverData || ''}" loading="lazy" decoding="async" class="w-full h-full object-cover" />
+          </div>
+          <span class="text-[11px] font-bold text-white line-clamp-2 leading-tight">${esc(it.title)}</span>
+          ${effRate > 0 ? `<span class="text-[10px] font-black mv-tabular" style="color:${getTrafficColor(effRate)}">★ ${effRate.toFixed(1)}</span>` : ''}
+        </button>
+      `;
+    }).join('');
 
     pickerHost.innerHTML = `
       <div class="mv-anim-in w-full max-w-xl max-h-[86vh] bg-[#181d23] border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
@@ -961,7 +1011,6 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
     return;
   }
 
-  // 4. Diálogos de Subcategoría / Año / Vaciar
   if (caState.dialog && subHost) {
     const d = caState.dialog;
     let title = '';
@@ -979,7 +1028,7 @@ function renderConsumedModalsIfOpen(year, activeFmt, activeSub, eligible, idx) {
       title = `Nueva subcategoría en ${activeFmt.name}`;
       subtitle = 'Cada subcategoría tiene su propio ranking Top 10 / Top 50.';
       btnText = 'Crear';
-      body = `<input id="mv-ca-dialog-inp" type="text" placeholder="Ej: Mejor Sorpresa, Mejor Clásico, Mejor Historia..."
+      body = `<input id="mv-ca-dialog-inp" type="text" placeholder="Ej: Mejor Rejugada, Mejor Sorpresa, Mejor Historia..."
                      onkeydown="if(event.key==='Enter') ConsumedAwards.submitDialog()"
                      class="w-full px-3.5 py-2.5 rounded-xl bg-[#14181c] border border-white/10 text-white text-sm font-semibold focus:outline-none focus:border-[#40bcf4]" />`;
     } else if (d.type === 'renameSub') {
@@ -1044,7 +1093,6 @@ export const ConsumedAwards = {
     renderConsumedView();
   },
 
-  // Selector de puesto #1 a #50
   openPicker(slotIdx) {
     closeConsumedModals();
     caState.pickerSlotIndex = slotIdx;
@@ -1066,8 +1114,8 @@ export const ConsumedAwards = {
     const term = caState.pickerQuery.trim().toLowerCase();
     const filtered = eligible
       .filter((i) => !term || (i.title || '').toLowerCase().includes(term))
-      .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
-    container.innerHTML = renderSlotPickerItemsHTML(filtered, slots, caState.pickerSlotIndex, caState.pickerLimit);
+      .sort((a, b) => getEffectiveRatingForYear(b, caState.year) - getEffectiveRatingForYear(a, caState.year));
+    container.innerHTML = renderSlotPickerItemsHTML(filtered, slots, caState.pickerSlotIndex, caState.pickerLimit, caState.year);
   },
   async assignSlotItem(slotIdx, itemId) {
     const idx = buildConsumedIndex();
@@ -1108,7 +1156,9 @@ export const ConsumedAwards = {
     const eligible = getEligibleForScope(idx.itemsByYear.get(caState.year) || [], caState.category);
     if (!eligible.length) return;
     const limit = getActiveLimit(caState.year, caState.category, caState.subId);
-    const sorted = eligible.slice().sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+    const sorted = eligible
+      .slice()
+      .sort((a, b) => getEffectiveRatingForYear(b, caState.year) - getEffectiveRatingForYear(a, caState.year));
     const slots = new Array(limit).fill(null);
     for (let i = 0; i < Math.min(limit, sorted.length); i++) {
       slots[i] = sorted[i].id;
@@ -1119,7 +1169,6 @@ export const ConsumedAwards = {
     showToast('Ranking llenado automáticamente por nota');
   },
 
-  // Drag & Drop entre puestos
   onDragStart(e, slotIdx) {
     caState.draggedSlotIndex = slotIdx;
     e.dataTransfer.setData('text/plain', String(slotIdx));
@@ -1157,7 +1206,6 @@ export const ConsumedAwards = {
     renderConsumedView();
   },
 
-  // Diálogos
   openDialog(type) {
     closeConsumedModals();
     caState.dialog = { type };
@@ -1226,8 +1274,16 @@ export const ConsumedAwards = {
     const item = getWorkById(itemId);
     if (!mp || !item) return;
 
-    if (!getItemConsumptionYear(item)) item.consumptionYear = caState.year;
-    if (!getItemConsumptionMonth(item, caState.year)) item.consumptionMonth = mp.monthId;
+    const existingMonths = getItemConsumptionMonthsForYear(item, caState.year);
+    if (!existingMonths.includes(mp.monthId)) {
+      const runInYear = (item.playthroughs || []).find((r) => cleanYear(r.year) === caState.year);
+      if (runInYear && !cleanMonth(runInYear.month)) {
+        runInYear.month = mp.monthId;
+      } else if (!cleanYear(item.consumptionYear) || cleanYear(item.consumptionYear) === caState.year) {
+        item.consumptionYear = caState.year;
+        item.consumptionMonth = mp.monthId;
+      }
+    }
 
     const idx = buildConsumedIndex();
     const rec = getMonthRecord(caState.year, mp.monthId, caState.category, idx.workMap);
@@ -1258,8 +1314,8 @@ export const ConsumedAwards = {
 
     MONTHS_ES.forEach((m) => {
       const pool = eligible
-        .filter((it) => getItemConsumptionMonth(it, caState.year) === m.id)
-        .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+        .filter((it) => getItemConsumptionMonthsForYear(it, caState.year).includes(m.id))
+        .sort((a, b) => getEffectiveRatingForYear(b, caState.year) - getEffectiveRatingForYear(a, caState.year));
       if (pool.length > 0) {
         const rec = getMonthRecord(caState.year, m.id, caState.category, idx.workMap);
         rec.first = pool[0].id;
@@ -1269,7 +1325,7 @@ export const ConsumedAwards = {
     });
 
     if (!crowned) {
-      showToast('Asigna primero el mes de consumo a tus obras en "Asignar año / mes".', 'info');
+      showToast('Asigna primero el mes de consumo a tus obras o pasadas.', 'info');
       return;
     }
     await saveStateToDB();
@@ -1290,7 +1346,7 @@ export const ConsumedAwards = {
       return;
     }
 
-    winners.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
+    winners.sort((a, b) => getEffectiveRatingForYear(b, caState.year) - getEffectiveRatingForYear(a, caState.year));
     const store = ensureConsumedStore();
     const key = getRankKey(caState.year, caState.category, BEST_SUB_ID);
     const limit = winners.length > 10 ? 50 : getActiveLimit(caState.year, caState.category, BEST_SUB_ID);
@@ -1351,7 +1407,7 @@ export const ConsumedAwards = {
       delete it.consumptionMonth;
     } else {
       it.consumptionMonth = valid;
-      if (!getItemConsumptionYear(it)) it.consumptionYear = caState.year;
+      if (!cleanYear(it.consumptionYear)) it.consumptionYear = caState.year;
     }
     await saveStateToDB();
     renderConsumedView();
@@ -1425,16 +1481,23 @@ export const ConsumedAwards = {
       const py = p.y + 42;
 
       if (item) {
+        const effRate = getEffectiveRatingForYear(item, year);
+        const repInfo = getItemReplayInfoForYear(item, year);
         const img = await loadCanvasImage(item.coverData);
         drawCoverFit(ctx, img, px, py, p.pw, p.ph);
+
         ctx.fillStyle = '#ffffff';
         ctx.font = '700 15px Inter, sans-serif';
         const shortTitle = item.title.length > 26 ? item.title.slice(0, 25) + '…' : item.title;
         ctx.fillText(shortTitle, p.x + p.w / 2, py + p.ph + 26);
-        if (Number(item.rating || 0) > 0) {
-          ctx.fillStyle = getTrafficColor(item.rating);
+
+        const subParts = [];
+        if (effRate > 0) subParts.push(`★ ${effRate.toFixed(1)} / 10`);
+        if (repInfo?.isReplay) subParts.push(`Pasada #${repInfo.runNumber}`);
+        if (subParts.length) {
+          ctx.fillStyle = effRate > 0 ? getTrafficColor(effRate) : '#c084fc';
           ctx.font = '800 14px Inter, sans-serif';
-          ctx.fillText(`★ ${Number(item.rating).toFixed(1)} / 10`, p.x + p.w / 2, py + p.ph + 48);
+          ctx.fillText(subParts.join(' · '), p.x + p.w / 2, py + p.ph + 48);
         }
       } else {
         ctx.fillStyle = '#14181c';
@@ -1451,6 +1514,8 @@ export const ConsumedAwards = {
 
     for (let i = 0; i < restFilled.length; i++) {
       const entry = restFilled[i];
+      const effRate = getEffectiveRatingForYear(entry.item, year);
+      const repInfo = getItemReplayInfoForYear(entry.item, year);
       const col = twoCols ? (i % 2) : 0;
       const row = twoCols ? Math.floor(i / 2) : i;
       const x = 40 + col * (colW + 16);
@@ -1475,10 +1540,13 @@ export const ConsumedAwards = {
       const t = entry.item.title.length > maxChars ? entry.item.title.slice(0, maxChars - 1) + '…' : entry.item.title;
       ctx.fillText(t, x + 134, y + 39);
 
-      if (Number(entry.item.rating || 0) > 0) {
-        ctx.fillStyle = getTrafficColor(entry.item.rating);
+      const line2 = [];
+      if (effRate > 0) line2.push(`★ ${effRate.toFixed(1)} / 10`);
+      if (repInfo?.isReplay) line2.push(`Pasada #${repInfo.runNumber}`);
+      if (line2.length) {
+        ctx.fillStyle = effRate > 0 ? getTrafficColor(effRate) : '#c084fc';
         ctx.font = '800 14px Inter, sans-serif';
-        ctx.fillText(`★ ${Number(entry.item.rating).toFixed(1)} / 10`, x + 134, y + 63);
+        ctx.fillText(line2.join('  ·  '), x + 134, y + 63);
       }
     }
 
