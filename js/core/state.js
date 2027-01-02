@@ -1,4 +1,4 @@
-import { FORMATS, DEFAULT_TIER_ROWS } from './config.js';
+import { FORMATS, DEFAULT_TIER_ROWS, SEASONS_ES } from './config.js';
 import { uid, cleanYear, cleanMonth, extractYearFromDate, extractMonthFromDate } from './utils.js';
 
 export function makeDefaultTierRows() {
@@ -30,8 +30,10 @@ export function createEmptyState() {
       tierPosterSize: 'compact',
       tierGroups: ['General'],
       tierCustomImages: [],
-      goty: { subcategories: {}, rankings: {}, bestLimit: {} },
-      consumedAwards: { rankings: {}, subcategories: {}, customYears: [], monthly: {} },
+      activeTimer: null,
+      goty: { subcategories: {}, rankings: {}, bestLimit: {}, seasonal: {} },
+      consumedAwards: { rankings: {}, subcategories: {}, limits: {}, customYears: [], monthly: {} },
+      goats: { subcategories: {}, rankings: {}, limits: {} },
       franchiseHubV3: { migrated: true, list: [] }
     }
   };
@@ -52,6 +54,50 @@ export const uiState = {
 export function getWorkById(id) {
   if (!id) return null;
   return (appState.items || []).find((i) => i.id === id) || null;
+}
+
+export function getSeasonByMonth(rawMonth) {
+  const m = cleanMonth(rawMonth);
+  if (!m) return null;
+  return SEASONS_ES.find((s) => s.months.includes(m)) || null;
+}
+
+export function getItemReleaseSeason(item) {
+  if (!item) return null;
+  return getSeasonByMonth(item.gotyMonth);
+}
+
+export function getWorkTotalMinutes(item) {
+  if (!item) return 0;
+  const manual = Math.max(0, Number(item.manualMinutes || 0));
+  const fromSessions = (Array.isArray(item.sessions) ? item.sessions : []).reduce(
+    (acc, s) => acc + Math.max(0, Number(s.durationMinutes || 0)),
+    0
+  );
+  return Math.round(manual + fromSessions);
+}
+
+export function formatDurationHM(totalMinutes, compact = false) {
+  const mins = Math.max(0, Math.round(Number(totalMinutes || 0)));
+  if (mins <= 0) return compact ? '0m' : '0h 00m';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (compact) {
+    if (h === 0) return `${m}m`;
+    if (m === 0) return `${h}h`;
+    return `${(mins / 60).toFixed(1)}h`;
+  }
+  if (h === 0) return `${m} min`;
+  return m > 0 ? `${h}h ${m < 10 ? '0' + m : m}m` : `${h}h`;
+}
+
+export function formatClockHMS(totalMs) {
+  const totalSec = Math.max(0, Math.floor(Number(totalMs || 0) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n) => (n < 10 ? `0${n}` : `${n}`);
+  return `${pad(h)}:${pad(m)}:${pad(s)}`;
 }
 
 export function getItemConsumptionYear(item) {
@@ -159,9 +205,33 @@ export function hydrateAndMigrateState(rawData = {}) {
         version: typeof it.version === 'string' ? it.version : (typeof it.edition === 'string' ? it.edition : ''),
         language: typeof it.language === 'string' ? it.language : '',
         gotyYear: cleanYear(it.gotyYear),
+        gotyMonth: cleanMonth(it.gotyMonth),
         consumptionYear: cleanYear(it.consumptionYear),
         consumptionMonth: cleanMonth(it.consumptionMonth),
-        extras: Array.isArray(it.extras) ? it.extras : [],
+        manualMinutes: Math.max(0, Number(it.manualMinutes || 0)),
+        sessions: Array.isArray(it.sessions)
+          ? it.sessions.map((s) => ({
+              id: s.id || uid('ses'),
+              date: s.date || '',
+              durationMinutes: Math.max(1, Math.round(Number(s.durationMinutes || 0))),
+              extraId: s.extraId || '',
+              note: typeof s.note === 'string' ? s.note : '',
+              createdAt: s.createdAt || Date.now()
+            }))
+          : [],
+        extras: Array.isArray(it.extras)
+          ? it.extras.map((ex, idx) => ({
+              ...ex,
+              id: ex.id || uid('ext'),
+              name: ex.name || `Elemento #${idx + 1}`,
+              status: ex.status || 'backlog',
+              rating: typeof ex.rating === 'number' ? ex.rating : Number(ex.rating || 0),
+              coverData: typeof ex.coverData === 'string' ? ex.coverData : '',
+              notes: typeof ex.notes === 'string' ? ex.notes : '',
+              tier: ['S', 'A', 'B', 'C', 'D'].includes(ex.tier) ? ex.tier : '',
+              tierOrder: typeof ex.tierOrder === 'number' ? ex.tierOrder : idx
+            }))
+          : [],
         characters: Array.isArray(it.characters) ? it.characters : []
       }))
     : [];
@@ -172,7 +242,10 @@ export function hydrateAndMigrateState(rawData = {}) {
   const goty = {
     subcategories: { ...(rawSettings.goty?.subcategories || {}) },
     rankings: { ...(rawSettings.goty?.rankings || {}) },
-    bestLimit: { ...(rawSettings.goty?.bestLimit || {}) }
+    bestLimit: { ...(rawSettings.goty?.bestLimit || {}) },
+    seasonal: (rawSettings.goty?.seasonal && typeof rawSettings.goty.seasonal === 'object')
+      ? { ...rawSettings.goty.seasonal }
+      : {}
   };
   FORMATS.forEach((f) => {
     if (!Array.isArray(goty.subcategories[f.id])) goty.subcategories[f.id] = [];
@@ -181,11 +254,23 @@ export function hydrateAndMigrateState(rawData = {}) {
   const consumedAwards = {
     rankings: { ...(rawSettings.consumedAwards?.rankings || {}) },
     subcategories: { ...(rawSettings.consumedAwards?.subcategories || {}) },
+    limits: { ...(rawSettings.consumedAwards?.limits || {}) },
     customYears: Array.isArray(rawSettings.consumedAwards?.customYears) ? [...rawSettings.consumedAwards.customYears] : [],
     monthly: (rawSettings.consumedAwards?.monthly && typeof rawSettings.consumedAwards.monthly === 'object')
       ? { ...rawSettings.consumedAwards.monthly }
       : {}
   };
+
+  let activeTimer = null;
+  if (rawSettings.activeTimer && itemsMap.has(rawSettings.activeTimer.itemId)) {
+    activeTimer = {
+      itemId: rawSettings.activeTimer.itemId,
+      extraId: rawSettings.activeTimer.extraId || '',
+      isRunning: Boolean(rawSettings.activeTimer.isRunning),
+      startedAt: rawSettings.activeTimer.startedAt ? Number(rawSettings.activeTimer.startedAt) : null,
+      accumulatedMs: Math.max(0, Number(rawSettings.activeTimer.accumulatedMs || 0))
+    };
+  }
 
   const rawHubList = Array.isArray(rawSettings.franchiseHubV3?.list) ? rawSettings.franchiseHubV3.list : [];
   const hubList = rawHubList.map((fr) => ({
@@ -235,7 +320,7 @@ export function hydrateAndMigrateState(rawData = {}) {
     : ['General'];
   const tierCustomImages = Array.isArray(rawSettings.tierCustomImages) ? [...rawSettings.tierCustomImages] : [];
 
-  let tierLists = Array.isArray(rawData.tierLists) && rawData.tierLists.length
+  const tierLists = Array.isArray(rawData.tierLists) && rawData.tierLists.length
     ? rawData.tierLists.map((t) => ({
         ...t,
         group: (t.group && String(t.group).trim()) ? String(t.group).trim() : 'General',
@@ -244,47 +329,6 @@ export function hydrateAndMigrateState(rawData = {}) {
           : makeDefaultTierRows()
       }))
     : base.tierLists;
-
-  if (Array.isArray(rawSettings.tierVaultV2?.boards) && !rawSettings.tierVaultV2MergedBack) {
-    const existingIds = new Set(tierLists.map((t) => t.id));
-    rawSettings.tierVaultV2.boards.forEach((b) => {
-      if (!b || existingIds.has(b.id)) return;
-      const groupName = 'General';
-      if (!tierGroups.includes(groupName)) tierGroups.push(groupName);
-      const boardId = b.id || uid('tier');
-      const tokenToItemId = {};
-
-      Object.values(b.tokens || {}).forEach((tok) => {
-        if (!tok) return;
-        if (String(tok.refKey || '').startsWith('work::')) {
-          const wId = tok.refKey.slice(6);
-          if (itemsMap.has(wId)) tokenToItemId[tok.id] = wId;
-        } else if (tok.image) {
-          const customId = uid('timg');
-          tierCustomImages.push({
-            id: customId,
-            title: tok.name || 'Imagen',
-            coverData: tok.image,
-            group: groupName,
-            tierListId: boardId,
-            createdAt: Date.now()
-          });
-          tokenToItemId[tok.id] = customId;
-        }
-      });
-
-      const rows = Array.isArray(b.rows) && b.rows.length
-        ? b.rows.map((r) => ({
-            id: r.id || uid('row'),
-            label: r.label || 'A',
-            color: r.color || '#feca57',
-            itemIds: (r.tokenIds || []).map((tid) => tokenToItemId[tid]).filter(Boolean)
-          }))
-        : makeDefaultTierRows();
-
-      tierLists.push({ id: boardId, name: b.title || 'Tier List', group: groupName, rows });
-    });
-  }
 
   tierLists.forEach((t) => {
     if (!tierGroups.includes(t.group)) tierGroups.push(t.group);
@@ -309,6 +353,7 @@ export function hydrateAndMigrateState(rawData = {}) {
     settings: {
       ...base.settings,
       ...rawSettings,
+      activeTimer,
       tierGroups,
       tierCustomImages,
       tierVaultV2MergedBack: true,
