@@ -7,6 +7,7 @@ import {
   getSeasonByMonth,
   getWorkTotalMinutes,
   getWorkUnitMeta,
+  getVaultEntitiesForWork,
   formatDurationHM
 } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
@@ -484,7 +485,7 @@ function renderFormatInterior(host) {
                         ? 'bg-lb-elevated text-white border-lb-green shadow'
                         : 'bg-lb-surface text-lb-text hover:text-white border-lb-border'
                     }">
-              <i class="fa-solid ${cfg.icon}${cfg.color}"></i>
+              <i class="fa-solid ${cfg.icon} ${cfg.color}"></i>
               <span>${cfg.label}</span>
               <span class="text-[10px] px-1.5 rounded-full bg-[#14181c] text-lb-text font-bold mv-tabular">${statusCounts[key]}</span>
             </button>
@@ -638,9 +639,6 @@ function setupProgressiveScrollObserver() {
   gridObserver.observe(sentinel);
 }
 
-/* --------------------------------------------------------------------------
- * TARJETA LETTERBOXD (CAPÍTULOS +1, REJUGADAS, HORAS Y TEMPORADA GOTY)
- * -------------------------------------------------------------------------- */
 export function renderLetterboxdCardHTML(item) {
   const statusCfg = STATUS_MAP[item.status] || STATUS_MAP.backlog;
   const stars10Html = build10StarsHTML(item.rating);
@@ -667,7 +665,7 @@ export function renderLetterboxdCardHTML(item) {
   const extras = Array.isArray(item.extras) ? item.extras : [];
   const doneExtras = extras.filter((e) => e.status === 'completed').length;
   const allExtrasDone = extras.length > 0 && doneExtras === extras.length;
-  const charsCount = Array.isArray(item.characters) ? item.characters.length : 0;
+  const vaultCount = getVaultEntitiesForWork(item.id).length;
 
   return `
     <article class="lb-poster-item group"
@@ -807,12 +805,12 @@ export function renderLetterboxdCardHTML(item) {
               </button>
             ` : ''}
 
-            ${charsCount > 0 ? `
+            ${vaultCount > 0 ? `
               <button type="button"
-                      onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'characters')"
-                      class="mv-extra-pill bg-white/[0.05] text-[#9ab] border border-white/[0.08] hover:border-white/30"
-                      title="${charsCount} ${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}">
-                <i class="fa-solid fa-users text-[8px]"></i><span>${charsCount}</span>
+                      onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'vault')"
+                      class="mv-extra-pill bg-[#feca57]/12 text-[#fde68a] border border-[#feca57]/30 hover:bg-[#feca57]/25"
+                      title="${vaultCount} ${vaultCount === 1 ? 'entrada en La Bóveda' : 'entradas en La Bóveda'}">
+                <i class="fa-solid fa-vault text-[8px]"></i><span>${vaultCount}</span>
               </button>
             ` : ''}
           </div>
@@ -932,7 +930,6 @@ export const ShelfCatalog = {
     PlayTimer.start(itemId, '', '');
   },
 
-  // Botón rápido +1 de capítulos / episodios en la tarjeta sin perder el scroll
   async quickStepUnit(e, itemId, delta = 1) {
     e.stopPropagation();
     e.preventDefault();
