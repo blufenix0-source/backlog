@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mediavault-modular-v3';
+const CACHE_NAME = 'mediavault-modular-v4';
 
 const LOCAL_ASSETS = [
   './',
@@ -10,6 +10,7 @@ const LOCAL_ASSETS = [
   './js/core/state.js',
   './js/core/db.js',
   './js/core/utils.js',
+  './js/core/play-timer.js',
   './js/shelf/catalog-view.js',
   './js/shelf/cover-search.js',
   './js/shelf/work-modal.js',
