@@ -2,7 +2,10 @@ import {
   FORMATS,
   DEFAULT_TIER_ROWS,
   SEASONS_ES,
-  DEFAULT_UNIT_BY_FORMAT
+  DEFAULT_UNIT_BY_FORMAT,
+  VAULT_KINDS,
+  VAULT_COMBAT_AXES,
+  VAULT_QUALITY_AXES
 } from './config.js';
 import { uid, cleanYear, cleanMonth, extractYearFromDate, extractMonthFromDate } from './utils.js';
 
@@ -14,6 +17,28 @@ export function makeDefaultTierRows() {
     color: r.color,
     itemIds: []
   }));
+}
+
+export function makeEmptyCombatStats() {
+  const obj = {};
+  VAULT_COMBAT_AXES.forEach((a) => { obj[a.id] = 0; });
+  return obj;
+}
+
+export function makeEmptyQualityStats() {
+  const obj = {};
+  VAULT_QUALITY_AXES.forEach((a) => { obj[a.id] = 0; });
+  return obj;
+}
+
+export function createEmptyVaultStore() {
+  return {
+    migratedLegacyChars: true,
+    folders: [],
+    codex: [],
+    entities: [],
+    links: []
+  };
 }
 
 export function createEmptyState() {
@@ -39,7 +64,8 @@ export function createEmptyState() {
       goty: { subcategories: {}, rankings: {}, bestLimit: {}, seasonal: {} },
       consumedAwards: { rankings: {}, subcategories: {}, limits: {}, customYears: [], monthly: {} },
       goats: { subcategories: {}, rankings: {}, limits: {} },
-      franchiseHubV3: { migrated: true, list: [] }
+      franchiseHubV3: { migrated: true, list: [] },
+      vaultV1: createEmptyVaultStore()
     }
   };
 }
@@ -160,6 +186,325 @@ export function formatClockHMS(totalMs) {
   return `${pad(h)}:${pad(m)}:${pad(s)}`;
 }
 
+/* --------------------------------------------------------------------------
+ * HELPERS DE LA BÓVEDA (HERENCIA EN CASCADA, ANCLAS Y RESOLUTOR TIER LISTS)
+ * -------------------------------------------------------------------------- */
+export function ensureVaultStore() {
+  if (!appState.settings.vaultV1 || typeof appState.settings.vaultV1 !== 'object') {
+    appState.settings.vaultV1 = createEmptyVaultStore();
+  }
+  const v = appState.settings.vaultV1;
+  if (!Array.isArray(v.folders)) v.folders = [];
+  if (!Array.isArray(v.codex)) v.codex = [];
+  if (!Array.isArray(v.entities)) v.entities = [];
+  if (!Array.isArray(v.links)) v.links = [];
+  return v;
+}
+
+export function getVaultEntityById(entityId) {
+  if (!entityId) return null;
+  const v = ensureVaultStore();
+  return v.entities.find((e) => e.id === entityId) || null;
+}
+
+export function getVaultKindMeta(kindId) {
+  return VAULT_KINDS.find((k) => k.id === kindId) || VAULT_KINDS[0];
+}
+
+export function getDefinitiveVersion(entity) {
+  if (!entity || !Array.isArray(entity.versions) || !entity.versions.length) return null;
+  return entity.versions.find((v) => v.isDefinitive) || entity.versions[0];
+}
+
+export function getFranchiseIdsForWorkIds(workIds = []) {
+  if (!workIds.length) return [];
+  const wSet = new Set(workIds);
+  const frList = appState.settings?.franchiseHubV3?.list || [];
+  const out = new Set();
+  frList.forEach((fr) => {
+    if ((fr.entries || []).some((e) => wSet.has(e.itemId))) {
+      out.add(fr.id);
+    }
+  });
+  return Array.from(out);
+}
+
+/**
+ * Devuelve todos los IDs de obras asociados a una entidad (directos + versiones + franquicia anclada).
+ */
+export function getEffectiveWorkIdsForEntity(entity) {
+  if (!entity) return [];
+  const set = new Set(Array.isArray(entity.workIds) ? entity.workIds : []);
+  (entity.versions || []).forEach((ver) => {
+    (ver.workIds || []).forEach((wid) => set.add(wid));
+  });
+
+  if (set.size === 0 && Array.isArray(entity.franchiseIds) && entity.franchiseIds.length > 0) {
+    const frList = appState.settings?.franchiseHubV3?.list || [];
+    entity.franchiseIds.forEach((fid) => {
+      const fr = frList.find((x) => x.id === fid);
+      (fr?.entries || []).forEach((e) => {
+        if (e.itemId) set.add(e.itemId);
+      });
+    });
+  }
+  return Array.from(set).filter((wid) => Boolean(getWorkById(wid)));
+}
+
+export function getEffectiveFranchiseIdsForEntity(entity) {
+  if (!entity) return [];
+  const set = new Set(Array.isArray(entity.franchiseIds) ? entity.franchiseIds : []);
+  const workIds = getEffectiveWorkIdsForEntity(entity);
+  getFranchiseIdsForWorkIds(workIds).forEach((fid) => set.add(fid));
+  return Array.from(set);
+}
+
+export function syncEntityWorkUnion(entity) {
+  if (!entity) return;
+  const set = new Set(Array.isArray(entity.workIds) ? entity.workIds : []);
+  (entity.versions || []).forEach((v) => {
+    (v.workIds || []).forEach((w) => set.add(w));
+  });
+  entity.workIds = Array.from(set).filter((w) => Boolean(getWorkById(w)));
+}
+
+export function getVaultEntitiesForWork(workId) {
+  if (!workId) return [];
+  const v = ensureVaultStore();
+  const workFrIds = new Set(getFranchiseIdsForWorkIds([workId]));
+
+  return v.entities.filter((ent) => {
+    if ((ent.workIds || []).includes(workId)) return true;
+    if ((ent.versions || []).some((ver) => (ver.workIds || []).includes(workId))) return true;
+    // Si es un sistema o arma anclado a toda la franquicia sin obra individual específica
+    if (
+      (!ent.workIds || ent.workIds.length === 0) &&
+      (ent.franchiseIds || []).some((fid) => workFrIds.has(fid))
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * Herencia visual en cascada:
+ * 1) Foto propia de la Forma / Técnica / Versión
+ * 2) Foto de la Versión Definitiva del Maestro
+ * 3) Foto del Usuario / Portador principal o Sistema padre
+ * 4) Portada de la Obra anclada (o primera obra de su Franquicia)
+ */
+export function resolveEntityVisual(entity, opts = {}) {
+  if (!entity) return { coverData: '', inherited: true, sourceLabel: '' };
+
+  const defVer = getDefinitiveVersion(entity);
+  const targetVer = opts.versionId
+    ? (entity.versions || []).find((v) => v.id === opts.versionId) || defVer
+    : defVer;
+
+  if (opts.formId && targetVer) {
+    const form = (targetVer.forms || []).find((f) => f.id === opts.formId);
+    if (form?.coverData) return { coverData: form.coverData, inherited: false, sourceLabel: 'Propia' };
+  }
+
+  if (opts.techId) {
+    const tech = (entity.techniques || []).find((t) => t.id === opts.techId);
+    if (tech?.coverData) return { coverData: tech.coverData, inherited: false, sourceLabel: 'Propia' };
+  }
+
+  if (targetVer && Array.isArray(targetVer.photos) && targetVer.photos.length > 0) {
+    const idx = (targetVer.avatarIdx >= 0 && targetVer.avatarIdx < targetVer.photos.length) ? targetVer.avatarIdx : 0;
+    return { coverData: targetVer.photos[idx], inherited: false, sourceLabel: 'Propia' };
+  }
+
+  if (defVer && defVer !== targetVer && Array.isArray(defVer.photos) && defVer.photos.length > 0) {
+    const idx = (defVer.avatarIdx >= 0 && defVer.avatarIdx < defVer.photos.length) ? defVer.avatarIdx : 0;
+    return { coverData: defVer.photos[idx], inherited: true, sourceLabel: entity.name };
+  }
+
+  // Buscar foto en Usuario / Portador vinculado (evitando recursión circular)
+  if (!opts._visited) {
+    const visited = new Set([entity.id]);
+    const v = ensureVaultStore();
+    const incomingLink = v.links.find((l) => l.targetId === entity.id && !visited.has(l.sourceId));
+    if (incomingLink) {
+      const bearer = getVaultEntityById(incomingLink.sourceId);
+      if (bearer) {
+        const bVis = resolveEntityVisual(bearer, {
+          versionId: incomingLink.sourceVersionId || null,
+          _visited: true
+        });
+        if (bVis.coverData && !bVis.inherited) {
+          return { coverData: bVis.coverData, inherited: true, sourceLabel: bearer.name };
+        }
+      }
+    }
+
+    if (entity.parentSystemId && !visited.has(entity.parentSystemId)) {
+      const sys = getVaultEntityById(entity.parentSystemId);
+      if (sys) {
+        const sVis = resolveEntityVisual(sys, { _visited: true });
+        if (sVis.coverData && !sVis.inherited) {
+          return { coverData: sVis.coverData, inherited: true, sourceLabel: sys.name };
+        }
+      }
+    }
+  }
+
+  // Respaldo final: Portada de la Obra de origen
+  const verWorkId = targetVer?.workIds?.[0];
+  const firstWork = getWorkById(verWorkId) || getWorkById(getEffectiveWorkIdsForEntity(entity)[0]);
+  if (firstWork?.coverData) {
+    return { coverData: firstWork.coverData, inherited: true, sourceLabel: firstWork.title };
+  }
+
+  return { coverData: '', inherited: true, sourceLabel: '' };
+}
+
+/**
+ * Resolutor Universal para fichas de Tier Lists (Obras, Imágenes subidas y Tokens vlt:: de La Bóveda).
+ */
+export function resolveTierItemDisplay(token) {
+  if (!token) return null;
+  const str = String(token);
+
+  // 1. Ficha de La Bóveda: vlt::<layer>::<entityId>[::<subId1>[::<subId2>]]
+  if (str.startsWith('vlt::')) {
+    const parts = str.split('::');
+    const layer = parts[1];
+    const entityId = parts[2];
+    const ent = getVaultEntityById(entityId);
+    if (!ent) return null;
+    const kindMeta = getVaultKindMeta(ent.kind);
+
+    if (layer === 'master') {
+      const defVer = getDefinitiveVersion(ent);
+      const vis = resolveEntityVisual(ent);
+      return {
+        id: str,
+        sourceType: 'vault',
+        entityId: ent.id,
+        title: ent.name,
+        shortLabel: ent.name,
+        subBadge: kindMeta.short,
+        accent: kindMeta.color,
+        coverData: vis.coverData,
+        inheritedCover: vis.inherited,
+        rating: Number(defVer?.rating || ent.rating || 0),
+        showOverlayLabel: true
+      };
+    }
+
+    if (layer === 'ver') {
+      const verId = parts[3];
+      const ver = (ent.versions || []).find((v) => v.id === verId);
+      if (!ver) return null;
+      const vis = resolveEntityVisual(ent, { versionId: ver.id });
+      const label = ent.versions.length > 1 ? `${ent.name} (${ver.name})` : ent.name;
+      return {
+        id: str,
+        sourceType: 'vault',
+        entityId: ent.id,
+        title: label,
+        shortLabel: label,
+        subBadge: ver.name,
+        accent: kindMeta.color,
+        coverData: vis.coverData,
+        inheritedCover: vis.inherited,
+        rating: Number(ver.rating || ent.rating || 0),
+        showOverlayLabel: true
+      };
+    }
+
+    if (layer === 'form') {
+      const verId = parts[3];
+      const formId = parts[4];
+      const ver = (ent.versions || []).find((v) => v.id === verId);
+      const form = (ver?.forms || []).find((f) => f.id === formId);
+      if (!ver || !form) return null;
+      const vis = resolveEntityVisual(ent, { versionId: ver.id, formId: form.id });
+      const label = `${ent.name} — ${form.name}`;
+      return {
+        id: str,
+        sourceType: 'vault',
+        entityId: ent.id,
+        title: label,
+        shortLabel: `${form.name} (${ent.name})`,
+        subBadge: 'Forma',
+        accent: '#feca57',
+        coverData: vis.coverData,
+        inheritedCover: vis.inherited,
+        rating: Number(form.rating || ver.rating || 0),
+        showOverlayLabel: true
+      };
+    }
+
+    if (layer === 'tech') {
+      const techId = parts[3];
+      const tech = (ent.techniques || []).find((t) => t.id === techId);
+      if (!tech) return null;
+      const vis = resolveEntityVisual(ent, { techId: tech.id });
+      const label = `${tech.name} (${ent.name})`;
+      return {
+        id: str,
+        sourceType: 'vault',
+        entityId: ent.id,
+        title: label,
+        shortLabel: tech.name,
+        subBadge: ent.name,
+        accent: '#00e054',
+        coverData: vis.coverData,
+        inheritedCover: vis.inherited,
+        rating: Number(tech.rating || ent.rating || 0),
+        showOverlayLabel: true
+      };
+    }
+    return null;
+  }
+
+  // 2. Obra del Catálogo
+  const work = getWorkById(str);
+  if (work) {
+    return {
+      id: work.id,
+      sourceType: 'work',
+      title: work.title,
+      shortLabel: work.title,
+      subBadge: work.gotyYear || '',
+      accent: '#00e054',
+      coverData: work.coverData || '',
+      inheritedCover: false,
+      rating: Number(work.rating || 0),
+      showOverlayLabel: false
+    };
+  }
+
+  // 3. Imagen Personalizada de Tier List
+  const rawId = str.startsWith('custom::') ? str.slice(8) : str;
+  const customList = appState.settings?.tierCustomImages || [];
+  const cImg = customList.find((c) => c.id === str || c.id === rawId);
+  if (cImg) {
+    const label = cImg.name || cImg.title || 'Imagen';
+    return {
+      id: cImg.id,
+      sourceType: 'custom',
+      title: label,
+      shortLabel: label,
+      subBadge: 'Img',
+      accent: '#40bcf4',
+      coverData: cImg.coverData || cImg.data || cImg.src || cImg.url || '',
+      inheritedCover: false,
+      rating: 0,
+      showOverlayLabel: Boolean(cImg.showLabel)
+    };
+  }
+
+  return null;
+}
+
+/* --------------------------------------------------------------------------
+ * CONSUMO Y PREMIOS
+ * -------------------------------------------------------------------------- */
 export function getItemConsumptionYear(item) {
   if (!item) return '';
   const explicit = cleanYear(item.consumptionYear);
@@ -182,9 +527,6 @@ export function getItemConsumptionYear(item) {
   return '';
 }
 
-/**
- * Devuelve todos los años en los que se consumió o rejugó la obra (para Mi Año multi-año).
- */
 export function getItemConsumptionYears(item) {
   if (!item) return [];
   const set = new Set();
@@ -256,9 +598,6 @@ export function getItemConsumptionMonthsForYear(item, expectedYear = null) {
   return Array.from(set);
 }
 
-/**
- * Detecta si la presencia de una obra en un año específico de "Mi Año" corresponde a una Rejugada / Pasada.
- */
 export function getItemReplayInfoForYear(item, targetYear) {
   if (!item || !targetYear || !Array.isArray(item.playthroughs) || !item.playthroughs.length) {
     return null;
@@ -334,6 +673,94 @@ function normalizeFranchiseEntry(raw, idx, itemsMap) {
   };
 }
 
+function normalizeVaultVersion(rawVer, idx, fallbackWorkIds = []) {
+  const cStats = makeEmptyCombatStats();
+  if (rawVer?.combatStats && typeof rawVer.combatStats === 'object') {
+    VAULT_COMBAT_AXES.forEach((a) => {
+      cStats[a.id] = Math.max(0, Math.min(10, Number(rawVer.combatStats[a.id] || 0)));
+    });
+  }
+  const qStats = makeEmptyQualityStats();
+  if (rawVer?.qualityStats && typeof rawVer.qualityStats === 'object') {
+    VAULT_QUALITY_AXES.forEach((a) => {
+      qStats[a.id] = Math.max(0, Math.min(10, Number(rawVer.qualityStats[a.id] || 0)));
+    });
+  }
+
+  return {
+    id: rawVer?.id || uid('vvr'),
+    name: (typeof rawVer?.name === 'string' && rawVer.name.trim()) ? rawVer.name.trim() : (idx === 0 ? 'Base' : `Versión #${idx + 1}`),
+    isDefinitive: Boolean(rawVer?.isDefinitive),
+    workIds: Array.isArray(rawVer?.workIds) ? [...new Set(rawVer.workIds.filter(Boolean))] : [...fallbackWorkIds],
+    rating: Math.max(0, Math.min(10, Number(rawVer?.rating || 0))),
+    notes: typeof rawVer?.notes === 'string' ? rawVer.notes : '',
+    avatarIdx: Math.max(0, Number(rawVer?.avatarIdx || 0)),
+    photos: Array.isArray(rawVer?.photos) ? rawVer.photos.filter(Boolean) : [],
+    combatStats: cStats,
+    qualityStats: qStats,
+    forms: Array.isArray(rawVer?.forms)
+      ? rawVer.forms.map((f, fIdx) => {
+          const fc = makeEmptyCombatStats();
+          if (f?.combatStats && typeof f.combatStats === 'object') {
+            VAULT_COMBAT_AXES.forEach((a) => {
+              fc[a.id] = Math.max(0, Math.min(10, Number(f.combatStats[a.id] || 0)));
+            });
+          }
+          return {
+            id: f.id || uid('vfm'),
+            name: (typeof f.name === 'string' && f.name.trim()) ? f.name.trim() : `Forma #${fIdx + 1}`,
+            rating: Math.max(0, Math.min(10, Number(f.rating || 0))),
+            coverData: typeof f.coverData === 'string' ? f.coverData : '',
+            note: typeof f.note === 'string' ? f.note : '',
+            combatStats: fc
+          };
+        })
+      : []
+  };
+}
+
+function normalizeVaultEntity(rawEnt) {
+  const validKind = VAULT_KINDS.some((k) => k.id === rawEnt?.kind) ? rawEnt.kind : 'character';
+  const workIds = Array.isArray(rawEnt?.workIds) ? [...new Set(rawEnt.workIds.filter(Boolean))] : [];
+  const versions = Array.isArray(rawEnt?.versions) && rawEnt.versions.length > 0
+    ? rawEnt.versions.map((v, i) => normalizeVaultVersion(v, i, workIds))
+    : [normalizeVaultVersion({ name: 'Base', isDefinitive: true, workIds }, 0, workIds)];
+
+  if (!versions.some((v) => v.isDefinitive)) {
+    versions[0].isDefinitive = true;
+  }
+
+  const unionWorks = new Set(workIds);
+  versions.forEach((v) => (v.workIds || []).forEach((w) => unionWorks.add(w)));
+
+  return {
+    id: rawEnt?.id || uid('ven'),
+    kind: validKind,
+    name: (typeof rawEnt?.name === 'string' && rawEnt.name.trim()) ? rawEnt.name.trim() : 'Sin nombre',
+    alias: typeof rawEnt?.alias === 'string' ? rawEnt.alias : '',
+    folderId: rawEnt?.folderId || null,
+    codexIds: Array.isArray(rawEnt?.codexIds) ? [...new Set(rawEnt.codexIds.filter(Boolean))] : [],
+    workIds: Array.from(unionWorks),
+    franchiseIds: Array.isArray(rawEnt?.franchiseIds) ? [...new Set(rawEnt.franchiseIds.filter(Boolean))] : [],
+    parentSystemId: rawEnt?.parentSystemId || '',
+    rating: Math.max(0, Math.min(10, Number(rawEnt?.rating || 0))),
+    notes: typeof rawEnt?.notes === 'string' ? rawEnt.notes : '',
+    techniques: Array.isArray(rawEnt?.techniques)
+      ? rawEnt.techniques.map((t, tIdx) => ({
+          id: t.id || uid('vtc'),
+          name: (typeof t.name === 'string' && t.name.trim()) ? t.name.trim() : `Técnica #${tIdx + 1}`,
+          tag: typeof t.tag === 'string' ? t.tag : '',
+          rating: Math.max(0, Math.min(10, Number(t.rating || 0))),
+          coverData: typeof t.coverData === 'string' ? t.coverData : '',
+          note: typeof t.note === 'string' ? t.note : ''
+        }))
+      : [],
+    versions,
+    legacyCharRef: rawEnt?.legacyCharRef || '',
+    createdAt: rawEnt?.createdAt || Date.now()
+  };
+}
+
 export function hydrateAndMigrateState(rawData = {}) {
   const base = createEmptyState();
 
@@ -404,6 +831,74 @@ export function hydrateAndMigrateState(rawData = {}) {
 
   const itemsMap = new Map(items.map((i) => [i.id, i]));
   const rawSettings = (rawData.settings && typeof rawData.settings === 'object') ? rawData.settings : {};
+
+  // Hidratar y migrar La Bóveda (vaultV1) + importar personajes previos de item.characters sin duplicar
+  const rawVault = (rawSettings.vaultV1 && typeof rawSettings.vaultV1 === 'object') ? rawSettings.vaultV1 : {};
+  const vaultEntities = Array.isArray(rawVault.entities)
+    ? rawVault.entities.map((e) => normalizeVaultEntity(e))
+    : [];
+
+  const migratedLegacyRefs = new Set(vaultEntities.map((e) => e.legacyCharRef).filter(Boolean));
+  items.forEach((it) => {
+    (it.characters || []).forEach((ch) => {
+      const refKey = `${it.id}::${ch.id || ch.name}`;
+      if (migratedLegacyRefs.has(refKey)) return;
+      migratedLegacyRefs.add(refKey);
+      vaultEntities.push(normalizeVaultEntity({
+        id: uid('ven'),
+        kind: 'character',
+        name: ch.name || 'Personaje',
+        alias: ch.role || '',
+        workIds: [it.id],
+        legacyCharRef: refKey,
+        versions: [{
+          id: uid('vvr'),
+          name: 'Base',
+          isDefinitive: true,
+          workIds: [it.id],
+          notes: ch.role || '',
+          avatarIdx: Number(ch.avatarIdx || 0),
+          photos: Array.isArray(ch.photos) ? [...ch.photos] : []
+        }]
+      }));
+    });
+  });
+
+  const entityIdSet = new Set(vaultEntities.map((e) => e.id));
+  const vaultV1 = {
+    migratedLegacyChars: true,
+    folders: Array.isArray(rawVault.folders)
+      ? rawVault.folders.map((f) => ({
+          id: f.id || uid('vfd'),
+          name: (typeof f.name === 'string' && f.name.trim()) ? f.name.trim() : 'Carpeta',
+          parentId: f.parentId || null,
+          color: f.color || '#feca57'
+        }))
+      : [],
+    codex: Array.isArray(rawVault.codex)
+      ? rawVault.codex.map((c) => ({
+          id: c.id || uid('vcd'),
+          name: (typeof c.name === 'string' && c.name.trim()) ? c.name.trim() : 'Colección',
+          color: c.color || '#c084fc',
+          description: typeof c.description === 'string' ? c.description : ''
+        }))
+      : [],
+    entities: vaultEntities,
+    links: Array.isArray(rawVault.links)
+      ? rawVault.links
+          .filter((l) => entityIdSet.has(l.sourceId) && entityIdSet.has(l.targetId))
+          .map((l) => ({
+            id: l.id || uid('vlk'),
+            sourceId: l.sourceId,
+            sourceVersionId: l.sourceVersionId || '',
+            targetId: l.targetId,
+            targetVersionId: l.targetVersionId || '',
+            relation: l.relation || 'Usuario',
+            techIds: Array.isArray(l.techIds) ? l.techIds : [],
+            note: typeof l.note === 'string' ? l.note : ''
+          }))
+      : []
+  };
 
   const goty = {
     subcategories: { ...(rawSettings.goty?.subcategories || {}) },
@@ -526,7 +1021,8 @@ export function hydrateAndMigrateState(rawData = {}) {
       tierVaultV2MergedBack: true,
       goty,
       consumedAwards,
-      franchiseHubV3: { migrated: true, list: hubList }
+      franchiseHubV3: { migrated: true, list: hubList },
+      vaultV1
     }
   };
 }
