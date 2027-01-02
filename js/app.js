@@ -21,12 +21,18 @@ import {
   resetFranchiseSubView,
   closeFranchiseSubModals
 } from './franchises/franchises-hub.js';
+import {
+  renderVaultView,
+  openVaultEntityProfile,
+  resetVaultSubView,
+  closeVaultSubModals
+} from './vault/vault-hub.js';
 import { renderTierListsView, closeTierSubModals } from './tierlists/tierlists-v2.js';
 import { renderGotyView, closeGotyModals } from './awards/goty-release.js';
 import { renderConsumedView, closeConsumedModals } from './awards/consumed-year.js';
 import { renderGoatsView, closeGoatsModals } from './awards/goats-alltime.js';
 
-const TABS = ['catalog', 'franchises', 'tierlists', 'goty', 'consumed', 'goats'];
+const TABS = ['catalog', 'franchises', 'vault', 'tierlists', 'goty', 'consumed', 'goats'];
 
 function updateNavHighlight(activeTab) {
   TABS.forEach((t) => {
@@ -41,6 +47,7 @@ export function renderActiveTab() {
   const tab = uiState.activeTab;
   if (tab === 'catalog') renderCatalogView();
   else if (tab === 'franchises') renderFranchisesView();
+  else if (tab === 'vault') renderVaultView();
   else if (tab === 'tierlists') renderTierListsView();
   else if (tab === 'goty') renderGotyView();
   else if (tab === 'consumed') renderConsumedView();
@@ -54,6 +61,7 @@ export function switchTab(tab, resetSubViews = false) {
   if (resetSubViews) {
     if (target === 'catalog') backToShelfHome();
     if (target === 'franchises') resetFranchiseSubView();
+    if (target === 'vault') resetVaultSubView();
   }
 
   updateNavHighlight(target);
@@ -82,6 +90,13 @@ export const App = {
     updateNavHighlight('franchises');
     openFranchiseHubById(frId);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
+
+  openVaultEntity(entityId) {
+    uiState.activeTab = 'vault';
+    updateNavHighlight('vault');
+    openVaultEntityProfile(entityId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 };
 
@@ -109,6 +124,7 @@ document.addEventListener('keydown', (e) => {
   } else if (isVisible('modal-picker') || isVisible('modal-sub')) {
     PlayTimer.closeFinishModal();
     closeFranchiseSubModals();
+    closeVaultSubModals();
     closeTierSubModals();
     closeGotyModals();
     closeConsumedModals();
