@@ -1,12 +1,26 @@
 import {
   appState,
   getWorkById,
+  getWorkUnitMeta,
   formatClockHMS
 } from './state.js';
 import { saveStateToDB } from './db.js';
 import { esc, uid, showToast, openConfirmModal } from './utils.js';
 
 let tickIntervalId = null;
+
+export function parseTimerContextValue(rawVal) {
+  const s = String(rawVal || '');
+  if (s.startsWith('extra::')) return { extraId: s.slice(7), runId: '' };
+  if (s.startsWith('run::')) return { extraId: '', runId: s.slice(5) };
+  return { extraId: '', runId: '' };
+}
+
+export function encodeTimerContextValue(extraId = '', runId = '') {
+  if (runId) return `run::${runId}`;
+  if (extraId) return `extra::${extraId}`;
+  return '';
+}
 
 export function getActiveTimer() {
   const t = appState.settings?.activeTimer;
@@ -73,6 +87,12 @@ export function renderFloatingTimerBar() {
   }
 
   const extraObj = t.extraId ? (item.extras || []).find((e) => e.id === t.extraId) : null;
+  const runObj = t.runId ? (item.playthroughs || []).find((r) => r.id === t.runId) : null;
+  const subLabel = runObj
+    ? `↻ ${runObj.label}`
+    : extraObj
+      ? `↳ ${extraObj.name}`
+      : '';
   const coverSrc = (extraObj && extraObj.coverData) ? extraObj.coverData : (item.coverData || '');
   const clockStr = formatClockHMS(getActiveTimerElapsedMs());
 
@@ -90,13 +110,13 @@ export function renderFloatingTimerBar() {
           <div class="flex items-center gap-1.5">
             <span class="w-2 h-2 rounded-full ${t.isRunning ? 'bg-[#00e054] animate-pulse' : 'bg-amber-400'}"></span>
             <span class="text-[10px] font-extrabold uppercase tracking-wider ${t.isRunning ? 'text-[#00e054]' : 'text-amber-300'}">
-              ${t.isRunning ? 'Jugando / En sesión' : 'En pausa'}
+              ${t.isRunning ? 'En sesión' : 'En pausa'}
             </span>
           </div>
           <div class="text-xs font-extrabold text-white truncate max-w-[130px] sm:max-w-[180px] group-hover:text-lb-blue transition-colors">
             ${esc(item.title)}
           </div>
-          ${extraObj ? `<div class="text-[10px] text-[#9ab] truncate max-w-[140px]">↳ ${esc(extraObj.name)}</div>` : ''}
+          ${subLabel ? `<div class="text-[10px] text-[#c084fc] font-semibold truncate max-w-[150px]">${esc(subLabel)}</div>` : ''}
         </div>
       </button>
 
@@ -127,9 +147,16 @@ export function renderFloatingTimerBar() {
   ensureTickLoop();
 }
 
-async function beginNewTimer(itemId, extraId = '') {
+async function beginNewTimer(itemId, extraId = '', runId = '') {
   const item = getWorkById(itemId);
   if (!item) return;
+
+  // Si no se indicó destino específico pero hay una Rejugada en estado "En curso", vincularla automáticamente
+  let resolvedRunId = runId || '';
+  if (!extraId && !resolvedRunId && Array.isArray(item.playthroughs)) {
+    const activeRun = item.playthroughs.find((r) => r.status === 'playing');
+    if (activeRun) resolvedRunId = activeRun.id;
+  }
 
   if (item.status === 'backlog') {
     item.status = 'playing';
@@ -138,6 +165,7 @@ async function beginNewTimer(itemId, extraId = '') {
   appState.settings.activeTimer = {
     itemId: item.id,
     extraId: extraId || '',
+    runId: resolvedRunId,
     isRunning: true,
     startedAt: Date.now(),
     accumulatedMs: 0
@@ -161,7 +189,7 @@ function closeFinishModalDOM() {
 export const PlayTimer = {
   refreshBar: renderFloatingTimerBar,
 
-  async start(itemId, extraId = '') {
+  async start(itemId, extraId = '', runId = '') {
     const current = getActiveTimer();
     if (current && current.itemId !== itemId) {
       const prevWork = getWorkById(current.itemId);
@@ -171,13 +199,16 @@ export const PlayTimer = {
         confirmLabel: 'Cambiar de obra',
         danger: false,
         onConfirm: async () => {
-          await beginNewTimer(itemId, extraId);
+          await beginNewTimer(itemId, extraId, runId);
         }
       });
       return;
     }
     if (current && current.itemId === itemId) {
-      current.extraId = extraId || current.extraId || '';
+      if (extraId || runId) {
+        current.extraId = extraId || '';
+        current.runId = runId || '';
+      }
       if (!current.isRunning) {
         current.startedAt = Date.now();
         current.isRunning = true;
@@ -187,13 +218,15 @@ export const PlayTimer = {
       window.ShelfWorkModal?.refreshIfOpen?.();
       return;
     }
-    await beginNewTimer(itemId, extraId);
+    await beginNewTimer(itemId, extraId, runId);
   },
 
-  async setTargetExtra(extraId) {
+  async setTargetContext(encodedVal) {
     const t = getActiveTimer();
     if (!t) return;
-    t.extraId = extraId || '';
+    const { extraId, runId } = parseTimerContextValue(encodedVal);
+    t.extraId = extraId;
+    t.runId = runId;
     await saveStateToDB();
     renderFloatingTimerBar();
     window.ShelfWorkModal?.refreshIfOpen?.();
@@ -223,11 +256,20 @@ export const PlayTimer = {
     window.ShelfWorkModal?.open?.(t.itemId, 'sessions');
   },
 
+  stepFinishUnit(delta) {
+    const inp = document.getElementById('mv-fin-unit-cur');
+    if (!inp) return;
+    const cur = parseFloat(inp.value || '0') || 0;
+    const maxAttr = parseFloat(inp.dataset.max || '0') || 0;
+    let next = Math.max(0, Math.round((cur + delta) * 10) / 10);
+    if (maxAttr > 0 && next > maxAttr) next = maxAttr;
+    inp.value = String(next);
+  },
+
   async openFinishModal() {
     const t = getActiveTimer();
     if (!t) return;
 
-    // Pausar exactamente al abrir el resumen para que no corra mientras escribes
     if (t.isRunning) {
       t.accumulatedMs = getActiveTimerElapsedMs();
       t.isRunning = false;
@@ -246,6 +288,9 @@ export const PlayTimer = {
     const defMins = totalMinutes % 60;
     const todayIso = new Date().toISOString().slice(0, 10);
     const extras = Array.isArray(item.extras) ? item.extras : [];
+    const runs = Array.isArray(item.playthroughs) ? item.playthroughs : [];
+    const selectedCtx = encodeTimerContextValue(t.extraId, t.runId);
+    const uMeta = getWorkUnitMeta(item);
 
     host.innerHTML = `
       <div class="mv-anim-in bg-[#1b2128] border border-white/12 rounded-t-2xl sm:rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
@@ -281,16 +326,43 @@ export const PlayTimer = {
             </div>
           </div>
 
-          ${extras.length > 0 ? `
+          ${(extras.length > 0 || runs.length > 0) ? `
             <div>
               <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Asignar tiempo a</label>
-              <select id="mv-fin-extra"
+              <select id="mv-fin-context"
                       class="w-full h-9 px-3 rounded-xl bg-[#12161b] border border-white/10 text-white text-xs font-semibold focus:outline-none">
                 <option value="">Obra Principal / Base</option>
-                ${extras.map((ex) => `<option value="${ex.id}" ${t.extraId === ex.id ? 'selected' : ''}>DLC / Temp: ${esc(ex.name)}</option>`).join('')}
+                ${runs.map((r, i) => `
+                  <option value="run::${r.id}" ${selectedCtx === `run::${r.id}` ? 'selected' : ''}>
+                    ↻ Pasada #${i + 1}: ${esc(r.label)}
+                  </option>
+                `).join('')}
+                ${extras.map((ex) => `
+                  <option value="extra::${ex.id}" ${selectedCtx === `extra::${ex.id}` ? 'selected' : ''}>
+                    ↳ DLC / Temp: ${esc(ex.name)}
+                  </option>
+                `).join('')}
               </select>
             </div>
           ` : ''}
+
+          <!-- Avance rápido de Capítulos / Episodios en esta sesión -->
+          <div class="p-2.5 rounded-xl bg-[#12161b] border border-white/[0.08] flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <span class="block text-[10px] font-bold uppercase text-[#40bcf4]">Avance (${esc(uMeta.unitType)})</span>
+              <span class="text-[10.5px] text-[#8c9baa]">${uMeta.total > 0 ? `Meta: ${uMeta.totalStr} ${esc(uMeta.unitType)}` : 'Actualiza por dónde quedaste'}</span>
+            </div>
+            <div class="flex items-center gap-1 flex-shrink-0">
+              <button type="button" onclick="PlayTimer.stepFinishUnit(-1)"
+                      class="w-7 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.14] text-white text-xs font-black">−</button>
+              <input id="mv-fin-unit-cur" type="number" min="0" step="0.5"
+                     data-max="${uMeta.total}"
+                     value="${uMeta.current}"
+                     class="w-16 h-8 px-1.5 rounded-lg bg-[#1b2128] border border-white/10 text-white text-xs font-black text-center mv-tabular focus:outline-none focus:border-[#40bcf4]" />
+              <button type="button" onclick="PlayTimer.stepFinishUnit(1)"
+                      class="px-2.5 h-8 rounded-lg bg-[#40bcf4]/20 hover:bg-[#40bcf4] text-[#7dd3fc] hover:text-black text-xs font-black transition-colors">+1</button>
+            </div>
+          </div>
 
           <div>
             <label class="block text-[10px] font-bold uppercase text-[#8c9baa] mb-1">Nota de la sesión (opcional)</label>
@@ -366,15 +438,27 @@ export const PlayTimer = {
     }
 
     const dateVal = document.getElementById('mv-fin-date')?.value || new Date().toISOString().slice(0, 10);
-    const extraId = document.getElementById('mv-fin-extra')?.value || t.extraId || '';
+    const ctxEl = document.getElementById('mv-fin-context');
+    const parsedCtx = ctxEl ? parseTimerContextValue(ctxEl.value) : { extraId: t.extraId || '', runId: t.runId || '' };
     const note = (document.getElementById('mv-fin-note')?.value || '').trim();
+
+    const unitInp = document.getElementById('mv-fin-unit-cur');
+    if (unitInp) {
+      const prevCur = Number(item.unitCurrent || 0);
+      const nextCur = Math.max(0, Math.round((parseFloat(unitInp.value || '0') || 0) * 10) / 10);
+      item.unitCurrent = nextCur;
+      if (item.unitTotal > 0 && nextCur >= item.unitTotal && prevCur < item.unitTotal && item.status !== 'completed') {
+        item.status = 'completed';
+      }
+    }
 
     if (!Array.isArray(item.sessions)) item.sessions = [];
     item.sessions.unshift({
       id: uid('ses'),
       date: dateVal,
       durationMinutes: totalMinutes,
-      extraId,
+      extraId: parsedCtx.extraId,
+      runId: parsedCtx.runId,
       note,
       createdAt: Date.now()
     });
