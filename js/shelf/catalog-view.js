@@ -1,14 +1,19 @@
-import { FORMATS, STATUS_MAP } from '../core/config.js';
+import { FORMATS, STATUS_MAP, MONTHS_ES, SEASONS_ES } from '../core/config.js';
 import {
   appState,
   uiState,
   getWorkById,
-  getItemGotyPodium
+  getItemGotyPodium,
+  getSeasonByMonth,
+  getWorkTotalMinutes,
+  formatDurationHM
 } from '../core/state.js';
 import { saveStateToDB } from '../core/db.js';
+import { getActiveTimerForWork, PlayTimer } from '../core/play-timer.js';
 import {
   esc,
   cleanYear,
+  cleanMonth,
   build10StarsHTML,
   computeProgressStats,
   renderFanStackHTML,
@@ -26,6 +31,7 @@ const SORT_OPTIONS = [
   { id: 'rating_asc',  label: '★ Nota: Menor a mayor' },
   { id: 'year_desc',   label: '📅 Año: Más nuevos' },
   { id: 'year_asc',    label: '📅 Año: Cronológico' },
+  { id: 'hours_desc',  label: '⏱ Horas: Mayor a menor' },
   { id: 'alpha_asc',   label: '🔤 Nombre: A → Z' },
   { id: 'alpha_desc',  label: '🔤 Nombre: Z → A' }
 ];
@@ -34,7 +40,7 @@ let homeSearchQuery = '';
 let homeSearchLimit = PAGE_SIZE;
 
 let formatSearchQuery = '';
-let formatSortBy = 'recent'; // Siempre inicia en Recientes primero por defecto
+let formatSortBy = 'recent';
 let currentDisplayedList = [];
 let renderedCount = 0;
 let activeFormatScrollKey = null;
@@ -47,10 +53,6 @@ function disconnectGridObserver() {
   }
 }
 
-/**
- * Ordena cualquier lista de obras ignorando antiguos índices manuales (.order)
- * para que escalar a 800+ fichas sea predecible y limpio.
- */
 export function sortWorksList(list, sortKey = 'recent') {
   const indexMap = new Map();
   (appState.items || []).forEach((it, idx) => indexMap.set(it.id, idx));
@@ -65,6 +67,13 @@ export function sortWorksList(list, sortKey = 'recent') {
       return NATURAL_COLLATOR.compare((b.title || '').trim(), (a.title || '').trim());
     }
 
+    if (sortKey === 'hours_desc') {
+      const ha = getWorkTotalMinutes(a);
+      const hb = getWorkTotalMinutes(b);
+      if (hb !== ha) return hb - ha;
+      return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
+    }
+
     if (sortKey === 'rating_desc') {
       const ra = Number(a.rating || 0);
       const rb = Number(b.rating || 0);
@@ -76,7 +85,7 @@ export function sortWorksList(list, sortKey = 'recent') {
       const rb = Number(b.rating || 0);
       const aHas = ra > 0;
       const bHas = rb > 0;
-      if (aHas && !bHas) return -1; // Obras sin calificar siempre al final
+      if (aHas && !bHas) return -1;
       if (!aHas && bHas) return 1;
       if (ra !== rb) return ra - rb;
       return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
@@ -87,13 +96,15 @@ export function sortWorksList(list, sortKey = 'recent') {
       const yb = parseInt(cleanYear(b.gotyYear), 10) || 0;
       const aHas = ya > 0;
       const bHas = yb > 0;
-      if (aHas && !bHas) return -1; // Obras "Sin año" siempre al final
+      if (aHas && !bHas) return -1;
       if (!aHas && bHas) return 1;
       if (ya !== yb) return sortKey === 'year_desc' ? (yb - ya) : (ya - yb);
+      const ma = parseInt(cleanMonth(a.gotyMonth), 10) || 0;
+      const mb = parseInt(cleanMonth(b.gotyMonth), 10) || 0;
+      if (ma !== mb) return sortKey === 'year_desc' ? (mb - ma) : (ma - mb);
       return NATURAL_COLLATOR.compare((a.title || '').trim(), (b.title || '').trim());
     }
 
-    // Por defecto: 'recent' (Recientes primero)
     const ca = Number(a.createdAt || 0);
     const cb = Number(b.createdAt || 0);
     if (cb !== ca) return cb - ca;
@@ -147,11 +158,9 @@ export function backToShelfHome() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-/* --------------------------------------------------------------------------
- * 1. PORTADA DE ESTANTERÍA (6 FORMATOS + BUSCADOR GLOBAL PAGINADO)
- * -------------------------------------------------------------------------- */
 function renderHomeFormats(host) {
   const gStats = computeProgressStats(appState.items);
+  const totalVaultMins = (appState.items || []).reduce((acc, it) => acc + getWorkTotalMinutes(it), 0);
 
   host.innerHTML = `
     <div class="bg-gradient-to-r from-lb-surface via-[#232b35] to-lb-surface p-4 rounded-2xl border border-lb-border space-y-3 w-full">
@@ -175,14 +184,16 @@ function renderHomeFormats(host) {
           <span class="text-lb-border">|</span>
           <div class="flex items-center gap-1">
             <span class="w-2 h-2 rounded-full bg-lb-green"></span>
-            <span class="text-lb-text">Completadas:</span>
+            <span class="text-lb-text">Compl.:</span>
             <strong class="text-white mv-tabular">${gStats.completed}</strong>
           </div>
-          <span class="text-lb-border">|</span>
-          <div class="flex items-center gap-1">
-            <span class="text-lb-text">Total:</span>
-            <strong class="text-white mv-tabular">${gStats.total}</strong>
-          </div>
+          ${totalVaultMins > 0 ? `
+            <span class="text-lb-border">|</span>
+            <div class="flex items-center gap-1 text-[#fdba74]">
+              <i class="fa-solid fa-stopwatch text-[10px]"></i>
+              <strong class="mv-tabular">${formatDurationHM(totalVaultMins, true)}</strong>
+            </div>
+          ` : ''}
         </div>
       </div>
 
@@ -206,6 +217,7 @@ function renderHomeFormats(host) {
       ${FORMATS.map((fmt) => {
         const fmtItems = appState.items.filter((i) => i.format === fmt.id);
         const stats = computeProgressStats(fmtItems);
+        const fmtMins = fmtItems.reduce((acc, it) => acc + getWorkTotalMinutes(it), 0);
         return `
           <div onclick="ShelfCatalog.openFormat('${fmt.id}')"
                class="folder-card cursor-pointer group bg-lb-surface hover:bg-[#252c35] rounded-2xl p-3 sm:p-4 border border-lb-border hover:border-white/25 transition-all flex flex-col justify-between shadow-lg min-w-0">
@@ -216,7 +228,9 @@ function renderHomeFormats(host) {
                 </div>
                 <div class="min-w-0">
                   <h3 class="text-xs sm:text-base font-extrabold text-white group-hover:text-lb-green transition-colors truncate">${esc(fmt.name)}</h3>
-                  <span class="text-[10px] sm:text-[11px] text-lb-text block">${stats.total} ${stats.total === 1 ? 'obra' : 'obras'}</span>
+                  <span class="text-[10px] sm:text-[11px] text-lb-text block">
+                    ${stats.total} ${stats.total === 1 ? 'obra' : 'obras'}${fmtMins > 0 ? ` · ⏱ ${formatDurationHM(fmtMins, true)}` : ''}
+                  </span>
                 </div>
               </div>
               <i class="fa-solid fa-chevron-right text-[10px] text-lb-text group-hover:text-white flex-shrink-0"></i>
@@ -303,9 +317,6 @@ function updateGlobalSearchResults() {
   `;
 }
 
-/* --------------------------------------------------------------------------
- * 2. INTERIOR DE CATEGORÍA (ORDEN AUTOMÁTICO + BUSCADOR + CARGA 60 EN 60)
- * -------------------------------------------------------------------------- */
 function computeFilteredFormatData(fmtId) {
   let baseItems = (appState.items || []).filter((i) => i.format === fmtId);
 
@@ -365,11 +376,10 @@ function computeFilteredFormatData(fmtId) {
 function renderFormatInterior(host) {
   const fmtObj = FORMATS.find((f) => f.id === uiState.currentFormatId) || FORMATS[0];
   const { stats, statusCounts, sortedYears, hasNoYear, displayed } = computeFilteredFormatData(fmtObj.id);
-  const preserveDepth = activeFormatScrollKey === fmtObj.id && renderedCount > PAGE_SIZE;
+  const preserveDepth = activeFormatScrollKey === fmtObj.id && renderedCount > 0;
   activeFormatScrollKey = fmtObj.id;
 
   host.innerHTML = `
-    <!-- Cabecera -->
     <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 border-b border-lb-border">
       <div class="flex items-center gap-2 flex-wrap min-w-0">
         <button type="button" onclick="ShelfCatalog.backHome()"
@@ -390,7 +400,6 @@ function renderFormatInterior(host) {
       </button>
     </div>
 
-    <!-- Barra de Progreso -->
     <div class="bg-lb-surface/80 p-3 rounded-2xl border border-lb-border space-y-1.5 w-full">
       <div class="flex items-center justify-between gap-2 text-xs">
         <span class="text-lb-text font-medium truncate">${stats.backlog} en espera · ${stats.playing} en curso · ${stats.completed} completadas</span>
@@ -401,7 +410,6 @@ function renderFormatInterior(host) {
       </div>
     </div>
 
-    <!-- Buscador Interno + Selector de Orden + Filtro de Año -->
     <div class="grid grid-cols-1 md:grid-cols-12 gap-2 w-full">
       <div class="md:col-span-6 relative">
         <input id="format-internal-search"
@@ -439,7 +447,6 @@ function renderFormatInterior(host) {
       </div>
     </div>
 
-    <!-- Píldoras de Estado + Ocultar Agrupadas -->
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 w-full">
       <div class="flex flex-wrap items-center gap-1.5">
         ${Object.entries(STATUS_MAP).map(([key, cfg]) => {
@@ -468,7 +475,6 @@ function renderFormatInterior(host) {
       </label>
     </div>
 
-    <!-- Contenedor Dinámico de Resultados (No destruye el buscador al escribir) -->
     <div id="format-results-container" class="space-y-2 w-full"></div>
   `;
 
@@ -607,7 +613,7 @@ function setupProgressiveScrollObserver() {
 }
 
 /* --------------------------------------------------------------------------
- * 3. TARJETA LETTERBOXD UNIFICADA (10 ESTRELLAS + AÑO INLINE + TROFEO PODIO)
+ * TARJETA LETTERBOXD (CON CRONÓMETRO RÁPIDO, HORAS Y TEMPORADA GOTY)
  * -------------------------------------------------------------------------- */
 export function renderLetterboxdCardHTML(item) {
   const statusCfg = STATUS_MAP[item.status] || STATUS_MAP.backlog;
@@ -621,8 +627,13 @@ export function renderLetterboxdCardHTML(item) {
   const metaTag = tagParts.join(' · ');
 
   const year = cleanYear(item.gotyYear);
+  const month = cleanMonth(item.gotyMonth);
+  const season = getSeasonByMonth(month);
   const isEditingYear = uiState.inlineYearEditItemId === item.id;
   const podium = getItemGotyPodium(item);
+
+  const totalMins = getWorkTotalMinutes(item);
+  const activeTimer = getActiveTimerForWork(item.id);
 
   const extras = Array.isArray(item.extras) ? item.extras : [];
   const doneExtras = extras.filter((e) => e.status === 'completed').length;
@@ -637,6 +648,24 @@ export function renderLetterboxdCardHTML(item) {
       <div class="poster-card cursor-pointer">
         <img src="${item.coverData || ''}" alt="${esc(item.title)}" loading="lazy" decoding="async" />
         <span title="${esc(statusCfg.label)}" class="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full ${statusCfg.dot} ring-2 ring-[#14181c] shadow"></span>
+
+        ${activeTimer ? `
+          <button type="button"
+                  onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'sessions')"
+                  class="absolute bottom-1.5 left-1.5 right-1.5 px-2 py-1 rounded-lg bg-black/85 border ${
+                    activeTimer.isRunning ? 'border-[#00e054]/70 text-[#00e054]' : 'border-amber-400/70 text-amber-300'
+                  } text-[9.5px] font-black flex items-center justify-center gap-1.5 shadow-lg">
+            <span class="w-1.5 h-1.5 rounded-full ${activeTimer.isRunning ? 'bg-[#00e054] animate-pulse' : 'bg-amber-400'}"></span>
+            <span>${activeTimer.isRunning ? 'En sesión' : 'En pausa'}</span>
+          </button>
+        ` : item.status === 'playing' ? `
+          <button type="button"
+                  onclick="event.stopPropagation(); ShelfCatalog.quickStartTimer('${item.id}')"
+                  title="Iniciar sesión con cronómetro"
+                  class="absolute bottom-1.5 right-1.5 w-7 h-7 rounded-lg bg-black/80 hover:bg-[#00e054] text-[#00e054] hover:text-black border border-white/15 flex items-center justify-center text-[10px] shadow-lg transition-colors">
+            <i class="fa-solid fa-play"></i>
+          </button>
+        ` : ''}
       </div>
 
       <div class="pt-1.5 px-0.5 flex flex-col gap-1 min-w-0">
@@ -654,22 +683,37 @@ export function renderLetterboxdCardHTML(item) {
         ` : ''}
 
         ${isEditingYear ? `
-          <div class="flex items-center gap-1 w-full pt-0.5" onclick="event.stopPropagation()">
-            <input id="mv-inline-year-inp-${item.id}" type="number" min="1900" max="2100"
-                   value="${esc(year)}" placeholder="2026"
-                   onclick="event.stopPropagation()"
-                   onkeydown="event.stopPropagation(); if(event.key==='Enter') ShelfCatalog.saveInlineYear(event, '${item.id}'); if(event.key==='Escape') ShelfCatalog.cancelInlineYear(event);"
-                   class="w-full min-w-0 h-6 px-1.5 rounded bg-[#14181c] border border-amber-400 text-white text-[10px] font-bold text-center focus:outline-none mv-tabular" />
-            <button type="button" onclick="ShelfCatalog.saveInlineYear(event, '${item.id}')" class="h-6 px-1.5 rounded bg-[#00e054] text-black text-[10px] font-black flex-shrink-0">✓</button>
-            <button type="button" onclick="ShelfCatalog.cancelInlineYear(event)" class="h-6 px-1.5 rounded bg-[#2c3440] text-white text-[10px] font-bold flex-shrink-0">✕</button>
+          <div class="space-y-1 pt-0.5 w-full" onclick="event.stopPropagation()">
+            <div class="flex items-center gap-1 w-full">
+              <input id="mv-inline-year-inp-${item.id}" type="number" min="1900" max="2100"
+                     value="${esc(year)}" placeholder="Año"
+                     onclick="event.stopPropagation()"
+                     onkeydown="event.stopPropagation(); if(event.key==='Enter') ShelfCatalog.saveInlineYear(event, '${item.id}'); if(event.key==='Escape') ShelfCatalog.cancelInlineYear(event);"
+                     class="w-1/2 min-w-0 h-6 px-1 rounded bg-[#14181c] border border-amber-400 text-white text-[10px] font-bold text-center focus:outline-none mv-tabular" />
+              <select id="mv-inline-month-inp-${item.id}"
+                      onclick="event.stopPropagation()"
+                      class="w-1/2 min-w-0 h-6 px-1 rounded bg-[#14181c] border border-white/15 text-white text-[9.5px] font-semibold focus:outline-none">
+                <option value="">Mes</option>
+                ${MONTHS_ES.map((m) => {
+                  const sea = SEASONS_ES.find((s) => s.id === m.seasonId);
+                  return `<option value="${m.id}" ${month === m.id ? 'selected' : ''}>${m.short} ${sea ? sea.emoji : ''}</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <div class="flex items-center gap-1 w-full">
+              <button type="button" onclick="ShelfCatalog.saveInlineYear(event, '${item.id}')"
+                      class="flex-1 h-5 rounded bg-[#00e054] text-black text-[9.5px] font-black">✓ Guardar</button>
+              <button type="button" onclick="ShelfCatalog.cancelInlineYear(event)"
+                      class="px-2 h-5 rounded bg-[#2c3440] text-white text-[9.5px] font-bold">✕</button>
+            </div>
           </div>
         ` : `
           <div class="flex flex-wrap items-center gap-1 pt-0.5">
             <button type="button"
                     onclick="ShelfCatalog.startInlineYear(event, '${item.id}')"
-                    title="${year ? `Año: ${year} (toca para editar)` : 'Asignar año para El GOTY'}"
+                    title="${year ? `Salida: ${year}${season ? ' · ' + season.name : ''} (toca para editar)` : 'Asignar año y mes para El GOTY'}"
                     class="mv-clean-year-btn ${year ? 'mv-clean-year-has' : 'mv-clean-year-empty'}">
-              <span>${year ? esc(year) : '+ Año'}</span>
+              <span>${year ? `${season ? season.emoji + ' ' : ''}${esc(year)}` : '+ Año'}</span>
             </button>
 
             ${podium ? `
@@ -679,18 +723,31 @@ export function renderLetterboxdCardHTML(item) {
               </span>
             ` : ''}
 
+            ${totalMins > 0 ? `
+              <button type="button"
+                      onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'sessions')"
+                      class="mv-extra-pill bg-[#fb923c]/15 text-[#fdba74] border border-[#fb923c]/30 hover:bg-[#fb923c]/25"
+                      title="Tiempo acumulado: ${formatDurationHM(totalMins, false)}">
+                <i class="fa-solid fa-stopwatch text-[8px]"></i><span>${formatDurationHM(totalMins, true)}</span>
+              </button>
+            ` : ''}
+
             ${extras.length > 0 ? `
-              <span class="mv-extra-pill ${allExtrasDone ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/30' : 'bg-white/[0.06] text-[#9ab] border border-white/[0.08]'}"
-                    title="${doneExtras} de ${extras.length} elementos adicionales completados">
+              <button type="button"
+                      onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'extras')"
+                      class="mv-extra-pill ${allExtrasDone ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/30' : 'bg-white/[0.06] text-[#9ab] border border-white/[0.08]'} hover:border-white/30"
+                      title="Ver Temporadas / DLCs (${doneExtras}/${extras.length} completados)">
                 <i class="fa-solid fa-layer-group text-[8px]"></i><span>${doneExtras}/${extras.length}</span>
-              </span>
+              </button>
             ` : ''}
 
             ${charsCount > 0 ? `
-              <span class="mv-extra-pill bg-white/[0.05] text-[#9ab] border border-white/[0.08]"
-                    title="${charsCount} ${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}">
+              <button type="button"
+                      onclick="event.stopPropagation(); ShelfCatalog.openCardTab('${item.id}', 'characters')"
+                      class="mv-extra-pill bg-white/[0.05] text-[#9ab] border border-white/[0.08] hover:border-white/30"
+                      title="${charsCount} ${charsCount === 1 ? 'personaje favorito' : 'personajes favoritos'}">
                 <i class="fa-solid fa-users text-[8px]"></i><span>${charsCount}</span>
-              </span>
+              </button>
             ` : ''}
           </div>
         `}
@@ -720,14 +777,10 @@ function replaceSingleCardInDOM(itemId) {
   return true;
 }
 
-/* --------------------------------------------------------------------------
- * 4. CONTROLADOR PÚBLICO DE ESTANTERÍA
- * -------------------------------------------------------------------------- */
 export const ShelfCatalog = {
   openFormat: openFormatFolder,
   backHome: backToShelfHome,
 
-  // Búsqueda global desde Portada
   onGlobalSearch(val) {
     homeSearchQuery = val || '';
     homeSearchLimit = PAGE_SIZE;
@@ -749,7 +802,6 @@ export const ShelfCatalog = {
     openSearchModal(uiState.currentFormatId);
   },
 
-  // Búsqueda interna y Orden dentro de Categoría
   onFormatSearch(val) {
     formatSearchQuery = val || '';
     const clearBtn = document.getElementById('format-internal-search-clear');
@@ -805,10 +857,15 @@ export const ShelfCatalog = {
   },
 
   onCardClick(itemId) {
-    openDetailsModal(itemId);
+    openDetailsModal(itemId, 'info');
+  },
+  openCardTab(itemId, tabName) {
+    openDetailsModal(itemId, tabName);
+  },
+  quickStartTimer(itemId) {
+    PlayTimer.start(itemId, '');
   },
 
-  // Edición rápida de + Año sin saltar el scroll en listas largas
   startInlineYear(e, itemId) {
     e.stopPropagation();
     e.preventDefault();
@@ -836,18 +893,33 @@ export const ShelfCatalog = {
   async saveInlineYear(e, itemId) {
     if (e) { e.stopPropagation(); e.preventDefault(); }
     const inp = document.getElementById(`mv-inline-year-inp-${itemId}`);
+    const monthSel = document.getElementById(`mv-inline-month-inp-${itemId}`);
     const raw = inp ? inp.value.trim() : '';
+    const rawMonth = monthSel ? monthSel.value : '';
     const valid = raw ? cleanYear(raw) : '';
+    const validMonth = valid && rawMonth ? cleanMonth(rawMonth) : '';
+
     if (raw && !valid) {
       showToast('Escribe un año válido de 4 dígitos (ej: 2026) o déjalo vacío.', 'info');
+      return;
+    }
+    if (!valid && rawMonth) {
+      showToast('Escribe también el año de 4 dígitos para guardar el mes.', 'info');
       return;
     }
 
     const item = getWorkById(itemId);
     if (item) {
       item.gotyYear = valid;
+      item.gotyMonth = validMonth;
       await saveStateToDB();
-      showToast(valid ? `"${item.title}" asignada al año ${valid}` : 'Año quitado de la obra', valid ? 'success' : 'info');
+      const sea = getSeasonByMonth(validMonth);
+      showToast(
+        valid
+          ? `"${item.title}" → ${valid}${sea ? ` (${sea.emoji} ${sea.name})` : ''}`
+          : 'Año de salida quitado',
+        valid ? 'success' : 'info'
+      );
     }
     uiState.inlineYearEditItemId = null;
 
@@ -861,7 +933,6 @@ export const ShelfCatalog = {
         renderCatalogView();
       } else {
         replaceSingleCardInDOM(itemId);
-        // Actualizar opciones del selector de años sin mover el scroll
         const yearSel = document.getElementById('format-year-select');
         if (yearSel) {
           const { sortedYears, hasNoYear } = computeFilteredFormatData(uiState.currentFormatId);
