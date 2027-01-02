@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="MediaVault" />
-  <title>MediaVault — Backlog, Franquicias &amp; Premios</title>
+  <title>MediaVault — Backlog, Franquicias, Bóveda &amp; Premios</title>
 
   <link rel="manifest" href="./manifest.json" />
   <script>
@@ -53,7 +53,7 @@
 </head>
 <body class="min-h-screen flex flex-col selection:bg-lb-green selection:text-black">
 
-  <!-- BARRA DE NAVEGACIÓN SUPERIOR DESLIZABLE (6 PESTAÑAS) -->
+  <!-- BARRA DE NAVEGACIÓN SUPERIOR DESLIZABLE (7 PESTAÑAS) -->
   <header class="sticky top-0 z-40 w-full bg-[#14181c]/95 backdrop-blur-md border-b border-lb-border">
     <div class="max-w-[1160px] mx-auto w-full px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
 
@@ -74,6 +74,9 @@
         </button>
         <button type="button" id="nav-franchises" onclick="App.switchTab('franchises', true)" data-tab="franchises" class="mv-top-tab">
           <i class="fa-solid fa-sitemap text-lb-orange"></i><span>Franquicias</span>
+        </button>
+        <button type="button" id="nav-vault" onclick="App.switchTab('vault', true)" data-tab="vault" class="mv-top-tab">
+          <i class="fa-solid fa-vault text-[#feca57]"></i><span>La Bóveda</span>
         </button>
         <button type="button" id="nav-tierlists" onclick="App.switchTab('tierlists', true)" data-tab="tierlists" class="mv-top-tab">
           <i class="fa-solid fa-ranking-star text-lb-blue"></i><span>Tier Lists</span>
@@ -106,6 +109,7 @@
   <main class="flex-1 max-w-[1160px] w-full mx-auto px-3 sm:px-5 py-5 overflow-x-hidden">
     <section id="view-catalog" class="space-y-5 w-full"></section>
     <section id="view-franchises" class="hidden space-y-5 w-full"></section>
+    <section id="view-vault" class="hidden space-y-5 w-full"></section>
     <section id="view-tierlists" class="hidden space-y-5 w-full pb-20"></section>
     <section id="view-goty" class="hidden space-y-5 w-full"></section>
     <section id="view-consumed" class="hidden space-y-5 w-full"></section>
